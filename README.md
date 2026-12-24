@@ -43,7 +43,7 @@ The main window draws with the graphics card, as most apps do. Open on the same 
 
 With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
 
-The overlay's GPU number comes from Windows, not from NVIDIA's own library, which alone would take 19 MB. It can differ from `nvidia-smi`: over four separate minutes the two averages were 1 to 2 points apart in three and 17 points apart in one.
+On an NVIDIA card the overlay's GPU number comes from the small library that ships with the driver, the mean of its last two readings. Over two separate minutes on a nearly idle card it averaged 3.9% and 6.2% where `nvidia-smi` averaged 3.9% and 5.7%. Other cards use Windows' own count, which can read low when the work comes in many short pieces.
 
 ## Get it
 
@@ -67,7 +67,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause it didn't start.
 - With usage history on, requests that finish while swapdeck is closed are picked up next time, unless llama-swap restarted in between.
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
-- The overlay reads the card through Windows. It has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
+- The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
 - Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
 
 ## Build it
