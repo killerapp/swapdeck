@@ -15,6 +15,8 @@ pub extern service Strip {
     fn card_memory(pid: u32) -> i32 = "sd_overlay_card_memory"
     /// Puts the logo on the main window. 0 until the window is there.
     fn brand() -> i32 = "sd_overlay_brand"
+    /// 0 while the main window is minimised.
+    fn shown() -> i32 = "sd_overlay_shown"
     /// Closes a console window that opened only for this program.
     fn hush() = "sd_overlay_hush"
     fn supported() -> i32 = "sd_overlay_supported"

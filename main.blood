@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.8.0"
+const VERSION: str = "0.8.1"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -137,6 +137,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
 {
     let gauged = std.sys.Clock.now()
     let branded = false
+    let hidden = false
     d.now = gauged
     while r.next(mut d,
         { _d, mut sh => sh.window_with(ui.app.MAIN, "swapdeck", window_spec()) },
@@ -170,7 +171,10 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         }
         for j in std.mem.replace(mut d.out, []) { let _ = jobs.try_send(j.clone()) }
         if d.redial { return true }
-        if changed { r.invalidate_all() }
+        // Minimised, there is nothing to draw. Draw once when it comes back.
+        let was_hidden = hidden
+        hidden = Strip.shown() == 0
+        if !hidden && (changed || was_hidden) { r.invalidate_all() }
     }
     false
 }

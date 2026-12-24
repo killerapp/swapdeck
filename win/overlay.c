@@ -453,20 +453,18 @@ static void find_card(void) {
     }
 }
 
-/* How busy the busiest part of the card was over the last two askings, in %, or -1.
+/* How busy the busiest part of the card was since it was last asked, in %, or -1.
  *
  * A card has a dozen or so engines, most of them always idle, and asking one takes half a
  * millisecond. So the first, which does the drawing and computing on the cards tried, is asked every
  * time, and so is any that worked in the last minute. The others wait their turn, one every other time, and what one did
  * meanwhile is spread over the whole wait, so an engine that works in bursts mustn't be among them.
  *
- * Windows adds a piece of work when it ends, so one second can read 5% and the next 150%. The mean
- * of two is close to what nvidia-smi says. */
-static int32_t card_busy(void) {
+ * Windows adds a piece of work when it ends, so one second can read 5% and the next 150%. */
+static double engines_busy(void) {
     enum { MOST = 64 };
     static struct { LONGLONG ran, at, busy_at; } seen[MOST];
     static ULONG turn;
-    static double before = -1;
     static BOOL warm, scan;
     ULONG count = s_engines < MOST ? s_engines : MOST;
     BOOL ask[MOST], known = FALSE;
@@ -503,8 +501,56 @@ static int32_t card_busy(void) {
     if (!known) return -1;
     /* Windows only starts counting once it is asked, so the first difference comes out as 0. */
     if (!warm) { warm = TRUE; return -1; }
-    double mean = before < 0 ? most : (before + most) / 2;
-    before = most;
+    return most;
+}
+
+/* NVIDIA's own number, from the small library that comes with its driver. Windows adds up how long
+ * each piece of work held an engine, which can read low when they are many and short. */
+typedef struct { uint32_t version, flags; struct { uint32_t present, percent; } use[8]; } NvUse;
+
+static double nvidia_busy(void) {
+    typedef void *(__cdecl *Find)(uint32_t);
+    typedef int32_t(__cdecl *Start)(void);
+    typedef int32_t(__cdecl *List)(void **, uint32_t *);
+    typedef int32_t(__cdecl *Bus)(void *, uint32_t *);
+    typedef int32_t(__cdecl *Use)(void *, NvUse *);
+    static BOOL tried;
+    static void *gpu;
+    static Use use;
+    if (!tried) {
+        tried = TRUE;
+        HMODULE lib = LoadLibraryExW(L"nvapi64.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        Find find = lib ? (Find)(void *)GetProcAddress(lib, "nvapi_QueryInterface") : NULL;
+        Start start = find ? (Start)find(0x0150E828) : NULL;
+        List list = find ? (List)find(0xE5AC921F) : NULL;
+        Bus bus = find ? (Bus)find(0x1BE0B8E5) : NULL;
+        use = find ? (Use)find(0x60DED2ED) : NULL;
+        void *all[64];
+        uint32_t n = 0, id;
+        D3DKMT_ADAPTERADDRESS where;
+        ZeroMemory(&where, sizeof where);
+        /* The same card as the other readings, when there are several. */
+        if (start && list && bus && use && start() == 0 && list(all, &n) == 0 &&
+            card_info(s_card, KMTQAITYPE_ADAPTERADDRESS, &where, sizeof where))
+            for (uint32_t i = 0; i < n && !gpu; i++)
+                if (bus(all[i], &id) == 0 && id == where.BusNumber) gpu = all[i];
+        if (lib && !gpu) FreeLibrary(lib);
+    }
+    if (!gpu) return -1;
+    NvUse u;
+    ZeroMemory(&u, sizeof u);
+    u.version = sizeof u | 1 << 16;
+    return use(gpu, &u) == 0 && (u.use[0].present & 1) ? (double)u.use[0].percent : -1;
+}
+
+/* How busy the card is, in %, or -1: the mean of the last two readings, which is steadier. */
+static int32_t card_busy(void) {
+    static double before = -1;
+    double now = nvidia_busy();
+    if (now < 0) now = engines_busy();
+    if (now < 0) return -1;
+    double mean = before < 0 ? now : (before + now) / 2;
+    before = now;
     return mean > 99.5 ? 100 : (int32_t)(mean + 0.5);
 }
 
@@ -563,6 +609,9 @@ void sd_overlay_readings(int32_t *out, size_t len) {
         s_past[i] = next;
     }
     if (moved) s_stale = 1;
+    /* Hand back, once, the memory that only starting up needed. What is used stays or comes back. */
+    static int turn;
+    if (turn < 10 && ++turn == 10) SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
 /* Every program running, a line each: its process id, a space and its file name. How many bytes. */
@@ -630,12 +679,24 @@ void sd_overlay_hush(void) {
     if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
 }
 
+/* This process's main window, once there is one. */
+static HWND main_window(void) {
+    static HWND w;
+    if (w && IsWindow(w)) return w;
+    DWORD pid = 0;
+    w = FindWindowW(NULL, L"swapdeck");
+    if (w) GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) w = NULL;
+    return w;
+}
+
+/* 0 while the main window is minimised. */
+int32_t sd_overlay_shown(void) { HWND w = main_window(); return !w || !IsIconic(w); }
+
 /* Gives this process's main window the logo. 0 until there is a window. */
 int32_t sd_overlay_brand(void) {
-    DWORD pid = 0;
-    HWND w = FindWindowW(NULL, L"swapdeck");
-    if (w) GetWindowThreadProcessId(w, &pid);
-    if (pid != GetCurrentProcessId()) return 0;
+    HWND w = main_window();
+    if (!w) return 0;
     UINT dpi = GetDpiForWindow(w);
     int big = MulDiv(32, dpi ? (int)dpi : 96, 96), small = MulDiv(16, dpi ? (int)dpi : 96, 96);
     SendMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)make_icon(big));
@@ -651,6 +712,7 @@ int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) { (void)wai
 int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
 int32_t sd_overlay_brand(void) { return 1; }
+int32_t sd_overlay_shown(void) { return 1; }
 void sd_overlay_hush(void) {}
 int32_t sd_overlay_supported(void) { return 0; }
 int32_t sd_overlay_alive(void) { return 0; }
