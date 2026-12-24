@@ -78,7 +78,10 @@ swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C f
 blood pkg fetch
 blood test
 blood build swapdeck.main -o swapdeck.exe
+.\win\icon.ps1 swapdeck.exe
 ```
+
+The last line gives the file its icon, which Blood 0.0.22 can't do yet.
 
 On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
 
@@ -90,6 +93,7 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `engine.blood` | telling which engine a model runs on |
 | `history.blood` | the usage history swapdeck keeps when asked to |
 | `overlay.blood`, `win/overlay.c` | the Windows overlay |
+| `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
 | `view.blood` | the window |
 | `main.blood` | settings, command line, and the loop joining them |
 
