@@ -69,12 +69,15 @@ priv fn percent(n: i32) -> str { number(if n < 0 { "N/A" } else { "$n%" }, "100%
 /// What the strip says. `r` is what `Strip.readings` gives, and `other` an engine using the card
 /// without llama-swap.
 pub fn strip_text(d: Deck, r: [i32], other: str) -> str {
-    let heat = if r[1] < 0 { "" } else { "  ${number("${r[1]} °C", "100 °C")}" }
+    let heat = if r[1] < 0 { "" } else { "  ${number("${if r[1] >= HOT { AMBER } else { "" }}${r[1]} °C", "100 °C")}" }
     let memory = if r[3] <= 0 { "" } else { "  $METER  ${number("${gib(r[2])} GB", "${gib(r[3])} GB")}" }
     let graph = if r[0] < 0 && r[3] <= 0 { "" } else { "  $GRAPH" }
     let words = "$WORDS${swap_text(d, other)}$END"
     "$LOGO\t${QUIET}GPU ${percent(r[0])}$graph$heat$memory\t${QUIET}CPU ${percent(r[4])}\t$words"
 }
+
+/// °C from which the temperature stands out. Cards slow themselves down a little above this.
+priv const HOT: i32 = 83
 
 priv fn gib(mib: i32) -> str { tenths(mib.to_f64() / 1_024.0) }
 
@@ -192,7 +195,9 @@ priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Ch
             text.push_str(strip_text(d, r, other))
             Strip.show(text.view_of())
         }
-        let event = Strip.poll(500, mut place)
+        // Sleep until the next reading. A click or a drag wakes it sooner.
+        let since = std.sys.Clock.now() - read
+        let event = Strip.poll(if since >= READ_NS { 0 } else { ((READ_NS - since) / 1_000_000).to_i32() + 1 }, mut place)
         if event == MOVED {
             p = Place { on: true, x: place[0], y: place[1], right: place[2], size: place[3] }
             save_place(dir, p)

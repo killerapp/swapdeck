@@ -302,6 +302,7 @@ test "says what matters on the overlay" {
     // Each number has room for its widest, and so have a loaded model's words.
     assert t.contains("100%") && t.contains("100 °C") && t.contains("24.0 GB") && t.contains("888.8")
     assert short("a-model") == "a-model" && short("é".repeat(30)).ends_with("é…") && short("é".repeat(30)).len() < 45
+    assert !t.contains("\u{3}") && strip_text(d, [92, 85, 21_900, 24_564, 5], "").contains("\u{3}85")
     d.engines = [Engine { model: "a", name: "vLLM" }]
     d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
     d.rows[0].tokens.tokens_per_second = 44.0

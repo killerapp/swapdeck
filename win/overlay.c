@@ -453,21 +453,30 @@ static void find_card(void) {
     }
 }
 
-/* How busy the busiest part of the card was since it was last asked, in %, or -1.
+/* How busy the busiest part of the card was over the last two askings, in %, or -1.
  *
  * A card has a dozen or so engines, most of them always idle, and asking one takes a quarter of a
- * millisecond. So the working ones are asked every time, and the others three at a time in turn. */
+ * millisecond. So the first, which does the drawing and computing on the cards tried, is asked every
+ * time, and so is any that worked in the last minute. The others wait their turn, and what one did
+ * meanwhile is spread over the whole wait, so an engine that works in bursts mustn't be among them.
+ *
+ * Windows adds a piece of work when it ends, so one second can read 5% and the next 150%. The mean
+ * of two is close to what nvidia-smi says. */
 static int32_t card_busy(void) {
-    enum { MOST = 64, IDLE_ASKED = 3 };
-    static struct { LONGLONG ran, at; BOOL working; } seen[MOST];
+    enum { MOST = 64 };
+    static struct { LONGLONG ran, at, busy_at; } seen[MOST];
     static ULONG turn;
+    static double before = -1;
     ULONG count = s_engines < MOST ? s_engines : MOST;
     BOOL ask[MOST], known = FALSE;
     double most = 0;
-    LARGE_INTEGER rate;
+    LARGE_INTEGER rate, start;
     QueryPerformanceFrequency(&rate);
-    for (ULONG i = 0; i < count; i++) ask[i] = seen[i].working || seen[i].at == 0;
-    for (ULONG n = 0; n < IDLE_ASKED && n < count; n++) ask[turn++ % count] = TRUE;
+    QueryPerformanceCounter(&start);
+    for (ULONG i = 0; i < count; i++)
+        ask[i] = i == 0 || seen[i].at == 0 || i == turn ||
+                 (seen[i].busy_at && start.QuadPart - seen[i].busy_at < 60 * rate.QuadPart);
+    turn = count ? (turn + 1) % count : 0;
     for (ULONG i = 0; i < count; i++) {
         D3DKMT_QUERYSTATISTICS q;
         LARGE_INTEGER now;
@@ -483,14 +492,16 @@ static int32_t card_busy(void) {
             double passed = (double)(now.QuadPart - seen[i].at) * 1e7 / (double)rate.QuadPart;
             double busy = passed > 0 ? 100.0 * (double)(ran - seen[i].ran) / passed : 0;
             if (busy > most) most = busy;
-            seen[i].working = busy > 0.5;
+            if (busy > 0.5) seen[i].busy_at = now.QuadPart;
             known = TRUE;
         }
         seen[i].ran = ran;
         seen[i].at = now.QuadPart;
     }
     if (!known) return -1;
-    return most > 99.5 ? 100 : (int32_t)(most + 0.5);
+    double mean = before < 0 ? most : (before + most) / 2;
+    before = most;
+    return mean > 99.5 ? 100 : (int32_t)(mean + 0.5);
 }
 
 /* Bytes of the card's own memory in use, by everything or by one process. */
