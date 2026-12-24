@@ -43,7 +43,7 @@ The main window draws with the graphics card, as most apps do. Open on the same 
 
 With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
 
-The overlay's GPU number comes from Windows, not from NVIDIA's own library, which alone would take 19 MB. Checked each second for two minutes against `nvidia-smi` on a card doing other work, it averaged 58.6% against 59.6% and 92.9% against 94.4%. A single reading was 6 to 7 points off on average and 33 at worst. The temperature stayed within 2 °C and the memory within 60 MiB.
+The overlay's GPU number comes from Windows, not from NVIDIA's own library, which alone would take 19 MB. It can differ from `nvidia-smi`: over four separate minutes the two averages were 1 to 2 points apart in three and 17 points apart in one.
 
 ## Get it
 
