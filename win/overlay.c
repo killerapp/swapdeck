@@ -455,9 +455,9 @@ static void find_card(void) {
 
 /* How busy the busiest part of the card was over the last two askings, in %, or -1.
  *
- * A card has a dozen or so engines, most of them always idle, and asking one takes a quarter of a
+ * A card has a dozen or so engines, most of them always idle, and asking one takes half a
  * millisecond. So the first, which does the drawing and computing on the cards tried, is asked every
- * time, and so is any that worked in the last minute. The others wait their turn, and what one did
+ * time, and so is any that worked in the last minute. The others wait their turn, one every other time, and what one did
  * meanwhile is spread over the whole wait, so an engine that works in bursts mustn't be among them.
  *
  * Windows adds a piece of work when it ends, so one second can read 5% and the next 150%. The mean
@@ -467,6 +467,7 @@ static int32_t card_busy(void) {
     static struct { LONGLONG ran, at, busy_at; } seen[MOST];
     static ULONG turn;
     static double before = -1;
+    static BOOL warm, scan;
     ULONG count = s_engines < MOST ? s_engines : MOST;
     BOOL ask[MOST], known = FALSE;
     double most = 0;
@@ -474,9 +475,10 @@ static int32_t card_busy(void) {
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&start);
     for (ULONG i = 0; i < count; i++)
-        ask[i] = i == 0 || seen[i].at == 0 || i == turn ||
+        ask[i] = i == 0 || seen[i].at == 0 || (scan && i == turn) ||
                  (seen[i].busy_at && start.QuadPart - seen[i].busy_at < 60 * rate.QuadPart);
-    turn = count ? (turn + 1) % count : 0;
+    if (scan && count) turn = (turn + 1) % count;
+    scan = !scan;
     for (ULONG i = 0; i < count; i++) {
         D3DKMT_QUERYSTATISTICS q;
         LARGE_INTEGER now;
@@ -499,6 +501,8 @@ static int32_t card_busy(void) {
         seen[i].at = now.QuadPart;
     }
     if (!known) return -1;
+    /* Windows only starts counting once it is asked, so the first difference comes out as 0. */
+    if (!warm) { warm = TRUE; return -1; }
     double mean = before < 0 ? most : (before + most) / 2;
     before = most;
     return mean > 99.5 ? 100 : (int32_t)(mean + 0.5);

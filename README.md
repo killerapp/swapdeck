@@ -41,7 +41,9 @@ These are medians of three 60-second runs on 24 December 2026, side by side on t
 
 The main window draws with the graphics card, as most apps do. Open on the same PC it took 83 MB in Task Manager and 0.3% of one processor core. You can close it and keep the overlay.
 
-GPU use on the overlay comes from Windows' own counters, like Task Manager's. Over a minute of changing load its average was within about 3 points of `nvidia-smi`, but single readings can differ a lot because the two measure over different moments.
+With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
+
+The overlay's GPU number comes from Windows, not from NVIDIA's own library, which alone would take 19 MB. Checked each second for two minutes against `nvidia-smi` on a card doing other work, it averaged 58.6% against 59.6% and 92.9% against 94.4%. A single reading was 6 to 7 points off on average and 33 at worst. The temperature stayed within 2 °C and the memory within 60 MiB.
 
 ## Get it
 
