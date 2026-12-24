@@ -1,0 +1,43 @@
+/// The parts that talk to llama-swap and the disk, tried against a pretend server and a pretend disk.
+namespace swapdeck
+
+priv fn here() -> Target { Target { url: "http://swap.test", key: "" } }
+
+test "a pause llama-swap refuses says why" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/models/pause", 200, "{}")
+        assert perform(here(), .Pause) is .Done { fault: .None, .. }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/models/pause", 500, "")
+        let .Done { job, fault } = perform(here(), .Pause) else { assert false; return }
+        assert job == .Pause && fault is .Some(_)
+        // The window turns it into a line at the top of the page.
+        let d = live()
+        on(mut d, .Pause)
+        hear(mut d, .Done { job, fault })
+        assert d.fault.starts_with("Pausing failed: ") && !d.paused_here
+    }
+}
+
+test "kept history reaches the disk and comes back" {
+    provide { std.sys.MemFs } {
+        let d = live()
+        d.keep = true
+        hear(mut d, .Rows(parse_rows(r#"{"data":[{"id":7,"timestamp":"2026-12-24T12:00:00Z","model":"a","resp_status_code":200}]}"#)?))
+        write_history(mut d, "/home/swapdeck")
+        assert d.fault == "" && d.unsaved.is_empty()
+        let e = live()
+        e.keep = true
+        open_history(mut e, "/home/swapdeck")
+        assert e.saved.len() == 1 && e.saved[0].model == "a"
+    }
+}
+
+test "history that is off writes nothing" {
+    provide { std.sys.MemFs } {
+        let d = live()
+        hear(mut d, .Rows(parse_rows(r#"{"data":[{"id":7,"timestamp":"2026-12-24T12:00:00Z","model":"a"}]}"#)?))
+        write_history(mut d, "/home/swapdeck")
+        assert !std.sys.Fs.exists(std.path.join("/home/swapdeck", history_name(d.url)))?
+    }
+}

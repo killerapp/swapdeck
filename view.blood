@@ -7,6 +7,14 @@ priv fn green() -> ui.Color { ui.Color.from_rgb(0x4ade80, 1.0) }
 priv fn amber() -> ui.Color { ui.Color.from_rgb(0xfbbf24, 1.0) }
 priv fn rose() -> ui.Color { ui.Color.from_rgb(0xf87171, 1.0) }
 
+/// Darker than the toolkit's own, so the lit parts stand out.
+priv fn theme() -> ui.Theme {
+    ui.Theme {
+        bg: ui.Color.from_rgb(0x0c0c0d, 1.0), surface: ui.Color.from_rgb(0x141416, 1.0), border: ui.Color.from_rgb(0x26262a, 1.0)
+        accent: blue(), ..ui.Theme.dark()
+    }
+}
+
 /// Text of `pt` points in `color`.
 priv fn ink(mut v: ui.View<Msg>, pt: f32, face: u8, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
@@ -27,8 +35,55 @@ priv fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKin
     ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Sm, disabled: off }, DARK, move msg)
 }
 
+/// A name with a switch at the right.
+priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let t = theme()
+    v.stack(key, ui.Box { h: .Fixed(32.0) }) { mut v =>
+        let face = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(t.text), bg: .Some(ui.Color.clear())
+            pad: ui.Insets { top: 7.0, right: 46.0, bottom: 7.0 }
+        })
+        let owner = v.scope_id().child("action")
+        v.button_box("action", label, .Fill, .Fill, face, move msg)
+        v.describe_switch(on)
+        v.row("over", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            v.space()
+            let track = v.style(ui.Style { corners: .Capsule, bg: .Some(t.border), focus_for: owner })
+            v.stack("track", ui.Box { w: .Fixed(34.0), h: .Fixed(18.0), style: track }) { mut v =>
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(blue()), opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(ui.motion.SNAP.enter) })
+                v.rect("fill", ui.Box { h: .Fill, style: fill })
+                v.row("rail", ui.Box { h: .Fill, pad: ui.Insets { left: if on { 18.0 } else { 2.0 }, top: 2.0 } }) { mut v =>
+                    let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if on { t.text } else { t.muted }), transition: .Curve(ui.motion.SNAP.enter) })
+                    v.rect("thumb", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: thumb })
+                }
+            }
+        }
+    }
+}
+
+/// A row of words to choose from, the chosen one underlined.
+priv fn choices(mut v: ui.View<Msg>, key: str, names: [str], at: u64, send: |u64| -> Msg) {
+    let t = theme()
+    v.row(key, ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
+        for i in 0..names.len() {
+            let on = i == at
+            v.col_ix(i, ui.Box { w: .Hug, gap: 1.0 }) { mut v =>
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }), bg: .Some(ui.Color.clear())
+                    color: .Some(if on { t.text } else { t.muted }), hover_color: .Some(t.text), pad: ui.Insets.xy(1.0, 4.0)
+                })
+                v.button_box("word", names[i], .Hug, .Fixed(26.0), st, send(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                let line = v.style(ui.Style { bg: .Some(blue()), radius: 1.0, opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(ui.motion.SNAP.enter) })
+                v.rect("line", ui.Box { h: .Fixed(2.0), style: line })
+            }
+        }
+    }
+}
+
 pub fn draw(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let root = v.style(ui.Style { bg: .Some(t.bg) })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("panes", ui.Box { h: .Fill }) { mut v =>
@@ -51,7 +106,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
 
 // Blood 0.0.22 refuses `ui.kit.dialog` for a message type that owns text, so this draws its own.
 priv fn confirm(q: Question, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56)) })
     let panel = v.style(ui.Style {
         overlay: true, blocks_input: true
@@ -90,7 +145,7 @@ priv fn logo(mut v: ui.View<Msg>) {
 }
 
 priv fn side(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(14.0, 18.0) })
     v.col("side", ui.Box { w: .Fixed(210.0), h: .Fill, gap: 4.0, style: st }) { mut v =>
         let name = ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text)
@@ -115,24 +170,24 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         nav(d, mut v, "Settings", .Settings, .Char { ch: '5' })
         v.spacer("push", .Fill, .Fill)
         // The overlay and pausing are one click away from every page.
-        if d.overlay_can { overlay_button(d, mut v) }
+        if d.overlay_can { overlay_switch(d, mut v) }
         if d.is_live() && d.page != .Live { pause_button(d, mut v, .Md) }
     }
 }
 
-priv fn overlay_button(d: Deck, mut v: ui.View<Msg>) {
-    v.col("overlay", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        ui.kit.button(mut v, "flip", if d.overlay { "Hide overlay" } else { "Show overlay" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, DARK, .Overlay)
-        let small = ink(mut v, 11.5, ui.FACE_REGULAR, ui.Theme.dark().subtle)
+priv fn overlay_switch(d: Deck, mut v: ui.View<Msg>) {
+    v.col("overlay", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        toggle(mut v, "flip", "Overlay", d.overlay, .Overlay)
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, theme().subtle)
         let hint = if d.overlay { "Drag it anywhere. Right-click it for its size." } else { "A small strip over your other windows. It uses no GPU." }
         v.text_box("hint", hint, .Fill, .Hug, small)
     }
 }
 
 priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: ui.KeyIn) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let here = d.page == page
-    let bg = if here { t.border } else { ui.Color.clear() }
+    let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
     let st = v.style(ui.Style {
         font: ui.Font.sized(13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
         color: .Some(if here { t.text } else { t.muted })
@@ -151,7 +206,7 @@ priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: ui.KeyIn)
 // Above every page.
 
 priv fn banner(mut v: ui.View<Msg>, key: str, color: ui.Color, text: str, verb: str, off: bool, move msg: Msg) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let st = v.style(ui.Style {
         bg: .Some(ui.Color.over_srgb(t.bg, color, 0.10))
         border: .Some(color.with_alpha(0.35)), border_w: 1.0
@@ -174,7 +229,7 @@ priv fn notices(d: Deck, mut v: ui.View<Msg>) {
 }
 
 priv fn heading(mut v: ui.View<Msg>, text: str) {
-    let st = ink(mut v, 20.0, ui.FACE_SEMIBOLD, ui.Theme.dark().text)
+    let st = ink(mut v, 20.0, ui.FACE_SEMIBOLD, theme().text)
     v.text("heading", text, st)
 }
 
@@ -187,13 +242,13 @@ priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {
 priv fn blue() -> ui.Color { ui.Color.from_rgb(0x338ced, 1.0) }
 
 /// A raised box for one group of things.
-priv fn panel(mut v: ui.View<Msg>, edge: ui.Color) -> ui.StyleId {
-    let t = ui.Theme.dark()
-    v.style(ui.Style { bg: .Some(t.surface), radius: 12.0, pad: ui.Insets.all(16.0), border_w: 1.0, border: .Some(edge) })
+priv fn panel(mut v: ui.View<Msg>) -> ui.StyleId {
+    let t = theme()
+    v.style(ui.Style { bg: .Some(t.surface), radius: 10.0, pad: ui.Insets.all(18.0) })
 }
 
 priv fn subheading(mut v: ui.View<Msg>, key: str, text: str) {
-    v.text(key, text, ink(mut v, 14.0, ui.FACE_SEMIBOLD, ui.Theme.dark().text))
+    v.text(key, text, ink(mut v, 13.0, ui.FACE_SEMIBOLD, theme().text))
 }
 
 priv fn pause_button(d: Deck, mut v: ui.View<Msg>, size: ui.kit.ButtonSize) {
@@ -216,14 +271,14 @@ priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
 
 /// Whether llama-swap takes requests, and the switch for it.
 priv fn control(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let color = if d.pause.all { amber() } else { green() }
-    let st = panel(mut v, color.with_alpha(0.35))
+    let st = panel(mut v)
     v.row("control", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
         dot(mut v, "dot", color)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             let title = if d.is_busy(.Pause) { "Pausing" } else if d.is_busy(.Resume) { "Resuming" } else if d.pause.all { "Paused" } else { "Taking requests" }
-            v.text("title", title, ink(mut v, 18.0, ui.FACE_SEMIBOLD, t.text))
+            v.text("title", title, ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
             v.text_box("detail", control_text(d), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
         pause_button(d, mut v, .Lg)
@@ -254,14 +309,14 @@ priv fn latest(g: Gauges, line: Vec<Reading>) -> Option<f64> {
 }
 
 priv fn card_panel(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let g = d.gauges
-    let st = panel(mut v, t.border)
+    let st = panel(mut v)
     v.col("card", ui.Box { gap: 12.0, style: st }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             subheading(mut v, "name", if g.name == "" { "Graphics card" } else { g.name.replace("NVIDIA GeForce ", "") })
             let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
-            let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else { "Last hour" }
+            let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else if g.used.is_empty() { "No readings from llama-swap" } else { "Last hour" }
             v.text("note", note, small)
         }
         if g.used.is_empty() { return }
@@ -282,34 +337,48 @@ priv fn whole(x: Option<f64>, unit: str) -> str { if x is .Some(n) { "${(n + 0.5
 
 /// One reading now, over its last hour as a line. `top` is the full scale, or 0 to fit the line.
 priv fn gauge(g: Gauges, mut v: ui.View<Msg>, key: str, label: str, now: str, line: Vec<Reading>, top: f64, w: f32) {
-    let t = ui.Theme.dark()
+    let t = theme()
     v.col(key, ui.Box { w: .Fixed(w), gap: 4.0 }) { mut v =>
         v.text("label", label, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
         v.text("now", now, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
         let dots = curve(g, line, top)
-        v.canvas_static("line", ui.Size { w, h: 44.0 }) { mut c =>
-            c.line(ui.canvas.Pt.new(0.0, 43.5), ui.canvas.Pt.new(w, 43.5), ui.canvas.StrokeStyle { width: 1.0, ink: t.border })
-            for i in 1..dots.len() {
-                let a = dots[i - 1]
-                let b = dots[i]
-                // A gap means nothing was read for a while, so there's nothing to join up.
-                if b.x - a.x > 2.5 / STEPS.to_f32() { continue }
-                c.line(ui.canvas.Pt.new(a.x * w, 42.0 - a.y * 38.0), ui.canvas.Pt.new(b.x * w, 42.0 - b.y * 38.0),
-                    ui.canvas.StrokeStyle { width: 2.0, ink: blue() })
-            }
-            // The newest point stands out, and shows even before there's a line.
-            if !dots.is_empty() {
-                let z = dots[dots.len() - 1]
-                let x = std.num.min(z.x * w, w - 3.0)
-                c.arc(ui.canvas.Pt.new(x, 42.0 - z.y * 38.0), 1.5, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.0, ink: blue() })
-            }
-        }
+        lights(mut v, dots, w)
         v.decorative()
     }
 }
 
+/// Lights from floor to ceiling, and points from one to the next.
+priv const HIGH: u64 = 12
+priv const LIGHT: f32 = 4.0
+
+/// A board of small lights, a column for each point, lit from the floor up to its reading.
+priv fn lights(mut v: ui.View<Msg>, dots: Vec<ui.canvas.Pt>, w: f32) {
+    let t = theme()
+    let across = STEPS.to_u64()
+    let apart = w / STEPS.to_f32()
+    let lit: Vec<u64> = Vec.filled<u64>(across, 0)
+    for p in dots { lit[std.num.min((p.x * STEPS.to_f32()).to_u64(), across - 1)] = std.num.max((p.y * HIGH.to_f32() + 0.5).to_u64(), 1) }
+    let last = if dots.is_empty() { across } else { std.num.min((dots[dots.len() - 1].x * STEPS.to_f32()).to_u64(), across - 1) }
+    // One canvas draws 256 strokes at most, so the board is made of four.
+    v.col("lights", ui.Box { w: .Fixed(w) }) { mut v =>
+        for band in 0..4 {
+            v.canvas_static("band$band", ui.Size { w, h: LIGHT * 3.0 }) { mut c =>
+                for r in 0..3 {
+                    let up = HIGH - band * 3 - r
+                    let y = (r.to_f32() + 0.5) * LIGHT
+                    for i in 0..across {
+                        let x = (i.to_f32() + 0.5) * apart
+                        let ink = if up > lit[i] { t.border.with_alpha(0.6) } else if i == last { t.text } else { blue() }
+                        c.line(ui.canvas.Pt.new(x - 1.0, y), ui.canvas.Pt.new(x + 1.0, y), ui.canvas.StrokeStyle { width: 2.0, ink })
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// How many points an hour is thinned to.
-priv const STEPS: i64 = 120
+priv const STEPS: i64 = 40
 
 /// The last hour as points from 0 to 1 both ways, averaged over equal steps of time.
 priv fn curve(g: Gauges, line: Vec<Reading>, top: f64) -> Vec<ui.canvas.Pt> {
@@ -332,8 +401,8 @@ priv fn curve(g: Gauges, line: Vec<Reading>, top: f64) -> Vec<ui.canvas.Pt> {
 }
 
 priv fn models(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let st = panel(mut v, t.border)
+    let t = theme()
+    let st = panel(mut v)
     v.col("models", ui.Box { gap: 12.0, style: st }) { mut v =>
         subheading(mut v, "title", "Models")
         if d.models.is_empty() {
@@ -345,7 +414,7 @@ priv fn models(d: Deck, mut v: ui.View<Msg>) {
 
 /// The dot's colour and what the model is doing.
 priv fn state_of(d: Deck, m: Model) -> (ui.Color, str) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let since = (d.now - std.num.min(d.models_at, d.now)) / 1_000_000
     if m.peerID != "" { return (t.subtle, "On ${m.peerID}") }
     if m.state == "ready" { return (green(), "Loaded for ${uptime_text(m.uptimeMs + since)}") }
@@ -360,13 +429,35 @@ priv fn state_of(d: Deck, m: Model) -> (ui.Color, str) {
     (t.subtle, "Not loaded")
 }
 
+/// A model as a card made of lights: dark until it is loaded, and filling up while it loads.
+priv fn card_mark(mut v: ui.View<Msg>, color: ui.Color, part: f32) {
+    let t = theme()
+    v.canvas_static("card", ui.Size { w: 24.0, h: 32.0 }) { mut c =>
+        for row in 0..8 {
+            let y = 2.0 + row.to_f32() * 4.0
+            let lit = (8 - row).to_f32() <= part * 8.0 + 0.01
+            for col in 0..6 {
+                // The corners are cut, like a card's.
+                if (row == 0 || row == 7) && (col == 0 || col == 5) { continue }
+                // Lit from the top left.
+                let shade = 1.0 - (row + col).to_f32() * 0.05
+                let ink = if lit { color.with_alpha(shade) } else { t.subtle.with_alpha(0.4) }
+                let x = 2.0 + col.to_f32() * 4.0
+                c.line(ui.canvas.Pt.new(x - 1.0, y), ui.canvas.Pt.new(x + 1.0, y), ui.canvas.StrokeStyle { width: 2.0, ink })
+            }
+        }
+    }
+    v.decorative()
+}
+
 priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let up = m.is_up()
     let engine = d.engine(m.id)
     let (color, doing) = state_of(d, m)
     v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        dot(mut v, "dot", color)
+        let far = if m.loadingProgress is .Some(p) { p.to_f32() } else { 0.0 }
+        card_mark(mut v, color, if up && m.state != "starting" { 1.0 } else { far })
         v.col("about", ui.Box { gap: 3.0 }) { mut v =>
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
@@ -396,9 +487,9 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
 }
 
 priv fn flights(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let since = (d.now - std.num.min(d.flights_at, d.now)) / 1_000_000
-    let st = panel(mut v, t.border)
+    let st = panel(mut v)
     v.col("running", ui.Box { gap: 8.0, style: st }) { mut v =>
         subheading(mut v, "title", "Running now")
         for i in 0..d.flights.len() {
@@ -423,7 +514,7 @@ priv const SPANS: [Span; 5] = [.Hour, .HalfDay, .Day, .Week, .Month]
 priv const MEASURES: [Measure; 4] = [.Written, .Read, .Requests, .Speed]
 
 priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         heading(mut v, "Analytics")
         if d.only != "" {
@@ -433,7 +524,7 @@ priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
         v.space()
         let at: u64 = 0
         for i in 0..SPANS.len() { if SPANS[i] == d.span { at = i } }
-        ui.kit.segments(mut v, "span", ["1 hour", "12 hours", "24 hours", "7 days", "30 days"], at, 380.0, DARK, { n => .Look(SPANS[n]) })
+        choices(mut v, "span", ["1 hour", "12 hours", "24 hours", "7 days", "30 days"], at, { n => .Look(SPANS[n]) })
     }
     if !d.is_live() { return }
     let .Some(u) = d.usage else {
@@ -461,8 +552,8 @@ priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
 }
 
 priv fn tile(mut v: ui.View<Msg>, key: str, label: str, value: str, note: str) {
-    let t = ui.Theme.dark()
-    let st = panel(mut v, t.border)
+    let t = theme()
+    let st = panel(mut v)
     v.col(key, ui.Box { gap: 3.0, style: st }) { mut v =>
         v.text("label", label, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
         v.text("value", value, ink(mut v, 22.0, ui.FACE_SEMIBOLD, t.text))
@@ -473,10 +564,10 @@ priv fn tile(mut v: ui.View<Msg>, key: str, label: str, value: str, note: str) {
 priv const BAR_H: f32 = 150.0
 
 priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let high = 0.0
     for b in u.buckets { high = std.num.max(high, d.measure.of(b)) }
-    let st = panel(mut v, t.border)
+    let st = panel(mut v)
     v.col("chart", ui.Box { gap: 10.0, style: st }) { mut v =>
         let plot = v.scope_id().child("graph").child("plot")
         let over: Option<u64> = if d.picked is .Some(i) && i < u.buckets.len() { .Some(i) } else { .None }
@@ -484,7 +575,7 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             let at: u64 = 0
             for i in 0..MEASURES.len() { if MEASURES[i] == d.measure { at = i } }
-            ui.kit.segments(mut v, "measure", ["Written", "Read", "Requests", "Speed"], at, 320.0, DARK, { n => .Chart(MEASURES[n]) })
+            choices(mut v, "measure", ["Written", "Read", "Requests", "Speed"], at, { n => .Chart(MEASURES[n]) })
             v.space()
             let said = if over is .Some(i) {
                 let b = u.buckets[i]
@@ -503,7 +594,7 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
                     v.col_at("slot", i, ui.Box { h: .Fill, style: slot }) { mut v =>
                         v.on_click(.Pick(i))
                         v.spacer("air", .Fill, .Fill)
-                        let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }) })
+                        let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }), transition: .Curve(ui.motion.SETTLE.enter) })
                         v.rect("bar", ui.Box { h: .Fixed(tall), style: bar })
                     }
                 }
@@ -524,12 +615,12 @@ priv const USE_COLUMNS: [ui.GridTrack; 6] = [.Fr(2.0), .Fr(1.6), .Fixed(80.0), .
 
 /// The same measure per model as bars, with every number beside them.
 priv fn by_model(d: Deck, u: Usage, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     let list = u.models.filter { m => m.requests > 0 }
     list.sort_by_key { m => 0 - (d.measure.of(m) * 1_000.0).to_i64() }
     let high = 0.0
     for m in list { high = std.num.max(high, d.measure.of(m)) }
-    let st = panel(mut v, t.border)
+    let st = panel(mut v)
     v.col("by_model", ui.Box { gap: 10.0, style: st }) { mut v =>
         let head = ink(mut v, 11.5, ui.FACE_MEDIUM, t.subtle)
         let right = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Right), color: .Some(t.subtle) })
@@ -576,7 +667,7 @@ priv const COLUMNS: [ui.GridTrack; 7] = [
 ]
 
 priv fn activity_page(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     heading(mut v, "Activity")
     if d.rows.is_empty() {
         if d.is_live() { empty(mut v, "No requests yet", "Finished requests show up here with their token counts and speed.") }
@@ -621,13 +712,13 @@ priv fn count(n: i64) -> str { if n < 0 { "–" } else { "$n" } }
 // Logs.
 
 priv fn logs_page(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         heading(mut v, "Logs")
         let newest = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
         v.text("order", if d.hold { "${plural(d.held.len(), "new line", "new lines")} waiting" } else { "Newest first" }, newest)
         v.space()
-        ui.kit.segments(mut v, "from", ["All", "llama-swap", "Models"], d.logs_from, 270.0, DARK, { n => .LogsFrom(n) })
+        choices(mut v, "from", ["All", "llama-swap", "Models"], d.logs_from, { n => .LogsFrom(n) })
         button(mut v, "hold", if d.hold { "Follow" } else { "Hold still" }, .Secondary, false, .HoldLogs)
     }
     if d.logs.is_empty() {
@@ -653,7 +744,7 @@ priv fn logs_page(d: Deck, mut v: ui.View<Msg>) {
 // Settings.
 
 priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
+    let t = theme()
     heading(mut v, "Settings")
     v.col("form", ui.Box { max_w: 520.0, gap: 6.0 }) { mut v =>
         let label = ink(mut v, 12.5, ui.FACE_MEDIUM, t.text)
@@ -670,25 +761,20 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "go", "Save and connect", ui.kit.ButtonStyle {}, DARK, .Save)
         }
         v.row("rule_row", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
-        v.row("history", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.text("title", "Keep usage history", label)
-            ui.kit.badge(mut v, "state", if d.keep { "On" } else { "Off" }, if d.keep { .Ok } else { .Neutral }, DARK)
-            v.space()
-            if d.has_saved && !d.keep { button(mut v, "forget", "Delete kept history", .Ghost, false, .Forget) }
-            button(mut v, "keep", if d.keep { "Turn off" } else { "Turn on" }, .Secondary, false, .Keep)
-        }
+        toggle(mut v, "history", "Keep usage history", d.keep, .Keep)
         let told = if d.keep {
             "${plural(d.saved.len(), "request", "requests")} kept. Analytics come from here, so they last when llama-swap restarts. Requests that finish while swapdeck is closed are added next time, unless llama-swap restarted in between. To delete what is kept, turn this off first."
         } else {
             "llama-swap forgets its history when it restarts. Turn this on and swapdeck keeps its own on this computer: times, models, token counts and speeds, never prompts or answers. llama-swap's settings aren't touched."
         }
         v.text_box("history_help", told, .Fill, .Hug, help)
+        if d.has_saved && !d.keep { v.row("clear", ui.Box { }) { mut v => button(mut v, "forget", "Delete kept history", .Secondary, false, .Forget) } }
     }
 }
 
 /// An empty field shows its label, dimmed so it doesn't read as something typed.
 priv fn field_style(mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
-    let t = ui.Theme.dark()
+    let t = theme()
     let id = v.scope_id().child(key)
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: id, bg: .Some(t.bg)
