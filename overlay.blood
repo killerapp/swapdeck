@@ -72,27 +72,11 @@ pub fn strip_text(d: Deck, r: [i32], other: str) -> str {
     let heat = if r[1] < 0 { "" } else { "  ${number("${r[1]} °C", "100 °C")}" }
     let memory = if r[3] <= 0 { "" } else { "  $METER  ${number("${gib(r[2])} GB", "${gib(r[3])} GB")}" }
     let graph = if r[0] < 0 && r[3] <= 0 { "" } else { "  $GRAPH" }
-    let words = "$WORDS${swap_text(d, other)}${widest_swap_text(d)}$END"
+    let words = "$WORDS${swap_text(d, other)}$END"
     "$LOGO\t${QUIET}GPU ${percent(r[0])}$graph$heat$memory\t${QUIET}CPU ${percent(r[4])}\t$words"
 }
 
 priv fn gib(mib: i32) -> str { tenths(mib.to_f64() / 1_024.0) }
-
-/// The longest that `swap_text` gets for each model, so swapping one for another keeps the size too.
-priv fn widest_swap_text(d: Deck) -> str {
-    let out = ""
-    let left = MOST_MODELS
-    for m in d.models {
-        // The overlay has room for this many. Any after it can still widen the strip once.
-        if left == 0 { break }
-        left -= 1
-        let engine = d.engine(m.id)
-        out = "$out$OR${loaded(short(m.id), if engine == "" { "llama.cpp" } else { engine }, last_speed("888.8"))}"
-    }
-    out
-}
-
-priv const MOST_MODELS: u64 = 60
 
 priv fn loaded(name: str, engine: str, doing: str) -> str {
     let on = if engine == "" { "" } else { "$QUIET  $engine" }
@@ -101,7 +85,7 @@ priv fn loaded(name: str, engine: str, doing: str) -> str {
 
 priv fn last_speed(n: str) -> str { "$QUIET  last $STRONG$n$QUIET tok/s" }
 
-/// A model's name with a long tail cut off, since the strip keeps room for the longest.
+/// A model's name with a long tail cut off.
 pub fn short(name: str) -> str {
     if name.len() <= 40 { return name.clone() }
     let end: u64 = 38
@@ -124,13 +108,17 @@ priv fn swap_text(d: Deck, other: str) -> str {
     if up.is_empty() { return "$GREY_DOT${QUIET}Ready" }
     let m = up[0]
     let more = if up.len() > 1 { " +${up.len() - 1}" } else { "" }
-    if m.state == "starting" { return "$AMBER_DOT${QUIET}Loading $STRONG${short(m.id)}$more" }
+    let name = "${short(m.id)}$more"
+    let engine = d.engine(m.id)
+    // As wide while it loads, answers and waits, so requests don't change the strip's size.
+    let room = "$OR${loaded(name, if engine == "" { "llama.cpp" } else { engine }, last_speed("888.8"))}"
+    if m.state == "starting" { return "$AMBER_DOT${QUIET}Loading $STRONG$name$room" }
     let running = d.flying("")
     let doing = if running > 0 { "$STRONG  $running running" }
         else if d.rows.find({ x => x.model == m.id && x.tokens.tokens_per_second > 0.0 }) is .Some(x) {
             last_speed(tenths(x.tokens.tokens_per_second))
-        } else { "" }
-    loaded("${short(m.id)}$more", d.engine(m.id), doing)
+        } else { "$QUIET  no speed yet" }
+    "${loaded(name, engine, doing)}$room"
 }
 
 /// How often the numbers are read, and how often Settings is checked for a new address.

@@ -19,7 +19,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on.
 - **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
-- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Drag it anywhere. Right-click it for its size or to turn it off.
+- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Press Show overlay on any page, then drag it anywhere. Right-click it for its size or to turn it off.
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
 ![Analytics for the last 7 days](docs/analytics.png)

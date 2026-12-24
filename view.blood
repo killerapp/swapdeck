@@ -114,8 +114,18 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         nav(d, mut v, "Logs", .Logs, .Char { ch: '4' })
         nav(d, mut v, "Settings", .Settings, .Char { ch: '5' })
         v.spacer("push", .Fill, .Fill)
-        // Pausing is one click away from every page.
+        // The overlay and pausing are one click away from every page.
+        if d.overlay_can { overlay_button(d, mut v) }
         if d.is_live() && d.page != .Live { pause_button(d, mut v, .Md) }
+    }
+}
+
+priv fn overlay_button(d: Deck, mut v: ui.View<Msg>) {
+    v.col("overlay", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        ui.kit.button(mut v, "flip", if d.overlay { "Hide overlay" } else { "Show overlay" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, DARK, .Overlay)
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, ui.Theme.dark().subtle)
+        let hint = if d.overlay { "Drag it anywhere. Right-click it for its size." } else { "A small strip over your other windows. It uses no GPU." }
+        v.text_box("hint", hint, .Fill, .Hug, small)
     }
 }
 
@@ -673,15 +683,6 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
             "llama-swap forgets its history when it restarts. Turn this on and swapdeck keeps its own on this computer: times, models, token counts and speeds, never prompts or answers. llama-swap's settings aren't touched."
         }
         v.text_box("history_help", told, .Fill, .Hug, help)
-        if !d.overlay_can { return }
-        v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
-        v.row("overlay", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.text("title", "Overlay", label)
-            ui.kit.badge(mut v, "state", if d.overlay { "On" } else { "Off" }, if d.overlay { .Ok } else { .Neutral }, DARK)
-            v.space()
-            button(mut v, "flip", if d.overlay { "Turn off" } else { "Turn on" }, .Secondary, false, .Overlay)
-        }
-        v.text_box("overlay_help", "A small strip over your other windows with the graphics card, the processor and the loaded model. Drag it anywhere, and right-click it for its size or to turn it off. It stays when you close swapdeck. The processor draws it, not the graphics card.", .Fill, .Hug, help)
     }
 }
 

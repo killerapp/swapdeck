@@ -299,7 +299,7 @@ test "says what matters on the overlay" {
     let d = live()
     let t = strip_text(d, [92, 64, 21_900, 24_564, 5], "")
     assert t.contains("92%") && t.contains("64 °C") && t.contains("21.4") && t.contains("5%")
-    // Each number has room for its widest, and the words for every model.
+    // Each number has room for its widest, and so have a loaded model's words.
     assert t.contains("100%") && t.contains("100 °C") && t.contains("24.0 GB") && t.contains("888.8")
     assert short("a-model") == "a-model" && short("é".repeat(30)).ends_with("é…") && short("é".repeat(30)).len() < 45
     d.engines = [Engine { model: "a", name: "vLLM" }]
@@ -318,7 +318,8 @@ test "names an engine that uses the card without llama-swap" {
     assert found.len() == 2 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "KoboldCpp"
     let d = live()
     d.models = [model("a", "stopped")]
-    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Ready")
+    // Nothing loaded, so no room is held.
+    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Ready\u{14}")
     assert strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside llama-swap")
     d.models = [model("a", "ready")]
     assert !strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside")

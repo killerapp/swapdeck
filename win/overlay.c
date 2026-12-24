@@ -177,8 +177,8 @@ static void logo(Canvas c, float x, float y, float size) {
 }
 
 /* A slot holds something that changes, and keeps its width while it does. It is `17 shown 19 other
- * 19 other 20`: as wide as the widest of them, and never narrower than it has been. 18 in place of
- * 17 puts what is shown on the left instead of the right. */
+ * 19 other 20`: as wide as the widest of them. 17 is for numbers, which sit on the right and never
+ * get narrower than they have been. 18 is for words, which sit on the left. */
 enum { SLOT_RIGHT = 17, SLOT_LEFT, SLOT_OR, SLOT_END, SLOTS = 8 };
 static int s_widest[SLOTS];
 
@@ -193,17 +193,18 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wc
         if (*p == SLOT_RIGHT || *p == SLOT_LEFT) {
             int right = *p == SLOT_RIGHT, n = slot < SLOTS ? slot++ : SLOTS - 1;
             const wchar_t *shown = p + 1;
-            int own = 0;
+            int own = 0, widest = right ? s_widest[n] : 0;
             do {
                 p++;
                 int first = p == shown;
                 int wide = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 }, &p, 0);
                 if (first) own = wide;
-                if (wide > s_widest[n]) s_widest[n] = wide;
+                if (wide > widest) widest = wide;
             } while (*p == SLOT_OR);
             if (*p) p++;
-            lay_out(dc, quiet, strong, px, c, &shown, right ? x + s_widest[n] - own : x);
-            x += s_widest[n];
+            s_widest[n] = widest;
+            lay_out(dc, quiet, strong, px, c, &shown, right ? x + widest - own : x);
+            x += widest;
             continue;
         }
         if (*p == 1) { SelectObject(dc, quiet); SetTextColor(dc, RGB(176, 176, 184)); p++; continue; }
