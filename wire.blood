@@ -1,0 +1,275 @@
+/// What llama-swap says, as plain values. Written against llama-swap v286; fields this app doesn't
+/// use are left out, and unknown ones are skipped.
+namespace swapdeck
+
+@derive(std.Json, std.Eq)
+pub struct Model {
+    pub id: str
+    pub name: str = ""
+    pub description: str = ""
+    /// `stopped`, `starting`, `ready`, `stopping` or `shutdown`. Empty for a model on another server.
+    pub state: str = ""
+    pub unlisted: bool = false
+    pub peerID: str = ""
+    pub context_length: u64 = 0
+    pub uptimeMs: u64 = 0
+    pub loadingProgress: Option<f64> = .None
+    pub loadingMessage: str = ""
+}
+
+/// It holds the card, or is about to.
+pub fn Model.is_up(m: Model) -> bool { m.state == "ready" || m.state == "starting" }
+
+@derive(std.Json, std.Eq)
+pub struct Flight {
+    pub id: str
+    pub model: str = ""
+    pub req_path: str = ""
+    pub remote_ip: str = ""
+    pub resp_bytes: u64 = 0
+    pub elapsed_ms: u64 = 0
+}
+
+@derive(std.Json)
+pub struct FlightNews {
+    pub operation: str
+    pub requests: Option<Vec<Flight>> = .None
+    pub request: Option<Flight> = .None
+    pub id: str = ""
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct Tokens {
+    pub input_tokens: i64 = 0
+    pub output_tokens: i64 = 0
+    pub cache_tokens: i64 = 0
+    pub tokens_per_second: f64 = 0.0
+    pub prompt_per_second: f64 = 0.0
+    /// Milliseconds spent reading and writing. -1 when the model's server didn't say.
+    pub prompt_ms: i64 = -1
+    pub decode_ms: i64 = -1
+}
+
+@derive(std.Json)
+pub struct Row {
+    pub id: u64
+    pub timestamp: str = ""
+    pub model: str = ""
+    pub req_path: str = ""
+    pub resp_status_code: i64 = 0
+    pub tokens: Tokens = Tokens {}
+    pub duration_ms: u64 = 0
+    pub error_msg: str = ""
+}
+
+@derive(std.Json)
+priv struct RowPage { data: Option<Vec<Row>> = .None }
+
+/// What only `/v1/models` knows: the numbers a config puts under a model's `metadata:`.
+@derive(std.Eq)
+pub struct Card { pub id: str, pub context: u64 = 0, pub quant: str = "" }
+
+/// Whether llama-swap is refusing requests, for everything or for the models named.
+@derive(std.Eq)
+pub struct Pause { pub all: bool = false, pub models: Vec<str> = [] }
+
+/// Requests and tokens added up, for one slice of time or one model. Rates count only the tokens
+/// whose time is known, so `timed_*` is what to divide by.
+@derive(std.Json, std.Eq)
+pub struct Use {
+    /// Unix seconds. 0 in a model's total.
+    pub start: i64 = 0
+    /// Empty in a slice of time.
+    pub model: str = ""
+    pub requests: i64 = 0
+    pub http_errors: i64 = 0
+    pub input_tokens: i64 = 0
+    pub output_tokens: i64 = 0
+    pub cache_tokens: i64 = 0
+    pub timed_input_tokens: i64 = 0
+    pub timed_output_tokens: i64 = 0
+    pub prompt_ms: f64 = 0.0
+    pub decode_ms: f64 = 0.0
+}
+
+/// What `/api/metrics/overview` says about one stretch of time.
+pub struct Usage {
+    pub bucket_seconds: i64 = 0
+    pub buckets: Vec<Use> = []
+    pub models: Vec<Use> = []
+}
+
+@derive(std.Json)
+priv struct UsageWire { bucket_seconds: i64 = 0, buckets: Option<Vec<Use>> = .None, models: Option<Vec<Use>> = .None }
+
+pub fn parse_usage(text: str) -> Usage fails { std.json.Bad } {
+    let w = std.json.decode<UsageWire>(text)?
+    Usage { bucket_seconds: w.bucket_seconds, buckets: w.buckets.clone() ?? [], models: w.models.clone() ?? [] }
+}
+
+/// One reading: when, in unix ms, and how much.
+@derive(std.Eq, Copy)
+pub struct Reading { pub at: i64, pub value: f64 }
+
+/// The first graphics card's readings, oldest first.
+pub struct Gauges {
+    pub name: str = ""
+    /// The server's clock, in unix ms.
+    pub now: i64 = 0
+    /// The readings have stopped because no model is loaded.
+    pub idle: bool = false
+    pub used: Vec<Reading> = []
+    pub total: Vec<Reading> = []
+    pub util: Vec<Reading> = []
+    pub temp: Vec<Reading> = []
+    pub watts: Vec<Reading> = []
+}
+
+@derive(std.Eq)
+pub struct LogText { pub source: str, pub data: str }
+
+/// One message from `/api/events` or `/api/events/logs`.
+pub enum Event {
+    Models(Vec<Model>)
+    Paused(Pause)
+    Flights(FlightNews)
+    Finished
+    Log(LogText)
+    Other
+}
+
+@derive(std.Json)
+priv struct Envelope { @std.Json(rename: "type") kind: str, data: str = "" }
+@derive(std.Json)
+priv struct LogWire { source: str = "", data: str = "" }
+@derive(std.Json)
+priv struct PauseWire { paused: bool = false, models: std.json.Value = .Null }
+
+/// Reads the text after `data:` in a server-sent event.
+pub fn parse_event(text: str) -> Event fails { std.json.Bad } {
+    let e = std.json.decode<Envelope>(text)?
+    if e.kind == "modelStatus" { return .Models(std.json.decode<Vec<Model>>(e.data)?) }
+    if e.kind == "inflight" { return .Flights(std.json.decode<FlightNews>(e.data)?) }
+    if e.kind == "activity" { return .Finished }
+    if e.kind == "logData" {
+        let l = std.json.decode<LogWire>(e.data)?
+        return .Log(LogText { source: l.source, data: l.data })
+    }
+    if e.kind == "pauseChanged" {
+        let p = std.json.decode<PauseWire>(e.data)?
+        let names: Vec<str> = []
+        if p.models is .Object { keys, .. } {
+            for i in 0..keys.len() { names.push(keys[i].clone()) }
+        }
+        return .Paused(Pause { all: p.paused, models: names })
+    }
+    .Other
+}
+
+pub fn parse_rows(text: str) -> Vec<Row> fails { std.json.Bad } {
+    std.json.decode<RowPage>(text)?.data ?? []
+}
+
+@derive(std.Json)
+priv struct SwapMeta { context_length: std.json.Value = .Null, quantization: std.json.Value = .Null }
+@derive(std.Json)
+priv struct CardMeta { llamaswap: Option<SwapMeta> = .None }
+@derive(std.Json)
+priv struct CardWire { id: str, context_length: u64 = 0, meta: Option<CardMeta> = .None }
+@derive(std.Json)
+priv struct CardPage { data: Option<Vec<CardWire>> = .None }
+
+pub fn parse_cards(text: str) -> Vec<Card> fails { std.json.Bad } {
+    let out: Vec<Card> = []
+    for c in std.json.decode<CardPage>(text)?.data ?? [] {
+        let card = Card { id: c.id.clone(), context: c.context_length }
+        if c.meta is .Some(m) && m.llamaswap is .Some(s) {
+            // `metadata:` is free text to llama-swap, so only take values of the kind expected.
+            if card.context == 0 && s.context_length is .Number(n) { card.context = std.num.parse_u64(n.text) ?? 0 }
+            if s.quantization is .Str(q) { card.quant = q.clone() }
+        }
+        out.push(move card)
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct PerfDevice { id: str = "", kind: str = "", name: str = "" }
+@derive(std.Json)
+priv struct PerfLine { device: str = "", metric: str = "", t: Option<Vec<i64>> = .None, v: Option<Vec<f64>> = .None }
+@derive(std.Json)
+priv struct PerfPage {
+    now: i64 = 0
+    devices: Option<Vec<PerfDevice>> = .None
+    series: Option<Vec<PerfLine>> = .None
+    waitingForModel: Option<Vec<str>> = .None
+}
+
+/// Reads the first graphics card out of `/api/performance`.
+pub fn parse_gauges(text: str) -> Gauges fails { std.json.Bad } {
+    let page = std.json.decode<PerfPage>(text)?
+    let g = Gauges { now: page.now, idle: !(page.waitingForModel.clone() ?? []).is_empty() }
+    let devices = page.devices.clone() ?? []
+    let card = devices.find({ d => d.kind == "gpu" }) ?? return g
+    g.name = card.name.clone()
+    for line in page.series.clone() ?? [] {
+        if line.device != card.id { continue }
+        if line.metric == "gpu.mem.used" { g.used = readings(line) }
+        if line.metric == "gpu.mem.total" { g.total = readings(line) }
+        if line.metric == "gpu.util" { g.util = readings(line) }
+        if line.metric == "gpu.temp" { g.temp = readings(line) }
+        if line.metric == "gpu.power" { g.watts = readings(line) }
+    }
+    g
+}
+
+priv fn readings(line: PerfLine) -> Vec<Reading> {
+    let t = line.t.clone() ?? []
+    let v = line.v.clone() ?? []
+    let out: Vec<Reading> = []
+    for i in 0..std.num.min(t.len(), v.len()) { out.push(Reading { at: t[i], value: v[i] }) }
+    out
+}
+
+@derive(std.Json)
+priv struct FaultPage { error: std.json.Value = .Null }
+
+/// The reason inside an error reply, or the start of the reply when it isn't llama-swap's JSON.
+pub fn fault_text(status: u16, body: str) -> str {
+    let said = try {
+        match std.json.decode<FaultPage>(body)?.error {
+            .Str(s) => s.clone()
+            .Object { keys, values } => {
+                let m = ""
+                for i in 0..keys.len() {
+                    if keys[i] == "message" && values[i] is .Str(s) { m = s.clone() }
+                }
+                m
+            }
+            _ => ""
+        }
+    } catch { _ => "" }
+    if said != "" { return said }
+    let first = body.trim()
+    if first == "" || first.starts_with("<") { return "llama-swap answered $status" }
+    let end = first.floor_char_boundary(std.num.min(first.len(), 200))
+    "$status: ${first[0..end]}"
+}
+
+/// A model name as one piece of a URL. Slashes stay, because llama-swap matches names that have them.
+pub fn url_name(id: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if plain || b == '-' || b == '_' || b == '.' || b == '~' || b == '/' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b >> 4).to_u64()))
+            out.push_byte(hex.byte((b & 15).to_u64()))
+        }
+    }
+    out.to_str() ?? id.clone()
+}

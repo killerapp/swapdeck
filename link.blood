@@ -1,0 +1,227 @@
+/// The conversation with llama-swap. Everything here runs on background tasks: they take `Job`s
+/// from one channel and put `News` on another, and never touch the window.
+namespace swapdeck
+
+/// Where llama-swap is. The key is only ever sent to `url`; it is not saved or shown.
+pub struct Target { pub url: str, pub key: str = "" }
+
+/// Something to ask of llama-swap.
+@derive(std.Eq)
+pub enum Job {
+    Load(str)
+    Unload(str)
+    Pause
+    Resume
+    PauseModel(str)
+    ResumeModel(str)
+    Cancel(str)
+    FetchCards
+    /// The command behind each running model. llama-swap leaves out stopped ones.
+    FetchEngines
+    FetchRows
+    /// Card readings newer than this unix ms. 0 asks for the whole hour llama-swap keeps.
+    FetchGauges(i64)
+    /// Every finished request llama-swap still knows of from unix second `since` on.
+    FetchHistory { since: i64 }
+    FetchUsage { span: Span, model: str, zone: i64 }
+}
+
+/// How far back the analytics look. llama-swap picks the slice of time each bar covers.
+@derive(std.Eq, Copy)
+pub enum Span { Hour, HalfDay, Day, Week, Month }
+
+pub fn Span.query(s: Span) -> str {
+    match s { .Hour => "1h", .HalfDay => "12h", .Day => "24h", .Week => "7d", .Month => "30d" }
+}
+
+/// Something that happened, for the window to show.
+pub enum News {
+    /// The event stream opened.
+    Up
+    /// The event stream ended or couldn't open. `denied` means the key was refused.
+    Down { why: str, denied: bool }
+    Told(Event)
+    Cards(Vec<Card>)
+    Rows(Vec<Row>)
+    Gauges(Gauges)
+    Usage { span: Span, model: str, usage: Usage }
+    History(Vec<Row>)
+    Engines(Vec<Engine>)
+    /// A job ended, with the reason if it failed.
+    Done { job: Job, fault: Option<str> }
+}
+
+/// How long a model may take to load. llama-swap gives up by itself after its `healthCheckTimeout`,
+/// so this only ends a request nobody is answering.
+priv const LOAD_MS: u64 = 1_800_000
+/// Unloading waits for the model's process to end.
+priv const STOP_MS: u64 = 120_000
+priv const RETRY_NS: u64 = 2_000_000_000
+
+/// The method and path that carry out `job`.
+pub fn Job.route(job: Job) -> (http.Method, str) {
+    match job {
+        // Any request through `/upstream/` loads the model first. llama-swap's own page does the same.
+        .Load(id) => (.Get, "/upstream/${url_name(id)}/")
+        .Unload(id) => (.Post, "/api/models/unload/${url_name(id)}")
+        .Pause => (.Post, "/api/models/pause")
+        .Resume => (.Post, "/api/models/resume")
+        .PauseModel(id) => (.Post, "/api/models/pause/${url_name(id)}")
+        .ResumeModel(id) => (.Post, "/api/models/resume/${url_name(id)}")
+        .Cancel(id) => (.Post, "/api/inflight/${url_name(id)}/cancel")
+        .FetchCards => (.Get, "/v1/models")
+        .FetchEngines => (.Get, "/running")
+        .FetchRows => (.Get, "/api/metrics/activity?limit=100")
+        .FetchGauges(after) => (.Get, "/api/performance?after=$after")
+        .FetchHistory { .. } => (.Get, history_page(1))
+        .FetchUsage { span, model, zone } => {
+            let only = if model == "" { "" } else { "&model=${url_name(model).replace("/", "%2F")}" }
+            (.Get, "/api/metrics/overview?window=${span.query()}$only${zone_query(zone)}")
+        }
+    }
+}
+
+/// Whether `job` only reads.
+pub fn Job.is_fetch(job: Job) -> bool { job is .FetchCards || job is .FetchEngines || job is .FetchRows || job is .FetchGauges(_) || job is .FetchUsage { .. } || job is .FetchHistory { .. } }
+
+/// Lines the bars up with local hours and days. These zone names count west as positive, and only
+/// whole hours have one; elsewhere the bars follow UTC.
+priv fn zone_query(zone: i64) -> str {
+    let hours = zone / 3_600
+    if zone % 3_600 != 0 || hours < -12 || hours > 14 { return "" }
+    if hours >= 0 { "&timezone=Etc/GMT-$hours" } else { "&timezone=Etc/GMT%2B${0 - hours}" }
+}
+
+/// The key holds characters a request can't carry, such as a line break.
+@derive(Copy, std.Show)
+pub struct BadKey {}
+
+priv fn request(to: Target, method: http.Method, path: str) -> http.ClientRequest fails { BadKey } {
+    let req = http.ClientRequest.new(method, "${to.url}$path")
+    if to.key == "" { return req }
+    req.with_bearer(to.key) catch { _ => fail BadKey {} }
+}
+
+/// A failure in words for the person, without the request's headers.
+pub fn explain(e: http.ClientError) -> str {
+    match e {
+        .Request { kind, .. } => match kind {
+            .Connect { .. } => "Nothing is answering at that address"
+            .Dns { host, .. } => "Can't find a computer named $host"
+            .Timeout { .. } => "llama-swap took too long to answer"
+            .Cancelled => "Stopped"
+            .Insecure | .Tls { .. } => "Only http:// addresses work"
+            .InvalidUrl { .. } => "That isn't a web address"
+            _ => "The connection broke off"
+        }
+        .Response { status, .. } => "llama-swap's answer didn't make sense ($status)"
+    }
+}
+
+/// The most rows llama-swap hands over at once.
+priv const PAGE: u64 = 999
+/// Enough for every request a machine is likely to finish in a month.
+priv const PAGES: u64 = 200
+
+priv fn history_page(n: u64) -> str { "/api/metrics/activity?limit=$PAGE&page=$n" }
+
+/// Collects rows, newest first, back to `since`. Rows that arrive meanwhile push others onto the
+/// next page, so some can come twice; whoever keeps them drops repeats.
+priv fn read_history(to: Target, since: i64) -> Vec<Row> needs { http.Client } fails { http.ClientError, BadKey, std.json.Bad } {
+    let all: Vec<Row> = []
+    for n in 1..PAGES + 1 {
+        let req = request(to, .Get, history_page(n))?
+            .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 })
+        let resp = http.Client.execute(req)?
+        if !resp.is_ok() { return all }
+        let rows = parse_rows(std.text.from_utf8_lossy(resp.bytes()))?
+        let done = rows.len() < PAGE || seconds_of(rows[rows.len() - 1].timestamp) < since
+        for r in rows { all.push(r.clone()) }
+        if done { break }
+    }
+    all
+}
+
+/// Does one job and says what came of it.
+fn perform(to: Target, job: Job) -> News needs { http.Client } {
+    let fault = try {
+        if job is .FetchHistory { since } { return .History(read_history(to, since)?) }
+        let (method, path) = job.route()
+        let total = if job is .Load(_) { LOAD_MS } else { STOP_MS }
+        let req = request(to, method, path)?
+            .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: total, total_ms: total, idle_ms: 60_000 })
+        let resp = http.Client.execute(req)?
+        let body = std.text.from_utf8_lossy(resp.bytes())
+        match job {
+            // A model without a page of its own answers 404 once it's running.
+            .Load(_) => if resp.status < 400 || resp.status == 404 && !body.contains("\"src\":\"llama-swap\"") { return .Done { job: job.clone(), fault: .None } }
+            _ => if resp.is_ok() {
+                if job is .FetchCards { return .Cards(parse_cards(body)?) }
+                if job is .FetchEngines { return .Engines(parse_engines(body)?) }
+                if job is .FetchRows { return .Rows(parse_rows(body)?) }
+                if job is .FetchGauges(_) { return .Gauges(parse_gauges(body)?) }
+                if job is .FetchUsage { span, model, .. } {
+                    return .Usage { span, model: model.clone(), usage: parse_usage(body)? }
+                }
+                return .Done { job: job.clone(), fault: .None }
+            }
+        }
+        fault_text(resp.status, body)
+    } catch {
+        BadKey {} => "The API key has characters that can't be sent"
+        std.json.Bad { .. } => "llama-swap's answer didn't make sense"
+        e => explain(e)
+    }
+    .Done { job: job.clone(), fault: .Some(fault) }
+}
+
+/// Takes jobs until the channel closes.
+pub fn work(to: Target, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        if news.send(perform(to, job)) is .Err(_) { return }
+    }
+}
+
+/// Reads one stream of events until it ends, passing on each.
+priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) -> Option<(str, bool)>
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { http.ClientError, BadKey }
+{
+    let req = request(to, .Get, path)?
+        .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 15_000, total_ms: 0, idle_ms: 0 })
+    let s = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() {
+        let status = s.status()
+        if status == 401 || status == 403 { return .Some(("llama-swap refused the API key", true)) }
+        return .Some(("llama-swap answered $status. This app needs a version with /api/events", false))
+    }
+    if main && news.send(.Up) is .Err(_) { return .None }
+    let parser = http.SseParser.new()
+    loop {
+        let .Some(ev) = s.next_sse(mut parser)? else { return .Some(("llama-swap closed the connection", false)) }
+        // One message this app can't read shouldn't cost the rest.
+        let told: Event = parse_event(ev.data) catch { _ => .Other }
+        if told is .Other { continue }
+        if news.send(.Told(move told)) is .Err(_) { return .None }
+    }
+}
+
+/// Keeps one stream open, trying again after a pause when it ends. Only the `main` one reports
+/// that llama-swap is up or down.
+pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks }
+{
+    while !std.tasks.scope_cancelled() {
+        let end: Option<(str, bool)> = try { listen(to, path, main, news)? } catch {
+            BadKey {} => .Some(("The API key has characters that can't be sent", true))
+            e => .Some((explain(e), false))
+        }
+        let .Some((why, denied)) = end else { return }
+        if main && !std.tasks.scope_cancelled() {
+            if news.send(.Down { why, denied }) is .Err(_) { return }
+        }
+        std.tasks.sleep(std.time.nanos(RETRY_NS)) catch { _ => return }
+    }
+}

@@ -1,0 +1,77 @@
+name: Windows
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP\install.ps1
+          & $env:RUNNER_TEMP\install.ps1 -Version 0.0.22
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+          "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+      - name: Find the C++ build tools
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(LIB|INCLUDE|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' } | ForEach-Object { $_ >> $env:GITHUB_ENV }
+      - run: blood pkg fetch
+      - run: blood test
+      - run: blood build swapdeck.main -o swapdeck.exe
+      - run: .\swapdeck.exe --version
+      - name: Pack it with the licences
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (.\swapdeck.exe --version).Trim().Split(' ')[1]
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag is $env:GITHUB_REF_NAME but the program says $version"
+          }
+          New-Item -ItemType Directory pack\licenses | Out-Null
+          Copy-Item swapdeck.exe, LICENSE, README.md pack
+          # The program contains parts of Blood's library, whose licences ask for their notices to go along.
+          foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt') {
+            Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/$f" -OutFile "pack\licenses\Blood-$f"
+          }
+          $zip = "swapdeck-$version-windows-x64.zip"
+          Compress-Archive pack\* $zip
+          "$((Get-FileHash $zip).Hash.ToLower())  $zip" | Out-File -Encoding ascii "$zip.sha256"
+          Get-ChildItem pack -Recurse -File | Select-Object Length, FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: swapdeck-*.zip*
+
+  # Publishing a release on GitHub with a new tag such as v0.7.1 adds the files to it. Pushing the
+  # tag alone makes a draft release to look over first.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+      - run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "swapdeck $GITHUB_REF_NAME" --notes ""
+          gh release upload "$GITHUB_REF_NAME" swapdeck-*.zip* --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

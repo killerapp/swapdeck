@@ -1,0 +1,109 @@
+/// Works out which engine a model runs on from the command llama-swap started it with. The command
+/// itself can hold keys and private paths, so only a name ever leaves this file.
+namespace swapdeck
+
+/// How a program's file name starts, and what to call it. The longer of two that match goes first.
+priv const ENGINES: [(str, str); 13] = [
+    ("llama-server", "llama.cpp")
+    ("llama.cpp", "llama.cpp")
+    ("llama_cpp", "llama.cpp")
+    ("llamafile", "llamafile")
+    ("koboldcpp", "KoboldCpp")
+    ("vllm", "vLLM")
+    ("sglang", "SGLang")
+    ("tabbyapi", "TabbyAPI")
+    ("mlx_lm", "MLX")
+    ("ollama", "Ollama")
+    ("whisper-server", "whisper.cpp")
+    ("sd-server", "stable-diffusion.cpp")
+    ("text-embeddings", "TEI")
+]
+
+/// Programs that only start another one.
+priv const STARTERS: [str; 14] = ["cmd", "powershell", "pwsh", "bash", "sh", "env", "python", "python3", "py", "uv", "uvx", "docker", "podman", "wsl"]
+
+/// The engine behind a command: a known name, else the program's own, else nothing.
+pub fn engine_of(cmd: str) -> str {
+    let words = words_of(cmd)
+    if words.is_empty() { return "" }
+    // `cmd /c engine.exe ...` names the engine third.
+    let at: u64 = if program_of(words[0]) == "cmd" && words.len() > 2 && std.text.lower(words[1]) == "/c" { 2 } else { 0 }
+    let first = program_of(words[at])
+    if !is_starter(first) {
+        let known = known_engine(first)
+        return if known == "" { first } else { known }
+    }
+    for i in at + 1..words.len() {
+        // A model file can be named after anything, so it says nothing about the engine.
+        if std.text.lower(words[i]).ends_with(".gguf") { continue }
+        let name = known_engine(program_of(words[i]))
+        if name != "" { return name }
+    }
+    ""
+}
+
+priv fn is_starter(program: str) -> bool {
+    for s in STARTERS { if s == program { return true } }
+    false
+}
+
+pub fn known_engine(program: str) -> str {
+    for (start, name) in ENGINES { if program.starts_with(start) { return name.clone() } }
+    ""
+}
+
+/// `C:\bin\Llama-Server.exe` is `llama-server`.
+pub fn program_of(word: str) -> str {
+    let from: u64 = 0
+    for i in 0..word.len() { if word.byte(i) == '/' || word.byte(i) == '\\' { from = i + 1 } }
+    let name = std.text.lower(word[from..word.len()])
+    if name.ends_with(".exe") { name[0..name.len() - 4].clone() } else { name }
+}
+
+/// Splits at spaces outside quotes.
+priv fn words_of(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    for i in 0..cmd.len() {
+        let b = cmd.byte(i)
+        if quote != 0 && b == quote { quote = 0 }
+        else if quote == 0 && (b == '"' || b == '\'') { quote = b }
+        else if quote == 0 && (b == ' ' || b == '\n' || b == '\r' || b == '\t') {
+            if !word.is_empty() { out.push(std.text.from_utf8_lossy(word.view_of())); word = std.bytes.Bytes.new() }
+        }
+        else { word.push_byte(b) }
+    }
+    if !word.is_empty() { out.push(std.text.from_utf8_lossy(word.view_of())) }
+    out
+}
+
+@derive(std.Json)
+priv struct RunningWire { model: str, cmd: str = "" }
+@derive(std.Json)
+priv struct RunningPage { running: Option<Vec<RunningWire>> = .None }
+
+/// What a running model runs on.
+@derive(std.Eq)
+pub struct Engine { pub model: str, pub name: str }
+
+pub fn parse_engines(text: str) -> Vec<Engine> fails { std.json.Bad } {
+    let out: Vec<Engine> = []
+    for r in std.json.decode<RunningPage>(text)?.running ?? [] {
+        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd) })
+    }
+    out
+}
+
+/// The engine `model` runs on, or last ran on. Empty until it has been seen running.
+pub fn Deck.engine(d: Deck, model: str) -> str {
+    if d.engines.find({ e => e.model == model }) is .Some(e) { e.name.clone() } else { "" }
+}
+
+/// Takes in what is running now, and keeps what is known about the rest.
+pub fn Deck.hear_engines(mut d: Deck, move now: Vec<Engine>) {
+    for e in d.engines {
+        if !(now.find({ n => n.model == e.model }) is .Some(_)) { now.push(e.clone()) }
+    }
+    d.engines = now
+}

@@ -1,0 +1,610 @@
+/* The overlay's window, its readings of this computer, and starting and stopping it.
+ *
+ * It is a layered window: the picture is drawn by the CPU into a bitmap and handed to Windows, and
+ * only when what it says has changed. Nothing here makes a graphics device, so it holds no memory
+ * on the card and asks it for no work of its own. */
+#include <stdint.h>
+#include <stddef.h>
+
+/* What sd_overlay_poll says happened. */
+enum { SD_NOTHING, SD_MOVED, SD_CLOSED };
+
+#ifdef _WIN32
+#include <windows.h>
+/* The kernel's graphics calls, which Task Manager's numbers come from too. gdi32 has them. */
+typedef LONG NTSTATUS;
+#include <d3dkmthk.h>
+#include <math.h>
+#include <tlhelp32.h>
+#include <wchar.h>
+
+static const wchar_t CLASS_NAME[] = L"swapdeck.overlay";
+
+static HWND s_wnd;
+static int s_event;
+static int s_size = 1;                 /* 0 small, 1 medium, 2 large */
+static int s_x, s_y, s_right;          /* a top corner: the right one when s_right */
+static wchar_t s_text[512];
+static int s_stale;
+static POINT s_grab;                   /* where a drag began, and the window then */
+static RECT s_from;
+
+/* The last readings, and card use at the last PAST readings, newest at the end. */
+enum { PAST = 30 };
+static int32_t s_now[5] = { -1, -1, -1, -1, -1 };
+static int32_t s_past[PAST];
+
+static const int FONT_PX[3] = { 15, 19, 26 };
+
+enum { MENU_OPEN = 1, MENU_SMALL, MENU_MEDIUM, MENU_LARGE, MENU_HIDE };
+
+static BOOL launch(const wchar_t *args) {
+    wchar_t path[1024], line[1100];
+    DWORD n = GetModuleFileNameW(NULL, path, 1024);
+    if (n == 0 || n >= 1024) return FALSE;
+    swprintf(line, 1100, L"\"%ls\"%ls", path, args);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessW(path, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return FALSE;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return TRUE;
+}
+
+static void open_swapdeck(void) {
+    HWND w = FindWindowW(NULL, L"swapdeck");
+    if (!w) { launch(L""); return; }
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    SetForegroundWindow(w);
+}
+
+/* Takes the corner nearest a side of the screen, so the text grows away from that side. */
+static void note_place(void) {
+    RECT r;
+    MONITORINFO mi;
+    GetWindowRect(s_wnd, &r);
+    mi.cbSize = sizeof mi;
+    GetMonitorInfoW(MonitorFromWindow(s_wnd, MONITOR_DEFAULTTONEAREST), &mi);
+    s_right = r.left + r.right > mi.rcMonitor.left + mi.rcMonitor.right;
+    s_x = s_right ? r.right : r.left;
+    s_y = r.top;
+}
+
+static void show_menu(void) {
+    HMENU m = CreatePopupMenu();
+    POINT p;
+    AppendMenuW(m, MF_STRING, MENU_OPEN, L"Open swapdeck");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (s_size == 0 ? MF_CHECKED : 0), MENU_SMALL, L"Small");
+    AppendMenuW(m, MF_STRING | (s_size == 1 ? MF_CHECKED : 0), MENU_MEDIUM, L"Medium");
+    AppendMenuW(m, MF_STRING | (s_size == 2 ? MF_CHECKED : 0), MENU_LARGE, L"Large");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, MENU_HIDE, L"Turn off the overlay");
+    GetCursorPos(&p);
+    /* A menu only closes on a click elsewhere if its owner is in front. */
+    SetForegroundWindow(s_wnd);
+    int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, s_wnd, NULL);
+    DestroyMenu(m);
+    if (pick == MENU_OPEN) open_swapdeck();
+    if (pick >= MENU_SMALL && pick <= MENU_LARGE) {
+        s_size = pick - MENU_SMALL;
+        s_stale = 1;
+        s_event = SD_MOVED;
+    }
+    if (pick == MENU_HIDE) s_event = SD_CLOSED;
+}
+
+static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+        GetCursorPos(&s_grab);
+        GetWindowRect(w, &s_from);
+        SetCapture(w);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (GetCapture() == w) {
+            POINT p;
+            GetCursorPos(&p);
+            SetWindowPos(w, NULL, s_from.left + p.x - s_grab.x, s_from.top + p.y - s_grab.y, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            note_place();
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == w) { ReleaseCapture(); s_event = SD_MOVED; }
+        return 0;
+    case WM_LBUTTONDBLCLK: open_swapdeck(); return 0;
+    case WM_RBUTTONUP: show_menu(); return 0;
+    case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEALL)); return TRUE;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_DPICHANGED: case WM_DISPLAYCHANGE: s_stale = 1; return 0;
+    case WM_CLOSE: s_event = SD_CLOSED; return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+static HFONT font(int px, int weight) {
+    return CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+}
+
+/* A picture being drawn, 0xRRGGBB a pixel. */
+typedef struct { uint32_t *bits; int w, h; } Canvas;
+
+/* How much of the pixel (x, y) a rounded box covers, 0 to 1. */
+static float cover(int x, int y, float left, float top, float w, float h, float radius) {
+    float dx = fabsf(x + 0.5f - left - w / 2) - w / 2 + radius;
+    float dy = fabsf(y + 0.5f - top - h / 2) - h / 2 + radius;
+    float out = sqrtf((dx > 0 ? dx * dx : 0) + (dy > 0 ? dy * dy : 0));
+    float in = dx > dy ? dx : dy;
+    float c = 0.5f - (out + (in < 0 ? in : 0) - radius);
+    return c < 0 ? 0 : c > 1 ? 1 : c;
+}
+
+static uint32_t mix(uint32_t under, uint32_t over, float a) {
+    uint32_t out = 0;
+    for (int s = 0; s < 24; s += 8) {
+        float u = (float)(under >> s & 255), o = (float)(over >> s & 255);
+        out |= (uint32_t)(u + (o - u) * a + 0.5f) << s;
+    }
+    return out;
+}
+
+static void box(Canvas c, float x, float y, float w, float h, float radius, uint32_t color) {
+    if (!c.bits || w <= 0 || h <= 0) return;
+    if (radius > w / 2) radius = w / 2;
+    if (radius > h / 2) radius = h / 2;
+    /* Text drawn so far has to land before the pixels are touched directly. */
+    GdiFlush();
+    for (int py = (int)y > 0 ? (int)y : 0; py < c.h && py < y + h; py++)
+        for (int px = (int)x > 0 ? (int)x : 0; px < c.w && px < x + w; px++) {
+            uint32_t *p = &c.bits[py * c.w + px];
+            *p = mix(*p, color, cover(px, py, x, y, w, h, radius));
+        }
+}
+
+enum { BACK = 0x141417, TRACK = 0x34343b, LIGHT = 0xe4e4e7, BLUE = 0x338ced, GREEN = 0x4ade80, AMBER = 0xfbbf24, GREY = 0x71717a };
+
+/* swapdeck's mark: a deck of three cards seen from the side, the middle one sliding out. */
+static void logo(Canvas c, float x, float y, float size) {
+    float bar = size * 0.22f, gap = size * 0.17f, wide = size * 0.74f;
+    box(c, x, y, wide, bar, bar / 2, LIGHT);
+    box(c, x + size - wide, y + bar + gap, wide, bar, bar / 2, BLUE);
+    box(c, x, y + 2 * (bar + gap), wide, bar, bar / 2, LIGHT);
+}
+
+/* Draws the text, or only measures it when `dc` has nowhere to draw. Bytes below 4 change the ink:
+ * 1 quiet, 2 strong, 3 amber. Or they are a picture: 4 the logo, 5 card use lately, 6 its
+ * memory, 14 to 16 a green, amber or grey dot. A tab is a line between groups. */
+static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c) {
+    int h = px * 2, draw = c.bits != NULL;
+    int x = px * 3 / 4;
+    const wchar_t *p = s_text;
+    SelectObject(dc, quiet);
+    SetTextColor(dc, RGB(176, 176, 184));
+    while (*p) {
+        if (*p == 1) { SelectObject(dc, quiet); SetTextColor(dc, RGB(176, 176, 184)); p++; continue; }
+        if (*p == 2) { SelectObject(dc, strong); SetTextColor(dc, RGB(255, 255, 255)); p++; continue; }
+        if (*p == 3) { SelectObject(dc, strong); SetTextColor(dc, RGB(251, 191, 36)); p++; continue; }
+        if (*p == L'\t') {
+            x += px * 3 / 4;
+            box(c, (float)x, h * 0.28f, px / 16.0f + 0.5f, h * 0.44f, 0, 0x3f3f46);
+            x += px * 3 / 4 + 1;
+            p++;
+            continue;
+        }
+        if (*p == 4) {
+            float size = px * 0.95f;
+            logo(c, (float)x, (h - size) / 2, size);
+            x += px;
+            p++;
+            continue;
+        }
+        if (*p == 5) {
+            float step = px / 8.0f, tall = px * 1.05f, foot = (h + tall) / 2;
+            for (int i = 0; i < PAST; i++) {
+                float up = tall * s_past[i] / 100;
+                box(c, x + i * step, foot - 1, step * 0.72f, 1, 0, TRACK);
+                box(c, x + i * step, foot - up, step * 0.72f, up, 0, BLUE);
+            }
+            x += (int)(PAST * step);
+            p++;
+            continue;
+        }
+        if (*p == 6) {
+            float wide = px * 3.0f, tall = px * 0.32f, top = (h - tall) / 2;
+            float full = s_now[3] > 0 && s_now[2] > 0 ? (float)s_now[2] / s_now[3] : 0;
+            float fill = wide * (full > 1 ? 1 : full);
+            box(c, (float)x, top, wide, tall, tall / 2, TRACK);
+            box(c, (float)x, top, full > 0 && fill < tall ? tall : fill, tall, tall / 2, BLUE);
+            x += (int)wide;
+            p++;
+            continue;
+        }
+        if (*p >= 14 && *p <= 16) {
+            float size = px * 0.42f;
+            box(c, (float)x, (h - size) / 2, size, size, size / 2, *p == 14 ? GREEN : *p == 15 ? AMBER : GREY);
+            x += px * 3 / 4;
+            p++;
+            continue;
+        }
+        int n = 0;
+        while (p[n] >= 32) n++;
+        if (n == 0) { p++; continue; }
+        SIZE sz;
+        TEXTMETRICW tm;
+        GetTextExtentPoint32W(dc, p, n, &sz);
+        GetTextMetricsW(dc, &tm);
+        if (draw) TextOutW(dc, x, (h - tm.tmHeight) / 2, p, n);
+        x += sz.cx;
+        p += n;
+    }
+    return x + px * 3 / 4;
+}
+
+static int paint(void) {
+    UINT dpi = GetDpiForWindow(s_wnd);
+    int px = MulDiv(FONT_PX[s_size], dpi ? (int)dpi : 96, 96);
+    int h = px * 2, ok = 0;
+    float radius = px * 0.55f;
+    HDC screen = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screen);
+    HFONT quiet = font(px, FW_NORMAL), strong = font(px, FW_SEMIBOLD);
+    HGDIOBJ old_font = SelectObject(dc, quiet);
+    int w = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 });
+
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    uint32_t *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (bmp && bits) {
+        HGDIOBJ old_bmp = SelectObject(dc, bmp);
+        for (int i = 0; i < w * h; i++) bits[i] = BACK;
+        SetBkMode(dc, TRANSPARENT);
+        lay_out(dc, quiet, strong, px, (Canvas){ bits, w, h });
+        GdiFlush();
+        /* GDI leaves alpha at 0. Set it, with a hairline edge so the box shows on dark windows too. */
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            /* Only the edge needs working out. */
+            if (x > radius && x < w - radius - 1 && y > 0 && y < h - 1) { bits[y * w + x] |= 0xff000000; continue; }
+            float a = cover(x, y, 0, 0, (float)w, (float)h, radius);
+            float inner = cover(x, y, 1, 1, w - 2.0f, h - 2.0f, radius - 1);
+            uint32_t c = mix(0x4a4a52, bits[y * w + x] & 0xffffff, inner);
+            bits[y * w + x] = mix(0, c, a) | (uint32_t)(a * 255 + 0.5f) << 24;
+        }
+        /* Keep it on a screen that is there, without forgetting where the person put it. */
+        POINT at = { s_right ? s_x - w : s_x, s_y }, zero = { 0, 0 };
+        RECT r = { at.x, at.y, at.x + w, at.y + h };
+        MONITORINFO mi;
+        mi.cbSize = sizeof mi;
+        GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi);
+        if (at.x + w > mi.rcMonitor.right) at.x = mi.rcMonitor.right - w;
+        if (at.x < mi.rcMonitor.left) at.x = mi.rcMonitor.left;
+        if (at.y + h > mi.rcMonitor.bottom) at.y = mi.rcMonitor.bottom - h;
+        if (at.y < mi.rcMonitor.top) at.y = mi.rcMonitor.top;
+        SIZE sz = { w, h };
+        BLENDFUNCTION bf = { AC_SRC_OVER, 0, 242, AC_SRC_ALPHA };
+        ok = UpdateLayeredWindow(s_wnd, screen, &at, &sz, dc, &zero, 0, &bf, ULW_ALPHA) != 0;
+        SelectObject(dc, old_bmp);
+    }
+    if (bmp) DeleteObject(bmp);
+    SelectObject(dc, old_font);
+    DeleteObject(quiet);
+    DeleteObject(strong);
+    DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+    return ok;
+}
+
+/* Opens the window. `size` below 0 means it has never been placed. 0 if it can't, or one is open. */
+int32_t sd_overlay_open(int32_t x, int32_t y, int32_t right, int32_t size) {
+    if (FindWindowW(CLASS_NAME, NULL)) return 0;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    WNDCLASSEXW wc;
+    ZeroMemory(&wc, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = on_message;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = CLASS_NAME;
+    if (!RegisterClassExW(&wc)) return 0;
+    if (size < 0) {
+        /* The top right, just under where NVIDIA's own overlay sits. */
+        RECT work;
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        s_x = work.right - 16;
+        s_y = work.top + 56;
+        s_right = 1;
+    } else {
+        s_x = x; s_y = y; s_right = right != 0;
+        s_size = size > 2 ? 2 : size;
+    }
+    s_wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, CLASS_NAME,
+                            L"swapdeck overlay", WS_POPUP, s_right ? s_x - 1 : s_x, s_y, 1, 1, NULL, NULL, wc.hInstance, NULL);
+    if (!s_wnd) return 0;
+    ShowWindow(s_wnd, SW_SHOWNOACTIVATE);
+    return 1;
+}
+
+/* Sets the text (UTF-8) and draws it if it differs. */
+void sd_overlay_show(const uint8_t *text, size_t len) {
+    wchar_t next[512];
+    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, next, 511) : 0;
+    next[n] = 0;
+    if (s_stale || wcscmp(next, s_text) != 0) {
+        wcscpy(s_text, next);
+        s_stale = !paint();
+    }
+    /* Other always-on-top windows can end up over it. */
+    SetWindowPos(s_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+/* Sleeps until there is input or `wait_ms` has passed, deals with the input, and says what happened.
+ * `place` gets x, y, right and size. */
+int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) {
+    MSG m;
+    MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    if (s_stale && s_text[0]) s_stale = !paint();
+    if (len >= 4) { place[0] = s_x; place[1] = s_y; place[2] = s_right; place[3] = s_size; }
+    int e = s_event;
+    s_event = SD_NOTHING;
+    return e;
+}
+
+int32_t sd_overlay_supported(void) { return 1; }
+int32_t sd_overlay_alive(void) { return FindWindowW(CLASS_NAME, NULL) != NULL; }
+int32_t sd_overlay_start(void) { return sd_overlay_alive() || launch(L" --overlay"); }
+int32_t sd_overlay_stop(void) { HWND w = FindWindowW(CLASS_NAME, NULL); return !w || PostMessageW(w, WM_CLOSE, 0, 0); }
+
+/* The graphics card, or 0. With several it is the one with the most memory of its own. */
+static D3DKMT_HANDLE s_card;
+static LUID s_card_id;
+static ULONGLONG s_card_memory;
+static ULONG s_engines, s_segments;
+
+static BOOL card_info(D3DKMT_HANDLE card, KMTQUERYADAPTERINFOTYPE type, void *data, UINT size) {
+    D3DKMT_QUERYADAPTERINFO q;
+    ZeroMemory(&q, sizeof q);
+    q.hAdapter = card;
+    q.Type = type;
+    q.pPrivateDriverData = data;
+    q.PrivateDriverDataSize = size;
+    return D3DKMTQueryAdapterInfo(&q) >= 0;
+}
+
+static BOOL statistics(D3DKMT_QUERYSTATISTICS *q) {
+    q->AdapterLuid = s_card_id;
+    return D3DKMTQueryStatistics(q) >= 0;
+}
+
+static void find_card(void) {
+    D3DKMT_ADAPTERINFO all[32];
+    D3DKMT_ENUMADAPTERS2 list;
+    if (s_card) return;
+    ZeroMemory(&list, sizeof list);
+    list.NumAdapters = 32;
+    list.pAdapters = all;
+    if (D3DKMTEnumAdapters2(&list) < 0) return;
+    for (ULONG i = 0; i < list.NumAdapters; i++) {
+        D3DKMT_ADAPTERTYPE kind;
+        D3DKMT_SEGMENTSIZEINFO size;
+        D3DKMT_CLOSEADAPTER done = { all[i].hAdapter };
+        ZeroMemory(&kind, sizeof kind);
+        ZeroMemory(&size, sizeof size);
+        if (card_info(all[i].hAdapter, KMTQAITYPE_ADAPTERTYPE, &kind, sizeof kind) && !kind.SoftwareDevice &&
+            card_info(all[i].hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &size, sizeof size) &&
+            (!s_card || size.DedicatedVideoMemorySize > s_card_memory)) {
+            done.hAdapter = s_card;
+            s_card = all[i].hAdapter;
+            s_card_id = all[i].AdapterLuid;
+            s_card_memory = size.DedicatedVideoMemorySize;
+        }
+        if (done.hAdapter) D3DKMTCloseAdapter(&done);
+    }
+    D3DKMT_QUERYSTATISTICS q;
+    ZeroMemory(&q, sizeof q);
+    q.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+    if (s_card && statistics(&q)) {
+        s_engines = q.QueryResult.AdapterInformation.NodeCount;
+        s_segments = q.QueryResult.AdapterInformation.NbSegments;
+    }
+}
+
+/* How busy the busiest part of the card was since it was last asked, in %, or -1.
+ *
+ * A card has a dozen or so engines, most of them always idle, and asking one takes a quarter of a
+ * millisecond. So the working ones are asked every time, and the others three at a time in turn. */
+static int32_t card_busy(void) {
+    enum { MOST = 64, IDLE_ASKED = 3 };
+    static struct { LONGLONG ran, at; BOOL working; } seen[MOST];
+    static ULONG turn;
+    ULONG count = s_engines < MOST ? s_engines : MOST;
+    BOOL ask[MOST], known = FALSE;
+    double most = 0;
+    LARGE_INTEGER rate;
+    QueryPerformanceFrequency(&rate);
+    for (ULONG i = 0; i < count; i++) ask[i] = seen[i].working || seen[i].at == 0;
+    for (ULONG n = 0; n < IDLE_ASKED && n < count; n++) ask[turn++ % count] = TRUE;
+    for (ULONG i = 0; i < count; i++) {
+        D3DKMT_QUERYSTATISTICS q;
+        LARGE_INTEGER now;
+        if (!ask[i]) { known = TRUE; continue; }
+        ZeroMemory(&q, sizeof q);
+        q.Type = D3DKMT_QUERYSTATISTICS_NODE;
+        q.QueryNode.NodeId = i;
+        if (!statistics(&q)) return -1;
+        QueryPerformanceCounter(&now);
+        LONGLONG ran = q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart;
+        if (seen[i].at) {
+            /* Engines count the time they ran in units of 100 ns. */
+            double passed = (double)(now.QuadPart - seen[i].at) * 1e7 / (double)rate.QuadPart;
+            double busy = passed > 0 ? 100.0 * (double)(ran - seen[i].ran) / passed : 0;
+            if (busy > most) most = busy;
+            seen[i].working = busy > 0.5;
+            known = TRUE;
+        }
+        seen[i].ran = ran;
+        seen[i].at = now.QuadPart;
+    }
+    if (!known) return -1;
+    return most > 99.5 ? 100 : (int32_t)(most + 0.5);
+}
+
+/* Bytes of the card's own memory in use, by everything or by one process. */
+static ULONGLONG card_used(HANDLE process) {
+    ULONGLONG used = 0;
+    for (ULONG i = 0; i < s_segments; i++) {
+        D3DKMT_QUERYSTATISTICS q;
+        ZeroMemory(&q, sizeof q);
+        q.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+        q.QuerySegment.SegmentId = i;
+        /* An aperture is the computer's memory lent to the card. */
+        if (!statistics(&q) || q.QueryResult.SegmentInformation.Aperture) continue;
+        if (!process) { used += q.QueryResult.SegmentInformation.BytesResident; continue; }
+        ZeroMemory(&q, sizeof q);
+        q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
+        q.hProcess = process;
+        q.QueryProcessSegment.SegmentId = i;
+        if (statistics(&q)) used += q.QueryResult.ProcessSegmentInformation.BytesCommitted;
+    }
+    return used;
+}
+
+static unsigned long long ticks(FILETIME t) { return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime; }
+
+/* Card busy %, °C, memory used and total in MiB, then CPU busy %. -1 for what can't be read. */
+void sd_overlay_readings(int32_t *out, size_t len) {
+    if (len < 5) return;
+    int32_t memory = s_now[2];
+    for (int i = 0; i < 5; i++) out[i] = -1;
+    find_card();
+    if (s_card) {
+        D3DKMT_ADAPTER_PERFDATA heat;
+        ZeroMemory(&heat, sizeof heat);
+        out[0] = card_busy();
+        if (card_info(s_card, KMTQAITYPE_ADAPTERPERFDATA, &heat, sizeof heat) && heat.Temperature > 0)
+            out[1] = (int32_t)((heat.Temperature + 5) / 10);
+        out[2] = (int32_t)(card_used(NULL) >> 20);
+        out[3] = (int32_t)(s_card_memory >> 20);
+    }
+    static unsigned long long last_idle, last_all;
+    FILETIME idle, kernel, user;
+    if (GetSystemTimes(&idle, &kernel, &user)) {
+        /* Kernel time includes idle time. */
+        unsigned long long i = ticks(idle), all = ticks(kernel) + ticks(user);
+        if (last_all && all > last_all) out[4] = (int32_t)(100 - (i - last_idle) * 100 / (all - last_all));
+        last_idle = i;
+        last_all = all;
+    }
+    CopyMemory(s_now, out, sizeof s_now);
+    /* The pictures change without the text changing. */
+    int32_t busy = out[0] > 0 ? out[0] : 0, moved = memory / 64 != out[2] / 64;
+    for (int i = 0; i < PAST; i++) {
+        int32_t next = i + 1 < PAST ? s_past[i + 1] : busy;
+        if (next != s_past[i]) moved = 1;
+        s_past[i] = next;
+    }
+    if (moved) s_stale = 1;
+}
+
+/* Every program running, a line each: its process id, a space and its file name. How many bytes. */
+int32_t sd_overlay_programs(uint8_t *out, size_t len) {
+    PROCESSENTRY32W e;
+    size_t at = 0;
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (all == INVALID_HANDLE_VALUE) return 0;
+    e.dwSize = sizeof e;
+    for (BOOL more = Process32FirstW(all, &e); more; more = Process32NextW(all, &e)) {
+        wchar_t line[MAX_PATH + 16];
+        char utf8[1024];
+        swprintf(line, MAX_PATH + 16, L"%lu %ls\n", e.th32ProcessID, e.szExeFile);
+        int got = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof utf8, NULL, NULL) - 1;
+        if (got <= 0 || at + (size_t)got > len) continue;
+        CopyMemory(out + at, utf8, (size_t)got);
+        at += (size_t)got;
+    }
+    CloseHandle(all);
+    return (int32_t)at;
+}
+
+/* MiB of the card's own memory that a process holds. */
+int32_t sd_overlay_card_memory(uint32_t pid) {
+    find_card();
+    HANDLE p = s_card ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid) : NULL;
+    if (!p) return 0;
+    ULONGLONG used = card_used(p);
+    CloseHandle(p);
+    return (int32_t)(used >> 20);
+}
+
+static HICON make_icon(int size) {
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = size;
+    bi.bmiHeader.biHeight = -size;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    uint32_t *bits = NULL;
+    HBITMAP color = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    HICON icon = NULL;
+    if (color && bits && mask) {
+        float edge = size * 0.17f;
+        for (int i = 0; i < size * size; i++) bits[i] = BACK;
+        logo((Canvas){ bits, size, size }, edge, edge + size * 0.02f, size - 2 * edge);
+        for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+            float a = cover(x, y, 0, 0, (float)size, (float)size, size * 0.22f);
+            bits[y * size + x] = (bits[y * size + x] & 0xffffff) | (uint32_t)(a * 255 + 0.5f) << 24;
+        }
+        ICONINFO ii = { TRUE, 0, 0, mask, color };
+        icon = CreateIconIndirect(&ii);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
+    return icon;
+}
+
+/* Opened from Explorer, swapdeck gets a console of its own that nobody asked for. In a terminal it
+ * shares the terminal's, which stays. */
+void sd_overlay_hush(void) {
+    DWORD ids[2];
+    if (GetConsoleProcessList(ids, 2) == 1) FreeConsole();
+}
+
+/* Gives this process's main window the logo. 0 until there is a window. */
+int32_t sd_overlay_brand(void) {
+    DWORD pid = 0;
+    HWND w = FindWindowW(NULL, L"swapdeck");
+    if (w) GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return 0;
+    UINT dpi = GetDpiForWindow(w);
+    int big = MulDiv(32, dpi ? (int)dpi : 96, 96), small = MulDiv(16, dpi ? (int)dpi : 96, 96);
+    SendMessageW(w, WM_SETICON, ICON_BIG, (LPARAM)make_icon(big));
+    SendMessageW(w, WM_SETICON, ICON_SMALL, (LPARAM)make_icon(small));
+    return 1;
+}
+
+#else
+/* Only Windows has it. */
+int32_t sd_overlay_open(int32_t x, int32_t y, int32_t right, int32_t size) { (void)x; (void)y; (void)right; (void)size; return 0; }
+void sd_overlay_show(const uint8_t *text, size_t len) { (void)text; (void)len; }
+int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) { (void)wait_ms; (void)place; (void)len; return SD_CLOSED; }
+int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
+int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
+int32_t sd_overlay_brand(void) { return 1; }
+void sd_overlay_hush(void) {}
+int32_t sd_overlay_supported(void) { return 0; }
+int32_t sd_overlay_alive(void) { return 0; }
+int32_t sd_overlay_start(void) { return 0; }
+int32_t sd_overlay_stop(void) { return 0; }
+void sd_overlay_readings(int32_t *out, size_t len) { for (size_t i = 0; i < len; i++) out[i] = -1; }
+#endif

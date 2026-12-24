@@ -1,0 +1,96 @@
+<h1><img src="logo.svg" width="36" alt=""> swapdeck</h1>
+
+A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, and chart what your machine has been doing.
+
+![swapdeck's Live page, with one model loaded and requests running](docs/live.png)
+
+*Demo data. The model names are made up.*
+
+## One address, any engine
+
+llama-swap gives your local models one address and starts the right one when a request asks for it. Each model has its own start command, so one can run on llama.cpp, the next on vLLM and another on a build you made yourself.
+
+[Ollama](https://github.com/ollama/ollama) is easier to set up, and picks between the engines it comes with, [llama.cpp](https://github.com/ollama/ollama#supported-backends) and [MLX](https://docs.ollama.com/development). llama-swap suits you if you want to choose the engine, its version and its options for each model.
+
+llama-swap does all of that swapping, and has a web page of its own. swapdeck is the desktop window on top of it.
+
+## What it does
+
+- **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on.
+- **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one.
+- **Activity** and **Logs** list finished requests and what llama-swap and the models print.
+- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Drag it anywhere. Right-click it for its size or to turn it off.
+- **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
+
+![Analytics for the last 7 days](docs/analytics.png)
+
+![The overlay in four states](docs/overlay.png)
+
+## How lean it is
+
+The overlay takes about **1.6 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 3.9 MB file with nothing to install.
+
+| Over a minute | swapdeck overlay | NVIDIA's overlay processes |
+|---|---|---|
+| Memory in Task Manager | 1.6 MB | 130 MB |
+| Private bytes | 9 MB | 591 MB |
+| Processor time | 0.22 s | 0.86 s |
+| GPU use, average | 0% | 0.07% |
+
+These are medians of three 60-second runs on 24 December 2026, side by side on the same PC: swapdeck 0.7.1 and NVIDIA Overlay 11.0.8 (its five processes added together) on Windows 11 with a Core i9-13900KF and an RTX 4090. The card was nearly idle and llama-swap was answering no requests. NVIDIA's overlay also records and does much more, so this shows what each costs to leave on, not which is better made.
+
+The main window draws with the graphics card, as most apps do. Open on the same PC it took 83 MB in Task Manager and 0.3% of one processor core. You can close it and keep the overlay.
+
+GPU use on the overlay comes from Windows' own counters, like Task Manager's. Over a minute of changing load its average was within about 3 points of `nvidia-smi`, but single readings can differ a lot because the two measure over different moments.
+
+## Get it
+
+**Windows:** download the zip from [Releases](https://github.com/killerapp/swapdeck/releases), unpack it and open `swapdeck.exe`. There is nothing to install. The program isn't signed, so Windows may warn you the first time.
+
+**Linux:** [build it](#build-it). It has been tried with X11 only, and the overlay is missing.
+
+It looks for llama-swap at `http://127.0.0.1:8080`. For another address or an API key, open Settings, or start it like this:
+
+```
+swapdeck --url http://127.0.0.1:9292 --key-file path/to/api-key.txt
+```
+
+The key file holds only the key. swapdeck remembers where the file is, never the key. Without a key file it uses the `LLAMA_SWAP_API_KEY` environment variable.
+
+## Good to know
+
+- It was written against llama-swap v286. Older versions may lack some of what it reads.
+- It only speaks `http://`. Your key and everything else travel unencrypted, so use it on your own machine or a network you trust.
+- llama-swap tells what engine a model runs on only while it runs, so a model has no label until swapdeck has seen it loaded.
+- A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause it didn't start.
+- With usage history on, requests that finish while swapdeck is closed are picked up next time, unless llama-swap restarted in between.
+- The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
+- The overlay reads the card through Windows. It has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
+- Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
+
+## Build it
+
+swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.22 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
+
+```
+blood pkg fetch
+blood test
+blood build swapdeck.main -o swapdeck.exe
+```
+
+On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
+
+| File | What is in it |
+|---|---|
+| `wire.blood` | the shapes llama-swap sends |
+| `link.blood` | the network tasks |
+| `deck.blood` | the app's state, and what each click and each piece of news does to it |
+| `engine.blood` | telling which engine a model runs on |
+| `history.blood` | the usage history swapdeck keeps when asked to |
+| `overlay.blood`, `win/overlay.c` | the Windows overlay |
+| `view.blood` | the window |
+| `main.blood` | settings, command line, and the loop joining them |
+
+## Licence
+
+[MIT](LICENSE). The program contains parts of Blood's library, whose notices are in the download's `licenses` folder. swapdeck isn't part of llama-swap, and isn't connected with the card-trading app called SwapDeck.

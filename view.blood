@@ -1,0 +1,696 @@
+/// The window's contents.
+namespace swapdeck
+
+priv const DARK: ui.tokens.Theme = .Dark
+
+priv fn green() -> ui.Color { ui.Color.from_rgb(0x4ade80, 1.0) }
+priv fn amber() -> ui.Color { ui.Color.from_rgb(0xfbbf24, 1.0) }
+priv fn rose() -> ui.Color { ui.Color.from_rgb(0xf87171, 1.0) }
+
+/// Text of `pt` points in `color`.
+priv fn ink(mut v: ui.View<Msg>, pt: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+}
+
+/// Text on one line that fades out where it doesn't fit, `w` wide.
+priv fn cell(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, st: ui.StyleId) {
+    v.text_box(key, text, w, .Fixed(18.0), st)
+}
+
+priv fn dot(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), corners: .Circle })
+    v.rect(key, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st })
+    v.decorative()
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, kind: ui.kit.ButtonKind, off: bool, move msg: Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind, size: .Sm, disabled: off }, DARK, move msg)
+}
+
+pub fn draw(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("panes", ui.Box { h: .Fill }) { mut v =>
+            side(d, mut v)
+            let main = v.style(ui.Style { pad: ui.Insets.xy(24.0, 20.0) })
+            v.col("main", ui.Box { h: .Fill, gap: 14.0, style: main }) { mut v =>
+                notices(d, mut v)
+                match d.page {
+                    .Live => live_page(d, mut v)
+                    .Analytics => analytics_page(d, mut v)
+                    .Activity => activity_page(d, mut v)
+                    .Logs => logs_page(d, mut v)
+                    .Settings => settings_page(d, mut v)
+                }
+            }
+        }
+        if d.ask is .Some(q) { confirm(q, mut v) }
+    }
+}
+
+// Blood 0.0.22 refuses `ui.kit.dialog` for a message type that owns text, so this draws its own.
+priv fn confirm(q: Question, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56)) })
+    let panel = v.style(ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(20.0)
+    })
+    let title = ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text)
+    let body = ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)
+    v.col("ask", ui.Box { w: .Fill, h: .Fill, style: scrim, align: .Center, justify: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 14.0, style: panel }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .No)
+            v.text("title", q.title, title)
+            v.text_box("body", q.body, .Fill, .Hug, body)
+            v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, DARK, .No)
+                ui.kit.button(mut v, "yes", q.verb, ui.kit.ButtonStyle { kind: .Danger }, DARK, .Yes)
+            }
+        }
+    }
+}
+
+// The left-hand side.
+
+/// A deck of three cards seen from the side, the middle one sliding out. `win/overlay.c` and
+/// `logo.svg` draw the same.
+priv fn logo(mut v: ui.View<Msg>) {
+    v.col("logo", ui.Box { w: .Fixed(18.0), gap: 3.0 }) { mut v =>
+        for i in 0..3 {
+            let mid = i == 1
+            let st = v.style(ui.Style { bg: .Some(if mid { ui.Color.from_rgb(0x338ced, 1.0) } else { ui.Color.from_rgb(0xe4e4e7, 1.0) }), radius: 2.0 })
+            v.row_ix(i, ui.Box { pad: ui.Insets { left: if mid { 5.0 } else { 0.0 } } }) { mut v =>
+                v.row("card", ui.Box { w: .Fixed(13.0), h: .Fixed(4.0), style: st }) { mut _v => }
+            }
+        }
+    }
+}
+
+priv fn side(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(14.0, 18.0) })
+    v.col("side", ui.Box { w: .Fixed(210.0), h: .Fill, gap: 4.0, style: st }) { mut v =>
+        let name = ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text)
+        v.row("brand", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            logo(mut v)
+            v.text("name", "swapdeck", name)
+        }
+        let (color, word) = match d.link {
+            .Connecting => (amber(), "Connecting")
+            .Live => if d.pause.all { (amber(), "Paused") } else { (green(), "Connected") }
+            .Down { .. } => (rose(), "Not connected")
+        }
+        v.row("link", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
+            dot(mut v, "dot", color)
+            let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+            v.text("word", word, small)
+        }
+        nav(d, mut v, "Live", .Live, .Char { ch: '1' })
+        nav(d, mut v, "Analytics", .Analytics, .Char { ch: '2' })
+        nav(d, mut v, "Activity", .Activity, .Char { ch: '3' })
+        nav(d, mut v, "Logs", .Logs, .Char { ch: '4' })
+        nav(d, mut v, "Settings", .Settings, .Char { ch: '5' })
+        v.spacer("push", .Fill, .Fill)
+        // Pausing is one click away from every page.
+        if d.is_live() && d.page != .Live { pause_button(d, mut v, .Md) }
+    }
+}
+
+priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: ui.KeyIn) {
+    let t = ui.Theme.dark()
+    let here = d.page == page
+    let bg = if here { t.border } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+        color: .Some(if here { t.text } else { t.muted })
+        bg: .Some(bg)
+        hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) })
+        pressed_bg: .Some(t.border)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    v.button_box(label, label, .Fill, .Fixed(32.0), st, .Open(page))
+    v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    v.key(key, ui.Mods { cmd: true }, .Open(page))
+}
+
+
+// Above every page.
+
+priv fn banner(mut v: ui.View<Msg>, key: str, color: ui.Color, text: str, verb: str, off: bool, move msg: Msg) {
+    let t = ui.Theme.dark()
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(t.bg, color, 0.10))
+        border: .Some(color.with_alpha(0.35)), border_w: 1.0
+        radius: 8.0, pad: ui.Insets.xy(14.0, 10.0)
+    })
+    v.row(key, ui.Box { gap: 12.0, align: .Center, style: st }) { mut v =>
+        let words = ink(mut v, 13.0, ui.FACE_REGULAR, t.text)
+        v.text_box("words", text, .Fill, .Hug, words)
+        if verb != "" { button(mut v, "act", verb, .Secondary, off, move msg) }
+    }
+}
+
+priv fn notices(d: Deck, mut v: ui.View<Msg>) {
+    if d.fault != "" { banner(mut v, "fault", rose(), d.fault, "Dismiss", false, .HideFault) }
+    if d.link is .Down { why, denied } {
+        let next = if denied { "Set the key file in Settings." } else { "Trying ${d.url} again every 2 seconds." }
+        if d.page == .Settings { banner(mut v, "down", rose(), "$why.", "", false, .HideFault) }
+        else { banner(mut v, "down", rose(), "$why. $next", "Settings", false, .Open(.Settings)) }
+    }
+}
+
+priv fn heading(mut v: ui.View<Msg>, text: str) {
+    let st = ink(mut v, 20.0, ui.FACE_SEMIBOLD, ui.Theme.dark().text)
+    v.text("heading", text, st)
+}
+
+priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {
+    ui.kit.empty_state(mut v, "empty", "", title, detail, "", DARK, .None)
+}
+
+// Live.
+
+priv fn blue() -> ui.Color { ui.Color.from_rgb(0x338ced, 1.0) }
+
+/// A raised box for one group of things.
+priv fn panel(mut v: ui.View<Msg>, edge: ui.Color) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    v.style(ui.Style { bg: .Some(t.surface), radius: 12.0, pad: ui.Insets.all(16.0), border_w: 1.0, border: .Some(edge) })
+}
+
+priv fn subheading(mut v: ui.View<Msg>, key: str, text: str) {
+    v.text(key, text, ink(mut v, 14.0, ui.FACE_SEMIBOLD, ui.Theme.dark().text))
+}
+
+priv fn pause_button(d: Deck, mut v: ui.View<Msg>, size: ui.kit.ButtonSize) {
+    if d.pause.all {
+        ui.kit.button(mut v, "resume_all", "Resume", ui.kit.ButtonStyle { kind: .Secondary, size, disabled: d.is_busy(.Resume) }, DARK, .Resume)
+    } else {
+        ui.kit.button(mut v, "pause_all", "Pause everything", ui.kit.ButtonStyle { kind: .Secondary, size, disabled: d.is_busy(.Pause) }, DARK, .Pause)
+    }
+}
+
+priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
+    if !d.is_live() { heading(mut v, "Live"); return }
+    v.scroll("live", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        control(d, mut v)
+        card_panel(d, mut v)
+        if !d.flights.is_empty() { flights(d, mut v) }
+        models(d, mut v)
+    }
+}
+
+/// Whether llama-swap takes requests, and the switch for it.
+priv fn control(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let color = if d.pause.all { amber() } else { green() }
+    let st = panel(mut v, color.with_alpha(0.35))
+    v.row("control", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
+        dot(mut v, "dot", color)
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            let title = if d.is_busy(.Pause) { "Pausing" } else if d.is_busy(.Resume) { "Resuming" } else if d.pause.all { "Paused" } else { "Taking requests" }
+            v.text("title", title, ink(mut v, 18.0, ui.FACE_SEMIBOLD, t.text))
+            v.text_box("detail", control_text(d), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        }
+        pause_button(d, mut v, .Lg)
+    }
+}
+
+priv fn control_text(d: Deck) -> str {
+    if d.pause.all {
+        let since = if d.paused_at == 0 { "" } else { " Paused for ${uptime_text((d.now - std.num.min(d.paused_at, d.now)) / 1_000_000)}." }
+        let who = if d.paused_here { "" } else { " This window didn't start it." }
+        return "Models are unloaded and clients are refused.$since$who"
+    }
+    let up = d.models.filter { m => m.state == "ready" }
+    let held = d.pause.models.len()
+    let first = if up.is_empty() { "No model loaded" } else { "${std.text.join(up.map { m => title_of(m) }, ", ")} loaded" }
+    let paused = if held == 0 { "" } else { " · ${plural(held, "model", "models")} paused" }
+    let busy = if d.flights.is_empty() { "nothing running" } else { "${plural(d.flights.len(), "request", "requests")} running" }
+    "$first · $busy$paused"
+}
+
+priv fn title_of(m: Model) -> str { if m.name == "" { m.id.clone() } else { m.name.clone() } }
+
+priv fn gb(bytes: f64) -> str { tenths(bytes / 1_073_741_824.0) }
+
+/// The newest value, or nothing when the readings are too old to be about now.
+priv fn latest(g: Gauges, line: Vec<Reading>) -> Option<f64> {
+    if end_of(line) is .Some(x) && !g.idle && g.now - x.at < 30_000 { .Some(x.value) } else { .None }
+}
+
+priv fn card_panel(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let g = d.gauges
+    let st = panel(mut v, t.border)
+    v.col("card", ui.Box { gap: 12.0, style: st }) { mut v =>
+        v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            subheading(mut v, "name", if g.name == "" { "Graphics card" } else { g.name.replace("NVIDIA GeForce ", "") })
+            let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
+            let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else { "Last hour" }
+            v.text("note", note, small)
+        }
+        if g.used.is_empty() { return }
+        let used = latest(g, g.used)
+        let total = if end_of(g.total) is .Some(x) { x.value } else { 0.0 }
+        // The page, less the side bar, the margins, this panel's padding and the gaps.
+        let w = std.num.max((v.width() - 210.0 - 48.0 - 34.0 - 48.0) / 4.0, 90.0)
+        v.row("lines", ui.Box { gap: 16.0 }) { mut v =>
+            gauge(g, mut v, "memory", "Memory", if used is .Some(x) { "${gb(x)} of ${gb(total)} GB" } else { "–" }, g.used, total, w)
+            gauge(g, mut v, "busy", "Busy", whole(latest(g, g.util), "%"), g.util, 100.0, w)
+            gauge(g, mut v, "power", "Power", whole(latest(g, g.watts), " W"), g.watts, 0.0, w)
+            gauge(g, mut v, "heat", "Temperature", whole(latest(g, g.temp), " °C"), g.temp, 100.0, w)
+        }
+    }
+}
+
+priv fn whole(x: Option<f64>, unit: str) -> str { if x is .Some(n) { "${(n + 0.5).to_u64()}$unit" } else { "–" } }
+
+/// One reading now, over its last hour as a line. `top` is the full scale, or 0 to fit the line.
+priv fn gauge(g: Gauges, mut v: ui.View<Msg>, key: str, label: str, now: str, line: Vec<Reading>, top: f64, w: f32) {
+    let t = ui.Theme.dark()
+    v.col(key, ui.Box { w: .Fixed(w), gap: 4.0 }) { mut v =>
+        v.text("label", label, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        v.text("now", now, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+        let dots = curve(g, line, top)
+        v.canvas_static("line", ui.Size { w, h: 44.0 }) { mut c =>
+            c.line(ui.canvas.Pt.new(0.0, 43.5), ui.canvas.Pt.new(w, 43.5), ui.canvas.StrokeStyle { width: 1.0, ink: t.border })
+            for i in 1..dots.len() {
+                let a = dots[i - 1]
+                let b = dots[i]
+                // A gap means nothing was read for a while, so there's nothing to join up.
+                if b.x - a.x > 2.5 / STEPS.to_f32() { continue }
+                c.line(ui.canvas.Pt.new(a.x * w, 42.0 - a.y * 38.0), ui.canvas.Pt.new(b.x * w, 42.0 - b.y * 38.0),
+                    ui.canvas.StrokeStyle { width: 2.0, ink: blue() })
+            }
+            // The newest point stands out, and shows even before there's a line.
+            if !dots.is_empty() {
+                let z = dots[dots.len() - 1]
+                let x = std.num.min(z.x * w, w - 3.0)
+                c.arc(ui.canvas.Pt.new(x, 42.0 - z.y * 38.0), 1.5, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 3.0, ink: blue() })
+            }
+        }
+        v.decorative()
+    }
+}
+
+/// How many points an hour is thinned to.
+priv const STEPS: i64 = 120
+
+/// The last hour as points from 0 to 1 both ways, averaged over equal steps of time.
+priv fn curve(g: Gauges, line: Vec<Reading>, top: f64) -> Vec<ui.canvas.Pt> {
+    let high = top
+    if top <= 0.0 { for x in line { high = std.num.max(high, x.value) } }
+    let out: Vec<ui.canvas.Pt> = []
+    if high <= 0.0 { return out }
+    let step = 3_600_000 / STEPS
+    let i: u64 = 0
+    while i < line.len() {
+        // Steps sit at fixed times, so points don't jitter as the hour moves on.
+        let slot = line[i].at / step
+        let sum: f64 = 0.0
+        let n: f64 = 0.0
+        while i < line.len() && line[i].at / step == slot { sum += line[i].value; n += 1.0; i += 1 }
+        let x = 1.0 - (g.now - slot * step).to_f64() / 3_600_000.0
+        if x >= 0.0 { out.push(ui.canvas.Pt.new(x.to_f32(), std.num.min(sum / n / high, 1.0).to_f32())) }
+    }
+    out
+}
+
+priv fn models(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let st = panel(mut v, t.border)
+    v.col("models", ui.Box { gap: 12.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Models")
+        if d.models.is_empty() {
+            v.text("none", "Models in llama-swap's config.yaml show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        }
+        for i in 0..d.models.len() { model_row(d, d.models[i], i, mut v) }
+    }
+}
+
+/// The dot's colour and what the model is doing.
+priv fn state_of(d: Deck, m: Model) -> (ui.Color, str) {
+    let t = ui.Theme.dark()
+    let since = (d.now - std.num.min(d.models_at, d.now)) / 1_000_000
+    if m.peerID != "" { return (t.subtle, "On ${m.peerID}") }
+    if m.state == "ready" { return (green(), "Loaded for ${uptime_text(m.uptimeMs + since)}") }
+    if m.state == "starting" {
+        let far = if m.loadingProgress is .Some(p) { " ${(p * 100.0).to_u64()}%" } else { "" }
+        return (amber(), "Loading$far")
+    }
+    if m.state == "stopping" { return (amber(), "Unloading") }
+    if m.state == "shutdown" { return (rose(), "Shut down") }
+    if d.is_paused(m.id) { return (t.subtle, "Paused") }
+    if d.is_busy(.Load(m.id.clone())) { return (amber(), "Waiting to load") }
+    (t.subtle, "Not loaded")
+}
+
+priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let up = m.is_up()
+    let engine = d.engine(m.id)
+    let (color, doing) = state_of(d, m)
+    v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", color)
+        v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+            v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
+                if engine != "" { ui.kit.badge(mut v, "engine", engine, .Neutral, DARK) }
+                if d.cards.find({ c => c.id == m.id }) is .Some(c) {
+                    if c.context > 0 { ui.kit.badge(mut v, "context", "${tokens_text(c.context)} context", .Neutral, DARK) }
+                    if c.quant != "" { ui.kit.badge(mut v, "quant", c.quant, .Neutral, DARK) }
+                }
+            }
+            v.row("now", ui.Box { gap: 10.0 }) { mut v =>
+                v.text("id", m.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up { color } else { t.muted }))
+            }
+        }
+        if m.peerID != "" || d.pause.all { return }
+        if up {
+            button(mut v, "unload", "Unload", .Ghost, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
+        } else if !d.is_paused(m.id) && m.state != "stopping" {
+            button(mut v, "load", "Load", .Ghost, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
+        }
+        if d.is_paused(m.id) {
+            button(mut v, "resume", "Resume", .Secondary, d.is_busy(.ResumeModel(m.id.clone())), .ResumeModel(m.id.clone()))
+        } else {
+            button(mut v, "pause", "Pause", .Secondary, d.is_busy(.PauseModel(m.id.clone())), .PauseModel(m.id.clone()))
+        }
+    }
+}
+
+priv fn flights(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let since = (d.now - std.num.min(d.flights_at, d.now)) / 1_000_000
+    let st = panel(mut v, t.border)
+    v.col("running", ui.Box { gap: 8.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Running now")
+        for i in 0..d.flights.len() {
+            let f = d.flights[i]
+            v.row_at("flight", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
+                let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+                cell(mut v, "model", f.model, .Fixed(190.0), strong)
+                cell(mut v, "engine", d.engine(f.model), .Fixed(90.0), soft)
+                cell(mut v, "path", f.req_path, .Fill, soft)
+                cell(mut v, "from", f.remote_ip, .Fixed(110.0), soft)
+                cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
+                button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
+            }
+        }
+    }
+}
+
+// Analytics.
+
+priv const SPANS: [Span; 5] = [.Hour, .HalfDay, .Day, .Week, .Month]
+priv const MEASURES: [Measure; 4] = [.Written, .Read, .Requests, .Speed]
+
+priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        heading(mut v, "Analytics")
+        if d.only != "" {
+            v.text("only", d.only, ink(mut v, 12.0, ui.FACE_MONO, t.muted))
+            button(mut v, "all", "Show all models", .Ghost, false, .Only(""))
+        }
+        v.space()
+        let at: u64 = 0
+        for i in 0..SPANS.len() { if SPANS[i] == d.span { at = i } }
+        ui.kit.segments(mut v, "span", ["1 hour", "12 hours", "24 hours", "7 days", "30 days"], at, 380.0, DARK, { n => .Look(SPANS[n]) })
+    }
+    if !d.is_live() { return }
+    let .Some(u) = d.usage else {
+        v.text("wait", "Reading", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        return
+    }
+    let all = total(u.buckets)
+    if all.requests == 0 {
+        empty(mut v, "No requests in this time", if d.keep { "Finished requests show up here." } else { "llama-swap forgets its history when it restarts. swapdeck can keep its own if you turn that on in Settings." })
+        return
+    }
+    v.scroll("numbers", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        v.row("tiles", ui.Box { gap: 12.0 }) { mut v =>
+            let failed = if all.http_errors == 0 { "none failed" } else { "${all.http_errors} failed" }
+            let cached = if all.input_tokens <= 0 { "" } else { "${all.cache_tokens * 100 / all.input_tokens}% from cache" }
+            tile(mut v, "requests", "Requests", count_text(all.requests), failed)
+            tile(mut v, "read", "Tokens read", count_text(all.input_tokens), cached)
+            tile(mut v, "written", "Tokens written", count_text(all.output_tokens), "")
+            tile(mut v, "wspeed", "Writing speed", tenths(all.write_speed()), "tokens a second")
+            tile(mut v, "rspeed", "Reading speed", count_text((all.read_speed() + 0.5).to_i64()), "tokens a second")
+        }
+        bars(d, u, mut v)
+        by_model(d, u, mut v)
+    }
+}
+
+priv fn tile(mut v: ui.View<Msg>, key: str, label: str, value: str, note: str) {
+    let t = ui.Theme.dark()
+    let st = panel(mut v, t.border)
+    v.col(key, ui.Box { gap: 3.0, style: st }) { mut v =>
+        v.text("label", label, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        v.text("value", value, ink(mut v, 22.0, ui.FACE_SEMIBOLD, t.text))
+        v.text("note", if note == "" { " " } else { note }, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
+    }
+}
+
+priv const BAR_H: f32 = 150.0
+
+priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let high = 0.0
+    for b in u.buckets { high = std.num.max(high, d.measure.of(b)) }
+    let st = panel(mut v, t.border)
+    v.col("chart", ui.Box { gap: 10.0, style: st }) { mut v =>
+        let plot = v.scope_id().child("graph").child("plot")
+        let over: Option<u64> = if d.picked is .Some(i) && i < u.buckets.len() { .Some(i) } else { .None }
+        for i in 0..u.buckets.len() { if v.is_hovered(plot.child("slot").index(i)) { over = .Some(i) } }
+        v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let at: u64 = 0
+            for i in 0..MEASURES.len() { if MEASURES[i] == d.measure { at = i } }
+            ui.kit.segments(mut v, "measure", ["Written", "Read", "Requests", "Speed"], at, 320.0, DARK, { n => .Chart(MEASURES[n]) })
+            v.space()
+            let said = if over is .Some(i) {
+                let b = u.buckets[i]
+                "${slice_text(b.start, d.span, d.zone)}: ${d.measure.text(d.measure.of(b))}"
+            } else { "Highest: ${d.measure.text(high)}" }
+            v.text("said", said, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+        }
+        let floor = v.style(ui.Style { bg: .Some(t.border) })
+        v.col("graph", ui.Box { }) { mut v =>
+            v.row("plot", ui.Box { h: .Fixed(BAR_H), gap: 2.0 }) { mut v =>
+                for i in 0..u.buckets.len() {
+                    let x = d.measure.of(u.buckets[i])
+                    let tall = if high <= 0.0 || x <= 0.0 { 0.0 } else { std.num.max((x / high).to_f32() * BAR_H, 2.0) }
+                    let lit = over == .Some(i)
+                    let slot = v.style(ui.Style { bg: .Some(if lit { t.border } else { ui.Color.clear() }) })
+                    v.col_at("slot", i, ui.Box { h: .Fill, style: slot }) { mut v =>
+                        v.on_click(.Pick(i))
+                        v.spacer("air", .Fill, .Fill)
+                        let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }) })
+                        v.rect("bar", ui.Box { h: .Fixed(tall), style: bar })
+                    }
+                }
+            }
+            v.rect("floor", ui.Box { h: .Fixed(1.0), style: floor })
+        }
+        v.row("times", ui.Box { justify: .SpaceBetween }) { mut v =>
+            let n = u.buckets.len()
+            for k in 0..5 {
+                let b = u.buckets[k * (n - 1) / 4]
+                v.text("t$k", slice_text(b.start, d.span, d.zone), ink(mut v, 11.0, ui.FACE_REGULAR, t.subtle))
+            }
+        }
+    }
+}
+
+priv const USE_COLUMNS: [ui.GridTrack; 6] = [.Fr(2.0), .Fr(1.6), .Fixed(80.0), .Fixed(80.0), .Fixed(80.0), .Fixed(80.0)]
+
+/// The same measure per model as bars, with every number beside them.
+priv fn by_model(d: Deck, u: Usage, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let list = u.models.filter { m => m.requests > 0 }
+    list.sort_by_key { m => 0 - (d.measure.of(m) * 1_000.0).to_i64() }
+    let high = 0.0
+    for m in list { high = std.num.max(high, d.measure.of(m)) }
+    let st = panel(mut v, t.border)
+    v.col("by_model", ui.Box { gap: 10.0, style: st }) { mut v =>
+        let head = ink(mut v, 11.5, ui.FACE_MEDIUM, t.subtle)
+        let right = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Right), color: .Some(t.subtle) })
+        v.grid("head", ui.Box { gap: 12.0 }, USE_COLUMNS) { mut v =>
+            cell(mut v, "model", "Model", .Fill, head)
+            cell(mut v, "bar", "", .Fill, head)
+            cell(mut v, "requests", "Requests", .Fill, right)
+            cell(mut v, "read", "Read", .Fill, right)
+            cell(mut v, "written", "Written", .Fill, right)
+            cell(mut v, "speed", "Tokens/s", .Fill, right)
+        }
+        let number = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(t.text) })
+        let name = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text), hover_color: .Some(blue()) })
+        for m in list {
+            v.grid("m_${m.model}", ui.Box { gap: 12.0 }, USE_COLUMNS) { mut v =>
+                cell(mut v, "model", m.model, .Fill, name)
+                if d.only == "" { v.on_click(.Only(m.model.clone())) }
+                share(mut v, if high <= 0.0 { 0.0 } else { (d.measure.of(m) / high).to_f32() })
+                cell(mut v, "requests", count_text(m.requests), .Fill, number)
+                cell(mut v, "read", count_text(m.input_tokens), .Fill, number)
+                cell(mut v, "written", count_text(m.output_tokens), .Fill, number)
+                cell(mut v, "speed", if m.write_speed() > 0.0 { tenths(m.write_speed()) } else { "–" }, .Fill, number)
+            }
+        }
+        if d.only == "" && list.len() > 1 {
+            v.text("hint", "Click a model to see it alone.", ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
+        }
+    }
+}
+
+/// A bar `part` of the way across its cell.
+priv fn share(mut v: ui.View<Msg>, part: f32) {
+    let st = v.style(ui.Style { bg: .Some(blue()), radius: 3.0 })
+    v.grid("bar", ui.Box { pad: ui.Insets { top: 5.0 } }, [ui.GridTrack.Fr(std.num.max(part, 0.01)), .Fr(std.num.max(1.0 - part, 0.0001))]) { mut v =>
+        v.rect("fill", ui.Box { h: .Fixed(8.0), style: st })
+        v.space()
+    }
+}
+
+// Activity.
+
+priv const COLUMNS: [ui.GridTrack; 7] = [
+    .Fixed(72.0), .Fr(1.4), .Fr(1.6), .Fixed(80.0), .Fixed(80.0), .Fixed(76.0), .Fixed(76.0),
+]
+
+priv fn activity_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    heading(mut v, "Activity")
+    if d.rows.is_empty() {
+        if d.is_live() { empty(mut v, "No requests yet", "Finished requests show up here with their token counts and speed.") }
+        return
+    }
+    let head = ink(mut v, 11.5, ui.FACE_MEDIUM, t.subtle)
+    let head_right = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Right), color: .Some(t.subtle) })
+    v.grid("head", ui.Box { gap: 10.0 }, COLUMNS) { mut v =>
+        cell(mut v, "time", "Time", .Fill, head)
+        cell(mut v, "model", "Model", .Fill, head)
+        cell(mut v, "path", "Request", .Fill, head)
+        cell(mut v, "in", "Tokens in", .Fill, head_right)
+        cell(mut v, "out", "Tokens out", .Fill, head_right)
+        cell(mut v, "speed", "Tokens/s", .Fill, head_right)
+        cell(mut v, "took", "Took", .Fill, head_right)
+    }
+    ui.kit.divider_h(mut v, "rule", DARK)
+    v.scroll("rows", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+        let soft = ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+        let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
+        let bad = ink(mut v, 12.5, ui.FACE_REGULAR, rose())
+        let number = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(t.text) })
+        for i in 0..d.rows.len() {
+            let r = d.rows[i]
+            let failed = r.resp_status_code >= 400 || r.error_msg != ""
+            v.grid("row${r.id}", ui.Box { gap: 10.0 }, COLUMNS) { mut v =>
+                cell(mut v, "time", clock_text(r.timestamp, d.zone), .Fill, soft)
+                cell(mut v, "model", r.model, .Fill, strong)
+                cell(mut v, "path", if failed { "Failed (${r.resp_status_code}) ${r.req_path}" } else { r.req_path }, .Fill, if failed { bad } else { soft })
+                cell(mut v, "in", count(r.tokens.input_tokens), .Fill, number)
+                cell(mut v, "out", count(r.tokens.output_tokens), .Fill, number)
+                cell(mut v, "speed", if r.tokens.tokens_per_second > 0.0 { tenths(r.tokens.tokens_per_second) } else { "–" }, .Fill, number)
+                cell(mut v, "took", span_text(r.duration_ms), .Fill, number)
+            }
+        }
+    }
+}
+
+/// llama-swap reports -1 for a count the model didn't give.
+priv fn count(n: i64) -> str { if n < 0 { "–" } else { "$n" } }
+
+// Logs.
+
+priv fn logs_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        heading(mut v, "Logs")
+        let newest = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
+        v.text("order", if d.hold { "${plural(d.held.len(), "new line", "new lines")} waiting" } else { "Newest first" }, newest)
+        v.space()
+        ui.kit.segments(mut v, "from", ["All", "llama-swap", "Models"], d.logs_from, 270.0, DARK, { n => .LogsFrom(n) })
+        button(mut v, "hold", if d.hold { "Follow" } else { "Hold still" }, .Secondary, false, .HoldLogs)
+    }
+    if d.logs.is_empty() {
+        if d.is_live() { empty(mut v, "Nothing logged yet", "") }
+        return
+    }
+    let st = v.style(ui.Style { bg: .Some(t.surface), radius: 8.0, pad: ui.Insets.all(12.0) })
+    v.scroll("lines", ui.Box { h: .Fill, gap: 3.0, style: st }) { mut v =>
+        let soft = ink(mut v, 11.5, ui.FACE_MONO, t.muted)
+        let loud = ink(mut v, 11.5, ui.FACE_MONO, amber())
+        let bad = ink(mut v, 11.5, ui.FACE_MONO, rose())
+        for back in 0..d.logs.len() {
+            let i = d.logs.len() - 1 - back
+            let l = d.logs[i]
+            let own = l.source == "proxy"
+            if d.logs_from == 1 && !own || d.logs_from == 2 && own { continue }
+            let style = if l.text.contains("ERROR") { bad } else if l.text.contains("WARN") { loud } else { soft }
+            v.text_box("l$back", l.text, .Fill, .Hug, style)
+        }
+    }
+}
+
+// Settings.
+
+priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    heading(mut v, "Settings")
+    v.col("form", ui.Box { max_w: 520.0, gap: 6.0 }) { mut v =>
+        let label = ink(mut v, 12.5, ui.FACE_MEDIUM, t.text)
+        let help = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle), pad: ui.Insets { bottom: 14.0 } })
+        v.text("url_label", "llama-swap address", label)
+        let url_st = field_style(mut v, "url", d.url_field.value == "")
+        v.text_field("url", "llama-swap address", d.url_field, .{ style: url_st }, { move c => .EditUrl(move c) })
+        v.text_box("url_help", "For example http://127.0.0.1:8080", .Fill, .Hug, help)
+        v.text("key_label", "API key file", label)
+        let key_st = field_style(mut v, "key", d.key_field.value == "")
+        v.text_field("key", "API key file", d.key_field, .{ style: key_st }, { move c => .EditKeyFile(move c) })
+        v.text_box("key_help", "A text file holding only the key. swapdeck remembers where the file is, not the key. Leave it empty if llama-swap has no key.", .Fill, .Hug, help)
+        v.row("save", ui.Box { }) { mut v =>
+            ui.kit.button(mut v, "go", "Save and connect", ui.kit.ButtonStyle {}, DARK, .Save)
+        }
+        v.row("rule_row", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
+        v.row("history", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("title", "Keep usage history", label)
+            ui.kit.badge(mut v, "state", if d.keep { "On" } else { "Off" }, if d.keep { .Ok } else { .Neutral }, DARK)
+            v.space()
+            if d.has_saved && !d.keep { button(mut v, "forget", "Delete kept history", .Ghost, false, .Forget) }
+            button(mut v, "keep", if d.keep { "Turn off" } else { "Turn on" }, .Secondary, false, .Keep)
+        }
+        let told = if d.keep {
+            "${plural(d.saved.len(), "request", "requests")} kept. Analytics come from here, so they last when llama-swap restarts. Requests that finish while swapdeck is closed are added next time, unless llama-swap restarted in between. To delete what is kept, turn this off first."
+        } else {
+            "llama-swap forgets its history when it restarts. Turn this on and swapdeck keeps its own on this computer: times, models, token counts and speeds, never prompts or answers. llama-swap's settings aren't touched."
+        }
+        v.text_box("history_help", told, .Fill, .Hug, help)
+        if !d.overlay_can { return }
+        v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
+        v.row("overlay", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("title", "Overlay", label)
+            ui.kit.badge(mut v, "state", if d.overlay { "On" } else { "Off" }, if d.overlay { .Ok } else { .Neutral }, DARK)
+            v.space()
+            button(mut v, "flip", if d.overlay { "Turn off" } else { "Turn on" }, .Secondary, false, .Overlay)
+        }
+        v.text_box("overlay_help", "A small strip over your other windows with the graphics card, the processor and the loaded model. Drag it anywhere, and right-click it for its size or to turn it off. It stays when you close swapdeck. The processor draws it, not the graphics card.", .Fill, .Hug, help)
+    }
+}
+
+/// An empty field shows its label, dimmed so it doesn't read as something typed.
+priv fn field_style(mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
+    let t = ui.Theme.dark()
+    let id = v.scope_id().child(key)
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 6.0), radius: 6.0, focus_for: id, bg: .Some(t.bg)
+        color: .Some(if empty { t.subtle } else { t.text }), border_w: 1.0, border: .Some(t.border)
+    })
+}

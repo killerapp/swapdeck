@@ -1,0 +1,147 @@
+/// The usage history swapdeck keeps for itself when the person turns it on. llama-swap forgets its
+/// own on restart unless it is told where to store it, and this leaves llama-swap's settings alone.
+/// One line of JSON a request, only ever added to. Prompts and answers are never in it.
+namespace swapdeck
+
+/// One finished request.
+@derive(std.Json, std.Eq)
+pub struct Saved {
+    pub id: u64
+    /// Unix seconds.
+    pub at: i64
+    pub model: str = ""
+    pub status: i64 = 0
+    pub input: i64 = 0
+    pub output: i64 = 0
+    pub cached: i64 = 0
+    pub read_ms: f64 = 0.0
+    pub write_ms: f64 = 0.0
+}
+
+/// llama-swap counts from 1 again after a restart, so an id alone doesn't tell requests apart.
+pub fn Saved.key(s: Saved) -> str { "${s.id}@${s.at}" }
+
+/// The unix second of an RFC 3339 time, or 0.
+pub fn seconds_of(stamp: str) -> i64 {
+    let t = std.time.parse_rfc3339(stamp) catch { std.Malformed { .. } => return 0 }
+    t.ns / 1_000_000_000
+}
+
+/// Keeps what the analytics need. Counts and times that weren't reported are worked out the way
+/// llama-swap does it, so the numbers agree with its own page.
+pub fn saved_of(r: Row) -> Saved {
+    let t = r.tokens
+    let input = std.num.max(t.input_tokens, 0)
+    let output = std.num.max(t.output_tokens, 0)
+    let cached = std.num.max(std.num.min(t.cache_tokens, input), 0)
+    let fresh = input - cached
+    let whole = r.duration_ms.to_f64()
+    let read_ms = if fresh == 0 { 0.0 }
+        else if t.prompt_ms > 0 { t.prompt_ms.to_f64() }
+        else if t.prompt_per_second > 0.0 { 1_000.0 * fresh.to_f64() / t.prompt_per_second }
+        else { whole }
+    let write_ms = if output == 0 { 0.0 }
+        else if t.decode_ms > 0 { t.decode_ms.to_f64() }
+        else if t.tokens_per_second > 0.0 { 1_000.0 * output.to_f64() / t.tokens_per_second }
+        else { whole }
+    Saved { id: r.id, at: seconds_of(r.timestamp), model: r.model.clone(), status: r.resp_status_code, input, output, cached, read_ms, write_ms }
+}
+
+/// Adds the rows it doesn't have yet, and says how many that was.
+pub fn Deck.remember(mut d: Deck, rows: Vec<Row>) -> u64 {
+    let n: u64 = 0
+    // They come newest first; the file reads oldest first.
+    for back in 0..rows.len() {
+        let s = saved_of(rows[rows.len() - 1 - back])
+        if s.at == 0 || !d.seen.insert(s.key()) { continue }
+        d.unsaved.push(s.clone())
+        d.saved.push(s)
+        n += 1
+    }
+    if n > 0 { d.has_saved = true }
+    n
+}
+
+/// Asks for what finished while swapdeck wasn't looking.
+pub fn Deck.catch_up(mut d: Deck) {
+    let since: i64 = 0
+    for s in d.saved { since = std.num.max(since, s.at) }
+    let job = Job.FetchHistory { since }
+    if !d.out.contains(job) { d.out.push(job) }
+}
+
+/// Takes in the file's text. A line cut short by a crash is skipped.
+pub fn Deck.load_saved(mut d: Deck, text: str) {
+    d.saved = []
+    d.seen = Set.new()
+    for line in text.lines() {
+        let s = std.json.decode<Saved>(line) catch { std.json.Bad { .. } => continue }
+        if d.seen.insert(s.key()) { d.saved.push(s) }
+    }
+}
+
+/// The file's lines for `rows`.
+pub fn lines_of(rows: Vec<Saved>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for r in rows { out.push_str(std.json.encode(r)); out.push_str("\n") }
+    out
+}
+
+/// The file for one llama-swap, so two servers don't mix.
+pub fn history_name(url: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let from: u64 = if url.starts_with("http://") { 7 } else { 0 }
+    for i in from..url.len() {
+        let b = url.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.'
+        out.push_byte(if plain { b } else { '-' })
+    }
+    "history-${std.text.from_utf8_lossy(out.view_of())}.jsonl"
+}
+
+/// How long `s` is, and how long each of its bars is, in seconds. The same as llama-swap's.
+pub fn Span.sizes(s: Span) -> (i64, i64) {
+    match s {
+        .Hour => (3_600, 300)
+        .HalfDay => (43_200, 1_800)
+        .Day => (86_400, 3_600)
+        .Week => (604_800, 10_800)
+        .Month => (2_592_000, 86_400)
+    }
+}
+
+/// Adds up `all` over the `span` that ends now, with bars that start on local hours and days.
+pub fn usage_of(all: Vec<Saved>, span: Span, only: str, wall: i64, zone: i64) -> Usage {
+    let (long, step) = span.sizes()
+    let start = wall - long
+    let first = start - ((start + zone) % step + step) % step
+    let u = Usage { bucket_seconds: step }
+    let at = first
+    while at <= wall { u.buckets.push(Use { start: at }); at += step }
+    for s in all {
+        if s.at < start || s.at > wall || only != "" && s.model != only { continue }
+        add_use(mut u.buckets[((s.at - first) / step).to_u64()], s)
+        let found = false
+        for i in 0..u.models.len() {
+            if u.models[i].model == s.model { add_use(mut u.models[i], s); found = true; break }
+        }
+        if !found {
+            let m = Use { model: s.model.clone() }
+            add_use(mut m, s)
+            u.models.push(m)
+        }
+    }
+    u
+}
+
+priv fn add_use(mut u: Use, s: Saved) {
+    u.requests += 1
+    if s.status >= 400 { u.http_errors += 1 }
+    u.input_tokens += s.input
+    u.output_tokens += s.output
+    u.cache_tokens += s.cached
+    if s.read_ms > 0.0 { u.timed_input_tokens += s.input - s.cached }
+    if s.write_ms > 0.0 { u.timed_output_tokens += s.output }
+    u.prompt_ms += s.read_ms
+    u.decode_ms += s.write_ms
+}

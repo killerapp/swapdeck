@@ -1,0 +1,25 @@
+/// `swapdeck`: a native desktop app for watching and steering a llama-swap server.
+Package {
+    name: "swapdeck"
+    version: "0.7.1"
+    entry: "swapdeck.main"
+    ffi: Ffi {
+        symbols: ["sd_overlay_*"]
+        common: Link { c_sources: ["win/overlay.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        windows: Link {
+            c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00"]
+            libs: ["user32", "gdi32"]
+        }
+    }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

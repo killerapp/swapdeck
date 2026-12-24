@@ -1,0 +1,322 @@
+namespace swapdeck
+
+priv fn model(id: str, state: str) -> Model { Model { id: id.clone(), state: state.clone() } }
+priv fn flight(id: str, on: str) -> Flight { Flight { id: id.clone(), model: on.clone() } }
+
+/// A connected window whose first reads are already sent.
+priv fn live() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8100", "")
+    hear(mut d, .Up)
+    d.out = []
+    d.models = [model("a", "ready"), model("b", "stopped")]
+    d
+}
+
+test "reads model status" {
+    let e = parse_event("{\"type\":\"modelStatus\",\"data\":\"[{\\\"id\\\":\\\"a\\\",\\\"state\\\":\\\"ready\\\",\\\"uptimeMs\\\":12,\\\"new\\\":[1]}]\"}") catch { _ => { assert false; return } }
+    let .Models(m) = e else { assert false; return }
+    assert m.len() == 1 && m[0].id == "a" && m[0].uptimeMs == 12
+}
+
+test "reads a pause of one model" {
+    let e = parse_event("{\"type\":\"pauseChanged\",\"data\":\"{\\\"paused\\\":false,\\\"models\\\":{\\\"a\\\":true}}\"}") catch { _ => { assert false; return } }
+    let .Paused(p) = e else { assert false; return }
+    assert !p.all && p.models == ["a"]
+}
+
+test "skips events it does not know" {
+    let e = parse_event("{\"type\":\"new\",\"data\":\"x\"}") catch { _ => { assert false; return } }
+    assert e is .Other
+    let bad = try { let _ = parse_event("nonsense")?; false } catch { _ => true }
+    assert bad
+}
+
+test "unload asks only when requests run" {
+    let d = live()
+    on(mut d, .Unload("a"))
+    assert d.ask is .None && d.out == [.Unload("a")]
+    d.out = []; d.busy = []
+    d.flights = [flight("1", "a")]
+    on(mut d, .Unload("a"))
+    assert d.ask is .Some(_) && d.out.is_empty()
+    on(mut d, .No)
+    assert d.ask is .None && d.out.is_empty()
+    on(mut d, .Unload("a"))
+    on(mut d, .Yes)
+    assert d.ask is .None && d.out == [.Unload("a")]
+}
+
+test "resume asks unless this window paused" {
+    let d = live()
+    d.pause = Pause { all: true }
+    on(mut d, .Resume)
+    assert d.ask is .Some(_) && d.out.is_empty()
+    let e = live()
+    on(mut e, .Pause)
+    assert e.out == [.Pause]
+    e.out = []
+    hear(mut e, .Done { job: .Pause, fault: .None })
+    hear(mut e, .Told(.Paused(Pause { all: true })))
+    on(mut e, .Resume)
+    assert e.ask is .None && e.out == [.Resume]
+}
+
+test "a second click sends nothing" {
+    let d = live()
+    on(mut d, .Load("b"))
+    on(mut d, .Load("b"))
+    assert d.out == [.Load("b")] && d.is_busy(.Load("b"))
+    hear(mut d, .Done { job: .Load("b"), fault: .Some("no memory") })
+    assert !d.is_busy(.Load("b")) && d.fault == "Loading b failed: no memory"
+}
+
+test "losing the server clears what was shown" {
+    let d = live()
+    d.flights = [flight("1", "a")]
+    d.pause = Pause { all: true }
+    hear(mut d, .Down { why: "gone", denied: false })
+    assert !d.is_live() && d.models.is_empty() && d.flights.is_empty() && !d.pause.all
+}
+
+test "hides unlisted models until they run" {
+    let d = live()
+    hear(mut d, .Told(.Models([Model { id: "x", state: "stopped", unlisted: true }, Model { id: "y", state: "ready", unlisted: true }])))
+    assert d.models.len() == 1 && d.models[0].id == "y"
+}
+
+test "held logs wait" {
+    let d = live()
+    on(mut d, .HoldLogs)
+    hear(mut d, .Told(.Log(LogText { source: "proxy", data: "one\n\ntwo\n" })))
+    assert d.logs.is_empty() && d.held.len() == 2
+    on(mut d, .HoldLogs)
+    assert d.logs.len() == 2 && d.held.is_empty()
+}
+
+test "tidies addresses" {
+    assert tidy_url(" 127.0.0.1:8100/v1/ ") == "http://127.0.0.1:8100"
+    assert tidy_url("http://") == "http://"
+    assert tidy_url("") == ""
+}
+
+test "writes times and text" {
+    assert clock_text("2026-12-24T23:30:05Z", 3600) == "00:30:05"
+    assert clock_text("junk", 0) == ""
+    assert span_text(4_250) == "4.2 s" && uptime_text(4_250) == "4 s"
+    assert plain("\x1b[31mred\x1b[0m\tx") == "red  x"
+    assert url_name("a b/c") == "a%20b/c"
+}
+
+test "command line wins over saved settings" {
+    let s = read_args(Settings { url: "http://old", key_file: "k" }, ["--url", "new:1/"]) catch { _ => { assert false; return } }
+    let .Some(x) = s else { assert false; return }
+    assert x.url == "http://new:1" && x.key_file == "k"
+    let bad = try { let _ = read_args(Settings {}, ["--url"])?; false } catch { BadUse { .. } => true }
+    assert bad
+}
+
+/// Draws every page in every connection state without a window.
+test "every page draws" {
+    for state in 0..3 {
+        for page in [Page.Live, .Analytics, .Activity, .Logs, .Settings] {
+            let d = live()
+            d.page = page
+            d.gauges = Gauges { name: "card", now: 9_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 8_000, value: 2.0 }] }
+            d.usage = .Some(Usage { buckets: [Use { requests: 2, output_tokens: 9 }, Use {}], models: [Use { model: "a", requests: 2, output_tokens: 9 }] })
+            if state == 1 { hear(mut d, .Down { why: "gone", denied: true }) }
+            if state == 2 {
+                d.pause = Pause { all: true }
+                d.flights = [flight("1", "a")]
+                on(mut d, .Resume)
+            }
+            let w = ui.Scene.open<Msg>(256, 1040.0, 700.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+            assert w.node_count() > 8
+            w.close()
+        }
+    }
+}
+
+test "a load ended by unloading is not a failure" {
+    let d = live()
+    on(mut d, .Load("b"))
+    on(mut d, .Unload("b"))
+    hear(mut d, .Done { job: .Load("b"), fault: .Some("model unloaded") })
+    assert d.fault == "" && d.is_busy(.Unload("b"))
+}
+
+test "pausing asks only when requests run" {
+    let d = live()
+    d.flights = [flight("1", "a")]
+    on(mut d, .PauseModel("b"))
+    assert d.out == [.PauseModel("b")]
+    d.out = []
+    on(mut d, .PauseModel("a"))
+    assert d.ask is .Some(_) && d.out.is_empty()
+    on(mut d, .No)
+    on(mut d, .Pause)
+    assert d.ask is .Some(_) && d.out.is_empty()
+}
+
+test "resuming a model asks unless this window paused it" {
+    let d = live()
+    on(mut d, .PauseModel("a"))
+    hear(mut d, .Done { job: .PauseModel("a"), fault: .None })
+    hear(mut d, .Told(.Paused(Pause { models: ["a", "b"] })))
+    d.out = []
+    on(mut d, .ResumeModel("a"))
+    assert d.ask is .None && d.out == [.ResumeModel("a")]
+    on(mut d, .ResumeModel("b"))
+    assert d.ask is .Some(_) && d.out.len() == 1
+}
+
+test "times only a pause it saw start" {
+    let d = live()
+    d.now = 5
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    assert d.paused_at == 0
+    hear(mut d, .Told(.Paused(Pause {})))
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    assert d.paused_at == 5
+}
+
+test "drops usage for a choice that has changed" {
+    let d = live()
+    on(mut d, .Look(.Week))
+    assert d.out == [.FetchUsage { span: .Week, model: "", zone: 0 }]
+    hear(mut d, .Usage { span: .Day, model: "", usage: Usage {} })
+    assert d.usage is .None
+    hear(mut d, .Usage { span: .Week, model: "", usage: Usage {} })
+    assert d.usage is .Some(_)
+}
+
+test "keeps an hour of card readings without repeats" {
+    let d = live()
+    hear(mut d, .Gauges(Gauges { name: "card", now: 10_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 9_000, value: 2.0 }] }))
+    hear(mut d, .Gauges(Gauges { now: 3_602_000, used: [Reading { at: 9_000, value: 2.0 }, Reading { at: 3_601_000, value: 3.0 }] }))
+    assert d.gauges.name == "card" && d.gauges.used.len() == 2 && d.gauges.newest() == 3_601_000
+}
+
+test "reads the card and the usage" {
+    let g = parse_gauges("{\"now\":9,\"devices\":[{\"id\":\"s\",\"kind\":\"system\"},{\"id\":\"g\",\"kind\":\"gpu\",\"name\":\"N\"}],\"series\":[{\"device\":\"g\",\"metric\":\"gpu.util\",\"t\":[1,2],\"v\":[3,4.5]}],\"waitingForModel\":[]}") catch { _ => { assert false; return } }
+    assert g.name == "N" && !g.idle && g.util == [Reading { at: 1, value: 3.0 }, Reading { at: 2, value: 4.5 }]
+    let u = parse_usage("{\"bucket_seconds\":60,\"buckets\":[{\"start\":5,\"requests\":2,\"output_tokens\":30,\"timed_output_tokens\":30,\"decode_ms\":500}],\"models\":null}") catch { _ => { assert false; return } }
+    assert u.models.is_empty() && total(u.buckets).requests == 2 && u.buckets[0].write_speed() == 60.0
+}
+
+test "asks for bars on local hours" {
+    let j = Job.FetchUsage { span: .Day, model: "a/b", zone: 0 - 18_000 }
+    let (_, path) = j.route()
+    assert path == "/api/metrics/overview?window=24h&model=a%2Fb&timezone=Etc/GMT%2B5"
+    assert count_text(12_340) == "12.3K" && count_text(999_960) == "1.0M" && count_text(7) == "7"
+    assert slice_text(1_798_113_900, .Day, 3_600) == "13:05" && slice_text(1_798_113_900, .Month, 0) == "24 Dec"
+}
+
+priv fn row(id: u64, at: str, model: str, out: i64) -> Row {
+    Row { id, timestamp: at.clone(), model: model.clone(), resp_status_code: 200, tokens: Tokens { input_tokens: 10, output_tokens: out, prompt_ms: 100, decode_ms: 500 } }
+}
+
+test "keeps nothing until it is turned on" {
+    let d = live()
+    hear(mut d, .Rows([row(1, "2026-12-24T12:00:00Z", "a", 30)]))
+    assert d.saved.is_empty() && d.unsaved.is_empty()
+    on(mut d, .Keep)
+    assert d.keep && d.keep_changed
+}
+
+test "keeps each request once, and a reused id after a restart" {
+    let d = live()
+    d.keep = true
+    let first = row(1, "2026-12-24T12:00:00Z", "a", 30)
+    hear(mut d, .Rows([first.clone()]))
+    hear(mut d, .History([first.clone()]))
+    assert d.saved.len() == 1
+    hear(mut d, .Rows([row(1, "2026-12-24T12:05:00Z", "b", 50)]))
+    assert d.saved.len() == 2 && d.unsaved.len() == 2
+    let e = live()
+    let text = std.text.from_utf8_lossy(lines_of(d.unsaved).view_of())
+    e.load_saved("$text$text{\"id\":3,\"a")
+    assert e.saved == d.saved
+}
+
+test "adds up kept history the way llama-swap does" {
+    let d = live()
+    d.keep = true
+    d.wall = seconds_of("2026-12-24T12:30:00Z")
+    hear(mut d, .Rows([row(3, "2026-12-24T12:10:00Z", "b", 50), row(2, "2026-12-24T12:00:00Z", "a", 30), row(1, "2026-12-20T12:00:00Z", "a", 7)]))
+    let .Some(u) = d.usage else { assert false; return }
+    assert u.buckets.len() == 25 && u.buckets[24].requests == 2 && u.buckets[24].write_speed() == 80.0
+    // The first bar starts at 12:00 the day before, but only what falls within 24 hours counts.
+    d.saved.push(saved_of(row(4, "2026-12-23T12:10:00Z", "a", 9)))
+    assert total(usage_of(d.saved, .Day, "", d.wall, 0).buckets).requests == 2
+    assert u.models.len() == 2 && total(u.buckets).output_tokens == 80
+    on(mut d, .Only("a"))
+    let .Some(w) = d.usage else { assert false; return }
+    assert total(w.buckets).output_tokens == 30
+}
+
+test "asks before deleting kept history" {
+    let d = live()
+    d.has_saved = true
+    on(mut d, .Forget)
+    assert d.ask is .Some(_) && !d.forget
+    on(mut d, .Yes)
+    assert d.forget && !d.has_saved
+}
+
+test "names one file for each server" {
+    assert history_name("http://127.0.0.1:8100") == "history-127.0.0.1-8100.jsonl"
+}
+
+test "tells engines apart by the program" {
+    assert engine_of("\"C:\\My Tools\\My-Engine.exe\" C:\\llama.cpp\\model.gguf --port 5800") == "my-engine"
+    assert engine_of("C:\\llama\\Llama-Server.exe --port 5800 -m C:\\vllm\\vllm-test.gguf") == "llama.cpp"
+    assert engine_of("cmd /c C:\\tools\\my-engine.exe model.gguf") == "my-engine"
+    assert engine_of("cmd /c python -m vllm.entrypoints.openai.api_server") == "vLLM"
+    assert engine_of("pwsh -File start.ps1 -Model C:\\m\\vllm.gguf") == ""
+    assert engine_of("docker run --rm ghcr.io/ggml-org/llama.cpp:server -m x") == "llama.cpp"
+    assert engine_of("python -m vllm.entrypoints.openai.api_server") == "vLLM"
+    assert engine_of("/opt/my-engine --key secret") == "my-engine"
+    assert engine_of("") == ""
+}
+
+test "asks for engines when a model starts, and remembers them" {
+    let d = live()
+    d.out = []
+    hear(mut d, .Told(.Models([model("a", "ready"), model("b", "stopped")])))
+    assert !d.out.contains(.FetchEngines)
+    hear(mut d, .Told(.Models([model("a", "stopped"), model("b", "starting")])))
+    assert d.out.contains(.FetchEngines)
+    let first = parse_engines("{\"running\":[{\"model\":\"a\",\"cmd\":\"koboldcpp x\",\"ttl\":3}]}") catch { _ => { assert false; return } }
+    let second = parse_engines("{\"running\":[{\"model\":\"b\",\"cmd\":\"llama-server\"}]}") catch { _ => { assert false; return } }
+    hear(mut d, .Engines(move first))
+    hear(mut d, .Engines(move second))
+    assert d.engine("a") == "KoboldCpp" && d.engine("b") == "llama.cpp" && d.engine("c") == ""
+}
+
+test "says what matters on the overlay" {
+    let d = live()
+    let t = strip_text(d, [92, 64, 21_900, 24_564, 5], "")
+    assert t.contains("92%") && t.contains("64 °C") && t.contains("21.4") && t.contains("\u{2007}5%")
+    d.engines = [Engine { model: "a", name: "vLLM" }]
+    d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
+    d.rows[0].tokens.tokens_per_second = 44.0
+    let u = strip_text(d, [-1, -1, -1, -1, -1], "")
+    assert u.contains("N/A") && u.contains("vLLM") && u.contains("44.0")
+    d.pause.all = true
+    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Paused")
+    hear(mut d, .Down { why: "x", denied: false })
+    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("llama-swap is off")
+}
+
+test "names an engine that uses the card without llama-swap" {
+    let found = engines_in("4 dwm.exe\n812 Llama-Server.exe\n99 my app.exe\n1001 koboldcpp.exe\nbad\n")
+    assert found.len() == 2 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "KoboldCpp"
+    let d = live()
+    d.models = [model("a", "stopped")]
+    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Ready")
+    assert strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside llama-swap")
+    d.models = [model("a", "ready")]
+    assert !strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside")
+}
