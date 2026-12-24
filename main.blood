@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.7.1"
+const VERSION: str = "0.7.2"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 

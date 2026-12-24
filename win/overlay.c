@@ -24,7 +24,8 @@ static HWND s_wnd;
 static int s_event;
 static int s_size = 1;                 /* 0 small, 1 medium, 2 large */
 static int s_x, s_y, s_right;          /* a top corner: the right one when s_right */
-static wchar_t s_text[512];
+enum { TEXT = 8192 };
+static wchar_t s_text[TEXT];
 static int s_stale;
 static POINT s_grab;                   /* where a drag began, and the window then */
 static RECT s_from;
@@ -175,16 +176,36 @@ static void logo(Canvas c, float x, float y, float size) {
     box(c, x, y + 2 * (bar + gap), wide, bar, bar / 2, LIGHT);
 }
 
-/* Draws the text, or only measures it when `dc` has nowhere to draw. Bytes below 4 change the ink:
+/* A slot holds something that changes, and keeps its width while it does. It is `17 shown 19 other
+ * 19 other 20`: as wide as the widest of them, and never narrower than it has been. 18 in place of
+ * 17 puts what is shown on the left instead of the right. */
+enum { SLOT_RIGHT = 17, SLOT_LEFT, SLOT_OR, SLOT_END, SLOTS = 8 };
+static int s_widest[SLOTS];
+
+/* Draws `text` from `x` up to the end or the slot's next mark, or only measures it when `c` has nowhere
+ * to draw. Gives the x it ended at and leaves `text` there. Bytes below 4 change the ink:
  * 1 quiet, 2 strong, 3 amber. Or they are a picture: 4 the logo, 5 card use lately, 6 its
  * memory, 14 to 16 a green, amber or grey dot. A tab is a line between groups. */
-static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c) {
-    int h = px * 2, draw = c.bits != NULL;
-    int x = px * 3 / 4;
-    const wchar_t *p = s_text;
-    SelectObject(dc, quiet);
-    SetTextColor(dc, RGB(176, 176, 184));
-    while (*p) {
+static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wchar_t **text, int x) {
+    int h = px * 2, draw = c.bits != NULL, slot = 0;
+    const wchar_t *p = *text;
+    while (*p && *p != SLOT_OR && *p != SLOT_END) {
+        if (*p == SLOT_RIGHT || *p == SLOT_LEFT) {
+            int right = *p == SLOT_RIGHT, n = slot < SLOTS ? slot++ : SLOTS - 1;
+            const wchar_t *shown = p + 1;
+            int own = 0;
+            do {
+                p++;
+                int first = p == shown;
+                int wide = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 }, &p, 0);
+                if (first) own = wide;
+                if (wide > s_widest[n]) s_widest[n] = wide;
+            } while (*p == SLOT_OR);
+            if (*p) p++;
+            lay_out(dc, quiet, strong, px, c, &shown, right ? x + s_widest[n] - own : x);
+            x += s_widest[n];
+            continue;
+        }
         if (*p == 1) { SelectObject(dc, quiet); SetTextColor(dc, RGB(176, 176, 184)); p++; continue; }
         if (*p == 2) { SelectObject(dc, strong); SetTextColor(dc, RGB(255, 255, 255)); p++; continue; }
         if (*p == 3) { SelectObject(dc, strong); SetTextColor(dc, RGB(251, 191, 36)); p++; continue; }
@@ -241,7 +262,16 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c) {
         x += sz.cx;
         p += n;
     }
-    return x + px * 3 / 4;
+    *text = p;
+    return x;
+}
+
+/* Draws or measures the whole strip. */
+static int lay_out_all(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c) {
+    const wchar_t *p = s_text;
+    SelectObject(dc, quiet);
+    SetTextColor(dc, RGB(176, 176, 184));
+    return lay_out(dc, quiet, strong, px, c, &p, px * 3 / 4) + px * 3 / 4;
 }
 
 static int paint(void) {
@@ -253,7 +283,11 @@ static int paint(void) {
     HDC dc = CreateCompatibleDC(screen);
     HFONT quiet = font(px, FW_NORMAL), strong = font(px, FW_SEMIBOLD);
     HGDIOBJ old_font = SelectObject(dc, quiet);
-    int w = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 });
+    /* Another size of text, so none of the widths hold. */
+    static int last_px;
+    if (px != last_px) ZeroMemory(s_widest, sizeof s_widest);
+    last_px = px;
+    int w = lay_out_all(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 });
 
     BITMAPINFO bi;
     ZeroMemory(&bi, sizeof bi);
@@ -268,7 +302,7 @@ static int paint(void) {
         HGDIOBJ old_bmp = SelectObject(dc, bmp);
         for (int i = 0; i < w * h; i++) bits[i] = BACK;
         SetBkMode(dc, TRANSPARENT);
-        lay_out(dc, quiet, strong, px, (Canvas){ bits, w, h });
+        lay_out_all(dc, quiet, strong, px, (Canvas){ bits, w, h });
         GdiFlush();
         /* GDI leaves alpha at 0. Set it, with a hairline edge so the box shows on dark windows too. */
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -335,8 +369,8 @@ int32_t sd_overlay_open(int32_t x, int32_t y, int32_t right, int32_t size) {
 
 /* Sets the text (UTF-8) and draws it if it differs. */
 void sd_overlay_show(const uint8_t *text, size_t len) {
-    wchar_t next[512];
-    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, next, 511) : 0;
+    static wchar_t next[TEXT];
+    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, next, TEXT - 1) : 0;
     next[n] = 0;
     if (s_stale || wcscmp(next, s_text) != 0) {
         wcscpy(s_text, next);

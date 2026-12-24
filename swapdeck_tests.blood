@@ -298,7 +298,10 @@ test "asks for engines when a model starts, and remembers them" {
 test "says what matters on the overlay" {
     let d = live()
     let t = strip_text(d, [92, 64, 21_900, 24_564, 5], "")
-    assert t.contains("92%") && t.contains("64 °C") && t.contains("21.4") && t.contains("\u{2007}5%")
+    assert t.contains("92%") && t.contains("64 °C") && t.contains("21.4") && t.contains("5%")
+    // Each number has room for its widest, and the words for every model.
+    assert t.contains("100%") && t.contains("100 °C") && t.contains("24.0 GB") && t.contains("888.8")
+    assert short("a-model") == "a-model" && short("é".repeat(30)).ends_with("é…") && short("é".repeat(30)).len() < 45
     d.engines = [Engine { model: "a", name: "vLLM" }]
     d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
     d.rows[0].tokens.tokens_per_second = 44.0
