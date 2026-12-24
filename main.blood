@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.8.2"
+const VERSION: str = "0.8.3"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -48,11 +48,14 @@ priv fn open_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     let file = std.path.join(dir, history_name(d.url))
     d.has_saved = std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }
     if !d.keep || !d.has_saved { return }
-    let text = std.sys.Fs.read_text(file) catch { _ => {
+    d.torn = true
+    let bytes = std.sys.Fs.read(file) catch { _ => {
         d.fault = "Can't read the kept history in $file"
         return
     } }
-    d.load_saved(text)
+    // A crash can also cut a letter in two, which costs only that line.
+    d.load_saved(std.text.from_utf8_lossy(bytes))
+    d.torn = !bytes.is_empty() && bytes[bytes.len() - 1] != '\n'
 }
 
 /// Carries out what the window asked of the settings and the history file.
@@ -75,11 +78,15 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     try {
         std.sys.Fs.make_dir_all(dir)?
         let fd = std.sys.Fs.open(file, .Append)?
-        std.sys.Fs.write_all(fd, lines.view_of()) catch { std.sys.IoError { .. } => {
+        // Start on a line of its own, or this request would be lost along with the broken one.
+        let start = if d.torn { "\n" } else { "" }
+        d.torn = true
+        std.sys.Fs.write_all(fd, "$start${std.text.from_utf8_lossy(lines.view_of())}") catch { std.sys.IoError { .. } => {
             std.sys.Fs.close(move fd)?
             d.fault = "Can't add to the kept history in $file"
             return
         } }
+        d.torn = false
         std.sys.Fs.close(move fd)?
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }

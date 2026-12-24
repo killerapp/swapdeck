@@ -325,3 +325,52 @@ test "names an engine that uses the card without llama-swap" {
     d.models = [model("a", "ready")]
     assert !strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside")
 }
+
+priv fn logged(mut d: Deck, line: str) { hear(mut d, .Told(.Log(LogText { source: "proxy", data: "$line\n" }))) }
+
+test "resume asks when something else has paused too" {
+    let d = live()
+    // Left over from a pause that ended before.
+    logged(mut d, "2026-12-24 12:00:00 [INFO] inference paused\n2026-12-24 12:00:01 [INFO] inference resumed")
+    hear(mut d, .Told(.Paused(Pause { all: false })))
+    on(mut d, .Pause)
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    logged(mut d, "[INFO] inference paused")
+    hear(mut d, .Done { job: .Pause, fault: .None })
+    // A model's own pause is another matter.
+    logged(mut d, "[INFO] model b inference paused")
+    d.out = []
+    on(mut d, .Resume)
+    assert d.ask is .None && d.out == [.Resume]
+    // Now a second program asks for the same pause, and llama-swap sends no event.
+    d.out = []; d.busy = []
+    logged(mut d, "\u{1b}[32m[INFO]\u{1b}[0m inference paused")
+    on(mut d, .Resume)
+    assert d.out.is_empty() && d.ask is .Some(q) && q.body.contains("paused it too")
+    on(mut d, .No)
+    logged(mut d, "[INFO] inference resumed")
+    hear(mut d, .Told(.Paused(Pause { all: false })))
+    assert d.pauses == ["b"]
+}
+
+test "resuming one model asks when something else paused it too" {
+    let d = live()
+    hear(mut d, .Told(.Paused(Pause { all: false, models: ["b"] })))
+    logged(mut d, "[INFO] model b inference paused")
+    hear(mut d, .Done { job: .PauseModel("b"), fault: .None })
+    logged(mut d, "[INFO] model b inference paused")
+    on(mut d, .ResumeModel("b"))
+    assert d.out.is_empty() && d.ask is .Some(_)
+}
+
+test "a pause that ended before its answer came is not this window's" {
+    let d = live()
+    hear(mut d, .Told(.Paused(Pause { all: false })))
+    on(mut d, .Pause)
+    logged(mut d, "[INFO] inference paused\n[INFO] inference resumed\n[INFO] inference paused")
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    hear(mut d, .Done { job: .Pause, fault: .None })
+    d.out = []
+    on(mut d, .Resume)
+    assert d.out.is_empty() && d.ask is .Some(_)
+}

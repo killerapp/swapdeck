@@ -41,3 +41,24 @@ test "history that is off writes nothing" {
         assert !std.sys.Fs.exists(std.path.join("/home/swapdeck", history_name(d.url)))?
     }
 }
+
+test "a request kept after a broken line survives" {
+    provide { std.sys.MemFs } {
+        let file = std.path.join("/h", history_name("http://127.0.0.1:8100"))
+        std.sys.Fs.make_dir_all("/h")?
+        // The power went in the middle of a line, and of a letter.
+        let cut: [u8] = "{\"id\":1,\"at\":100,\"model\":\"a\"}\n{\"id\":2,\"at\":1,\"model\":\"é"
+        std.sys.Fs.write(file, cut[0..cut.len() - 1].to_vec())?
+        let d = live()
+        d.keep = true
+        open_history(mut d, "/h")
+        assert d.fault == "" && d.saved.len() == 1 && d.torn
+        hear(mut d, .Rows(parse_rows(r#"{"data":[{"id":3,"timestamp":"2026-12-24T12:00:03Z","model":"a"}]}"#)?))
+        write_history(mut d, "/h")
+        assert !d.torn
+        let e = live()
+        e.keep = true
+        open_history(mut e, "/h")
+        assert e.saved.len() == 2 && e.saved[1].id == 3 && !e.torn
+    }
+}

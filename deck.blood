@@ -69,6 +69,10 @@ pub struct Deck {
     pub paused_here: bool = false
     /// Models this window paused one by one.
     pub paused_models_here: Vec<str> = []
+    /// Each pause in llama-swap's log that nothing has lifted yet: the model's id, or "" for all.
+    pub pauses: Vec<str> = []
+    /// Pauses this window asked for that ended before it heard back, so what is on now isn't theirs.
+    pub lifted: Vec<Job> = []
     /// llama-swap has said whether it is paused, so a later change is one this window saw happen.
     pub pause_known: bool = false
     /// When this window saw the pause start, in ns. 0 if it was on already.
@@ -119,6 +123,8 @@ pub struct Deck {
     pub has_saved: bool = false
     /// For `main`: requests to add to the file, `keep` changed, and delete the file.
     pub unsaved: Vec<Saved> = []
+    /// The history file may end in the middle of a line.
+    pub torn: bool = false
     pub keep_changed: bool = false
     pub forget: bool = false
     /// Jobs for `main` to send.
@@ -144,6 +150,8 @@ pub fn Deck.reset(mut d: Deck) {
     d.pause = Pause {}
     d.paused_here = false
     d.paused_models_here = []
+    d.pauses = []
+    d.lifted = []
     d.pause_known = false
     d.paused_at = 0
     d.gauges = Gauges {}
@@ -230,19 +238,21 @@ pub fn on(mut d: Deck, move msg: Msg) {
             })
         }
         .Resume => {
-            if d.paused_here { d.send(.Resume); return }
+            let joined = d.pause_joined("")
+            if d.paused_here && !joined { d.send(.Resume); return }
             d.ask = .Some(Question {
                 title: "Resume llama-swap?"
-                body: "This window didn't start the pause. Another program may be using the graphics card and counting on it staying free."
+                body: "${if d.paused_here { "Something else has paused it too." } else { "This window didn't start the pause." }} Another program may be using the graphics card and counting on it staying free."
                 verb: "Resume"
                 step: .Ask(.Resume)
             })
         }
         .ResumeModel(id) => {
-            if d.paused_models_here.contains(id) { d.send(.ResumeModel(id)); return }
+            let here = d.paused_models_here.contains(id)
+            if here && !d.pause_joined(id) { d.send(.ResumeModel(id)); return }
             d.ask = .Some(Question {
                 title: "Resume $id?"
-                body: "This window didn't pause it. Something else may be counting on it staying unloaded."
+                body: "${if here { "Something else has paused it too, and" } else { "This window didn't pause it. Something else" }} may be counting on it staying unloaded."
                 verb: "Resume"
                 step: .Ask(.ResumeModel(id))
             })
@@ -325,6 +335,8 @@ pub fn hear(mut d: Deck, move news: News) {
             d.pause = Pause {}
             d.paused_here = false
             d.paused_models_here = []
+            d.pauses = []
+            d.lifted = []
             d.pause_known = false
             d.paused_at = 0
             d.gauges = Gauges {}
@@ -351,6 +363,7 @@ pub fn hear(mut d: Deck, move news: News) {
             .Flights(f) => hear_flights(mut d, f)
             .Finished => { d.send(.FetchRows); d.usage_stale = true }
             .Log(l) => {
+                if l.source == "proxy" { for line in l.data.lines() { note_pause(mut d, plain(line)) } }
                 if d.hold {
                     add_log(mut d.held, l)
                     trim_logs(mut d.held)
@@ -384,9 +397,13 @@ pub fn hear(mut d: Deck, move news: News) {
         .Done { job, fault } => {
             let wanted = d.busy.contains(job)
             d.busy = d.busy.filter { b => b != job }
+            let lifted = d.lifted.contains(job)
+            d.lifted = d.lifted.filter { b => b != job }
             if fault is .Some(why) {
                 // Background reads aren't in `busy`: a failed one shows up as missing numbers.
                 if wanted { d.fault = "${job.deed()} failed: $why" }
+            } else if lifted {
+                // Something ended this pause already, so don't call what is on now ours.
             } else if job == .Pause {
                 d.paused_here = true
             } else if job is .PauseModel(id) {
@@ -491,6 +508,33 @@ pub fn plain(text: str) -> str {
     }
     std.text.from_utf8_lossy(out.view_of())
 }
+
+/// llama-swap has one pause for everyone and says nothing when a second program asks for it too.
+/// It does log every ask, unless its log level leaves those lines out.
+priv fn note_pause(mut d: Deck, line: str) {
+    let end = line.trim_end()
+    let paused = end.ends_with(PAUSED)
+    if !paused && !end.ends_with(RESUMED) { return }
+    let head = end[0..end.len() - (if paused { PAUSED } else { RESUMED }).len()]
+    // "[INFO] inference paused" is for all, "[INFO] model a inference paused" for one.
+    let id = if head.ends_with("[INFO]") { "" } else {
+        let at = std.text.find(head, "[INFO] model ") catch { _ => return }
+        head[at + 13..head.len()].clone()
+    }
+    if paused { d.pauses.push(id); return }
+    // Whoever lifted it, a pause that follows may be someone else's. That goes for one this window has
+    // asked for and not heard back about, too.
+    let mine = if id == "" { Job.Pause } else { Job.PauseModel(id.clone()) }
+    if d.busy.contains(mine) && !d.lifted.contains(mine) { d.lifted.push(mine) }
+    d.pauses = d.pauses.filter { p => p != id }
+    if id == "" { d.paused_here = false } else { d.paused_models_here = d.paused_models_here.filter { m => m != id } }
+}
+
+priv const PAUSED: str = " inference paused"
+priv const RESUMED: str = " inference resumed"
+
+/// Whether more than one ask is behind the pause of `id`, or of all when it is "".
+priv fn Deck.pause_joined(d: Deck, id: str) -> bool { d.pauses.filter({ p => p == id }).len() > 1 }
 
 /// Adds a chunk of log text, one entry a line.
 priv fn add_log(mut logs: Vec<LogLine>, l: LogText) {

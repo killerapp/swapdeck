@@ -64,7 +64,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - It was written against llama-swap v286. Older versions may lack some of what it reads.
 - It only speaks `http://`. Your key and everything else travel unencrypted, so use it on your own machine or a network you trust.
 - llama-swap tells what engine a model runs on only while it runs, so a model has no label until swapdeck has seen it loaded.
-- A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause it didn't start.
+- A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause that something else started or also asked for. It learns of a second ask from llama-swap's log, so not when `logLevel` is `warn` or `error`.
 - With usage history on, requests that finish while swapdeck is closed are picked up next time, unless llama-swap restarted in between.
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
