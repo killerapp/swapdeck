@@ -100,6 +100,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                     .Library => library_page(d, mut v)
                     .Logs => logs_page(d, mut v)
                     .Engines => builds_page(d, mut v)
+                    .Queue => queue_page(d, mut v)
                     .Settings => settings_page(d, mut v)
                 }
             }
@@ -251,9 +252,9 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     heading(mut v, "Models")
     v.spacer("gap", .Fixed(6.0), .Fill)
-    let at = match d.page { .Models => 2, .Engines => 3, _ => if d.library.finding { 1 } else { 0 } }
+    let at = match d.page { .Models => 2, .Engines => 3, .Queue => 4, _ => if d.library.finding { 1 } else { 0 } }
     let newer = d.builds.newer(d.overlay_can)
-    choices(mut v, "view", ["On this computer", "Find more", "Set up", if newer == 0 { "Engines" } else { "Engines · b$newer" }], at, { n => .View(n) })
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", if newer == 0 { "Engines" } else { "Engines · b$newer" }, "Queue"], at, { n => .View(n) })
 }
 
 /// Instead of the pages under Models when llama-swap runs on another computer. What they show and change is
@@ -302,7 +303,9 @@ priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
     v.scroll("live", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         control(d, mut v)
         card_panel(d, mut v)
-        if !d.flights.is_empty() { flights(d, mut v) }
+        let line = d.waiting()
+        if d.flights.len() > line.len() { flights(d, mut v) }
+        if !line.is_empty() { waiting_panel(d, line, mut v) }
         models(d, mut v)
     }
 }
@@ -333,8 +336,7 @@ priv fn control_text(d: Deck) -> str {
     let held = d.pause.models.len()
     let first = if up.is_empty() { "No model loaded" } else { "${std.text.join(up.map { m => title_of(m) }, ", ")} loaded" }
     let paused = if held == 0 { "" } else { " · ${plural(held, "model", "models")} paused" }
-    let busy = if d.flights.is_empty() { "nothing running" } else { "${plural(d.flights.len(), "request", "requests")} running" }
-    "$first · $busy$paused"
+    "$first · ${d.flights_text()}$paused"
 }
 
 priv fn title_of(m: Model) -> str { if m.name == "" { m.id.clone() } else { m.name.clone() } }
@@ -538,6 +540,7 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
         subheading(mut v, "title", "Running now")
         for i in 0..d.flights.len() {
             let f = d.flights[i]
+            if d.is_waiting(f) { continue }
             v.row_at("flight", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
                 let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)

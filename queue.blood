@@ -1,0 +1,95 @@
+/// llama-swap's queue: which requests wait, in what order, and why. llama-swap doesn't say which of its
+/// requests wait, but its rule gives it away: one for a loaded model starts at once, and the rest wait.
+namespace swapdeck
+
+/// One waiting request.
+@derive(std.Eq)
+pub struct Waiting {
+    pub flight: Flight
+    /// 1 goes first. Requests for one model share a turn, because they are answered together. 0 when
+    /// swapdeck can't tell the order.
+    pub turn: u64 = 0
+    pub why: str = ""
+}
+
+/// The model of `f`, when it is one of this llama-swap's own.
+priv fn Deck.model_for(d: Deck, f: Flight) -> Option<Model> {
+    let m = d.models.find({ m => m.id == f.model }) ?? d.hidden.find({ m => m.id == f.model }) ?? return .None
+    if m.peerID == "" { .Some(m) } else { .None }
+}
+
+pub fn Deck.is_waiting(d: Deck, f: Flight) -> bool { if d.model_for(f) is .Some(m) { m.state != "ready" } else { false } }
+
+/// The waiting requests, the next one first.
+pub fn Deck.waiting(d: Deck) -> Vec<Waiting> {
+    let left = d.flights.filter { f => d.is_waiting(f) }
+    // Names of models that hold the others up: those answering, and those on their way in or out.
+    let busy: Vec<str> = []
+    for f in d.flights { if !d.is_waiting(f) && !busy.contains(f.model) && d.model_for(f) is .Some(_) { busy.push(f.model.clone()) } }
+    let moving = d.models.filter { m => m.state == "starting" || m.state == "stopping" }
+    // Without the config file, or with another scheduler, the order may be one swapdeck doesn't know of.
+    let sure = d.here && d.conf.is_open() && d.conf.scheduler == "fifo"
+    let out: Vec<Waiting> = []
+    let turn: u64 = 0
+    while !left.is_empty() {
+        let next = 0
+        for i in 1..left.len() { if d.goes_before(left[i], left[next]) { next = i } }
+        let id = left[next].model.clone()
+        turn += 1
+        let why = why_waiting(d, id, busy, moving)
+        for f in left { if f.model == id { out.push(Waiting { flight: f.clone(), turn: if sure { turn } else { 0 }, why: why.clone() }) } }
+        left = left.filter { f => f.model != id }
+    }
+    out
+}
+
+/// A model that is loading has its turn already. Then the higher priority goes first, then whoever came first.
+priv fn Deck.goes_before(d: Deck, a: Flight, b: Flight) -> bool {
+    let a_in = d.models.find({ m => m.id == a.model && m.state == "starting" }) is .Some(_)
+    let b_in = d.models.find({ m => m.id == b.model && m.state == "starting" }) is .Some(_)
+    if a_in != b_in { return a_in }
+    let x = rank_in(d.conf.ranks, a.model)
+    let y = rank_in(d.conf.ranks, b.model)
+    if x != y { return x > y }
+    a.elapsed_ms > b.elapsed_ms
+}
+
+priv fn why_waiting(d: Deck, id: str, busy: Vec<str>, moving: Vec<Model>) -> str {
+    if moving.find({ m => m.id == id && m.state == "starting" }) is .Some(m) {
+        return if m.loadingProgress is .Some(p) { "Loading ${(p * 100.0).to_u64()}%" } else { "Loading" }
+    }
+    // Several models can be loaded at once, and then there is no telling which one is in the way.
+    if busy.len() + moving.len() > 1 { return "Waits for its turn" }
+    if busy.len() == 1 { return "Waits for ${busy[0]} to finish" }
+    if moving.len() == 1 { return "Waits for ${moving[0].id} to ${if moving[0].state == "starting" { "load" } else { "unload" }}" }
+    "About to load"
+}
+
+/// `2 running, 1 waiting`.
+pub fn Deck.flights_text(d: Deck) -> str {
+    let n = d.flights.filter({ f => d.is_waiting(f) }).len()
+    let going = d.flights.len() - n
+    if n == 0 { return if going == 0 { "nothing running" } else { "${plural(going, "request", "requests")} running" } }
+    if going == 0 { return "${plural(n, "request", "requests")} waiting" }
+    "${plural(going, "request", "requests")} running, $n waiting"
+}
+
+// The settings.
+
+/// A model's place in the queue. Higher goes first, and 0 is usual.
+@derive(std.Eq)
+pub struct Rank { pub id: str, pub value: i64 }
+
+pub fn rank_in(ranks: Vec<Rank>, id: str) -> i64 { if ranks.find({ r => r.id == id }) is .Some(r) { r.value } else { 0 } }
+
+/// How a scheduler picks the next request, a sentence each. Nothing for one swapdeck doesn't know. Its
+/// name in llama-swap's config is all that ties it to the rest of this page.
+pub fn rules_of(scheduler: str) -> Vec<str> {
+    if scheduler != "fifo" { return [] }
+    [
+        "A request for a loaded model starts at once, even while others wait. A model that is never quiet can keep the rest waiting."
+        "Any other request waits until the models in its way have finished. Nothing is cut off, whatever its priority."
+        "Then the highest priority goes first. Between equals, it's whoever has waited longest."
+        "Everything waiting for the same model is answered together, so it loads once."
+    ]
+}

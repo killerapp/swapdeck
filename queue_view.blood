@@ -1,0 +1,99 @@
+/// How the queue looks: who waits, on Live, and how llama-swap picks the next one, under Models.
+namespace swapdeck
+
+/// The waiting requests on Live, the next one first.
+pub fn waiting_panel(d: Deck, line: Vec<Waiting>, mut v: ui.View<Msg>) {
+    let t = theme()
+    let since = (d.now - std.num.min(d.flights_at, d.now)) / 1_000_000
+    let st = panel(mut v)
+    v.col("waiting", ui.Box { gap: 8.0, style: st }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            subheading(mut v, "title", "Waiting")
+            v.space()
+            if d.here { button(mut v, "how", "How the queue works", .Ghost, false, .Open(.Queue)) }
+        }
+        for i in 0..line.len() {
+            let w = line[i]
+            let f = w.flight
+            v.row_at("waiter", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
+                let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+                let first = i == 0 || line[i - 1].turn != w.turn
+                if w.turn != 0 { cell(mut v, "turn", if first { "${w.turn}" } else { "" }, .Fixed(16.0), ink(mut v, 12.5, ui.FACE_SEMIBOLD, amber())) }
+                let app = app_of(f.req_headers)
+                v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
+                    cell(mut v, "model", f.model, .Fill, soft)
+                }
+                cell(mut v, "why", w.why, .Fill, soft)
+                cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
+                button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
+            }
+        }
+    }
+}
+
+pub fn queue_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let c = d.conf
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v => models_views(d, mut v) }
+    if !c.is_open() {
+        let why = if c.trouble == "" { "Say where llama-swap's config file is to see how its queue is set up." } else { "${c.trouble}." }
+        ui.kit.empty_state(mut v, "empty", "", "No config file open", why, "Choose it", DARK, .Some(.Open(.Models)))
+        return
+    }
+    conf_state(d, mut v)
+    let name = scheduler_of(c.draft)
+    let rules = rules_of(name)
+    v.scroll("queue", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let st = panel(mut v)
+        v.col("rules", ui.Box { gap: 9.0, style: st }) { mut v =>
+            v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                subheading(mut v, "title", "How llama-swap picks the next request")
+                ui.kit.badge(mut v, "name", name, .Neutral, DARK)
+            }
+            let words = ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+            if rules.is_empty() { v.text_box("none", "swapdeck doesn't know this scheduler. It leaves its settings alone.", .Fill, .Hug, words) }
+            for i in 0..rules.len() {
+                v.row_at("rule", i, ui.Box { gap: 10.0 }) { mut v =>
+                    v.text_box("n", "${i + 1}", .Fixed(12.0), .Hug, ink(mut v, 12.5, ui.FACE_SEMIBOLD, blue()))
+                    v.text_box("words", rules[i], .Fill, .Hug, words)
+                }
+            }
+        }
+        if rules.is_empty() || c.entries.is_empty() { return }
+        let st = panel(mut v)
+        v.col("ranks", ui.Box { gap: 6.0, style: st }) { mut v =>
+            subheading(mut v, "title", "Who goes first")
+            v.text_box("hint", "Priority is usually 0. Higher goes first.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+            let ranks = ranks_of(c.draft)
+            let was = ranks_of(c.text)
+            for i in 0..c.entries.len() { rank_row(d, c.entries[i], rank_in(ranks, c.entries[i].id), rank_in(was, c.entries[i].id), i, mut v) }
+            v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 10.0 } }) { mut v =>
+                let edited = c.is_edited()
+                ui.kit.button(mut v, "review", "Review changes", ui.kit.ButtonStyle { disabled: !edited }, DARK, .Conf(.Review))
+                if edited { ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Discard)) }
+            }
+        }
+        let all = shared_limit(c.draft)
+        let whole = if all == 0 { "" } else { " All models together take $all." }
+        v.text_box("limits", "A model takes 10 requests at once, waiting ones included, unless Set up says otherwise.$whole More are refused with error 429, not queued.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+    }
+}
+
+priv fn rank_row(d: Deck, e: Entry, rank: i64, was: i64, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let n = d.flights.filter({ f => f.model == e.id && d.is_waiting(f) }).len()
+    v.row_at("rank", i, ui.Box { gap: 8.0, h: .Fixed(30.0), align: .Center }) { mut v =>
+        cell(mut v, "name", title_text(e), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "now", if n == 0 { "" } else { "$n waiting" }, .Fixed(80.0), ink(mut v, 12.0, ui.FACE_REGULAR, amber()))
+        // Edited, and not saved yet.
+        if rank != was { dot(mut v, "edited", amber()) }
+        button(mut v, "less", "−", .Secondary, false, .Conf(.Rank { model: e.id.clone(), by: -1 }))
+        v.describe(0, "Lower the priority of ${title_text(e)}")
+        let mid = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center), color: .Some(if rank == 0 { t.muted } else { t.text }) })
+        v.text_box("rank", "$rank", .Fixed(30.0), .Fixed(18.0), mid)
+        button(mut v, "more", "+", .Secondary, false, .Conf(.Rank { model: e.id.clone(), by: 1 }))
+        v.describe(0, "Raise the priority of ${title_text(e)}")
+    }
+}
