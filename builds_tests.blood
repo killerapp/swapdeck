@@ -306,3 +306,12 @@ test "a build that runs is left whole" {
         assert fine
     }
 }
+
+test "blama and llama.cpp builds stay apart" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.builds.plans = [Plan { model: "a", exe: "/x/b13678/llama-server" }, Plan { model: "a-blama", exe: "/x/blama-1/blama" }]
+    d.builds.found = [build("/x/b13701", 13701, "CUDA 13"), build("/x/b13678", 13678, "CUDA 13")]
+    d.builds.blamas = [Build { dir: "/x/blama-2", exe: "/x/blama-2/blama" }, Build { dir: "/x/blama-1", exe: "/x/blama-1/blama" }]
+    assert d.builds.movers(d.builds.found[0]) == ["a"] && d.builds.movers(d.builds.blamas[0]).is_empty()
+    assert d.can_drop(d.builds.found[0]) && !d.can_drop(d.builds.blamas[0])
+}

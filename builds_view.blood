@@ -25,6 +25,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
             subheading(mut v, "title", "What each model runs on")
             for i in 0..b.plans.len() { plan_row(d, b.plans[i], i, mut v) }
         }
+        blama_panel(d, mut v)
         // Only llama.cpp's builds are known by number, and only its releases are looked up.
         if b.found.is_empty() { return }
         let st = panel(mut v)
@@ -65,12 +66,13 @@ priv fn plan_note(d: Deck, p: Plan) -> (str, ui.Color) {
     if d.stale_build(p) is .Some(n) { return ("Still running b$n, until llama-swap reads its config again", amber()) }
     let on = if d.builds.found.find({ b => same_path(b.exe, p.exe) }) is .Some(b) { b.on.clone() } else { "" }
     if build_number(p.exe) != 0 { return (on, t.muted) }
+    if is_blama(p.exe) { return (last_part(folder_of(p.exe)), t.muted) }
     (if on == "" { "Version unknown" } else { "$on, version unknown" }, t.muted)
 }
 
-priv fn build_name(x: Build) -> str { if x.number == 0 { last_part(x.dir) } else { "b${x.number}" } }
+pub fn build_name(x: Build) -> str { if x.number == 0 { last_part(x.dir) } else { "b${x.number}" } }
 
-priv fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
+pub fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
     let t = theme()
     let users = d.builds.users(x)
     v.row("build$i", ui.Box { gap: 12.0, min_h: 26.0, align: .Center }) { mut v =>

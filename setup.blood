@@ -21,7 +21,9 @@ pub enum ConfMsg {
     Add
     /// Start a new model from files on this computer. `vision` may be empty.
     AddFile { path: str, vision: str, id: str, name: str }
-    /// Start `model` with the llama-server at `path`. `whole_macro` also moves the models that share its macro.
+    /// Add a second entry for `model` that runs on the blama at `path`.
+    TryBlama { model: str, path: str }
+    /// Start `model` with the build of its engine at `path`. `whole_macro` also moves the models that share its macro.
     UseEngine { model: str, path: str, whole_macro: bool }
     /// Start all of `models` with the llama-server at `path`. `name` is what to call it.
     UseEngines { models: Vec<str>, path: str, name: str }
@@ -347,6 +349,17 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
                 let notes: Vec<str> = ["This changes the engine of ${std.text.join(models, ", ")}."]
                 for n in r.notes { if !n.starts_with("This changes the engine of ") { notes.push(n.clone()) } }
                 r.notes = notes
+                d.conf.review = .Some(r)
+            }
+        }
+        .TryBlama { model, path } => {
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            let (text, notes) = with_blama(d.conf.draft, model, path) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Try $model on blama?", "Add", text)
+            if std.mem.replace(mut d.conf.review, .None) is .Some(r) {
+                for n in notes { r.notes.push(n.clone()) }
                 d.conf.review = .Some(r)
             }
         }
