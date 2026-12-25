@@ -34,7 +34,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ## How lean it is
 
-The overlay takes about **1.6 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
+The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
 
 | Over a minute | swapdeck overlay | NVIDIA's overlay processes |
 |---|---|---|
@@ -46,6 +46,8 @@ The overlay takes about **1.6 MB** in Task Manager, a fifth of a second of proce
 These are medians of three 60-second runs on 24 December 2026, side by side on the same PC: swapdeck 0.7.1 and NVIDIA Overlay 11.0.8 (its five processes added together) on Windows 11 with a Core i9-13900KF and an RTX 4090. The card was nearly idle and llama-swap was answering no requests. NVIDIA's overlay also records and does much more, so this shows what each costs to leave on, not which is better made.
 
 The main window draws with the graphics card, as most apps do. Open on the same PC it took 83 MB in Task Manager and 0.3% of one processor core. You can close it and keep the overlay.
+
+The overlay does more since then. On 25 December 2026, three more runs of 0.9.7 on that PC gave medians of 1.8 MB in Task Manager, 14 MB of private bytes, 0.17 seconds of processor time and 0% GPU. NVIDIA's overlay wasn't running then, so the table keeps the older pair.
 
 With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
 
