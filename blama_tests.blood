@@ -11,7 +11,7 @@ models:
     cmd: |
       # The drafter guesses ahead.
       $${muse} --host 127.0.0.1 --port $${PORT}
-      -m $${models}/muse.gguf --mmproj $${models}/eyes.gguf
+      -m $${models}/muse.gguf --mmproj $${models}/eyes.gguf --image-max-tokens 4096
       --lora $${models}/free.gguf
       --model-draft $${models}/dflash.gguf --spec-type draft-dflash --spec-draft-n-max 15
       -c 196608 -np 1
@@ -26,10 +26,10 @@ test "a trial on blama is a second entry with what blama needs" {
     let (text, notes) = with_blama(TRIAL_CONFIG, "muse", "/llm/bin/blama-1/blama")?
     let all = entries_of(text)?
     assert all.map({ e => e.id.clone() }) == ["muse", "hub", "muse-blama"] && all[2].name == "Muse on blama" && all[2].engine == "blama"
-    assert command_of(text, "muse-blama") == "/llm/bin/blama-1/blama\n--serve \u{24}{PORT} --gpu\n-m /llm/models/muse.gguf\n--ctx 16384\n--lora /llm/models/free.gguf\n--drafter /llm/models/dflash.gguf\n"
+    assert command_of(text, "muse-blama") == "/llm/bin/blama-1/blama\n--serve \u{24}{PORT} --gpu\n-m /llm/models/muse.gguf\n--ctx 16384\n--lora /llm/models/free.gguf\n--drafter /llm/models/dflash.gguf\n--mmproj /llm/models/eyes.gguf\n--image-max-tokens 4096\n"
     // Nothing that was there is touched.
     for l in diff(TRIAL_CONFIG, text) { assert l.added }
-    assert notes.len() == 2
+    assert notes.len() == 3 && notes[2].contains("images")
     let twice = try { let _ = with_blama(text, "muse", "/llm/bin/blama-1/blama")?; "" } catch { CantEdit { why } => why }
     assert twice.contains("muse-blama already")
     let hub = try { let _ = with_blama(TRIAL_CONFIG, "hub", "/llm/bin/blama-1/blama")?; "" } catch { CantEdit { why } => why }
@@ -38,8 +38,9 @@ test "a trial on blama is a second entry with what blama needs" {
 
 test "a drafter of another kind is left out, and a short context stays short" {
     let text = TRIAL_CONFIG.replace("draft-dflash", "draft-simple").replace("196608", "4096")
-    let (after, _) = with_blama(text, "muse", "/b/blama")?
+    let (after, notes) = with_blama(text.replace("--mmproj $${models}/eyes.gguf", ""), "muse", "/b/blama")?
     let cmd = command_of(after, "muse-blama")
+    assert !cmd.contains("--mmproj") && !cmd.contains("--image-max-tokens") && notes[2].contains("text only")
     assert !cmd.contains("--drafter") && cmd.contains("--ctx 4096")
 }
 
