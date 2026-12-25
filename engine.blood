@@ -68,7 +68,7 @@ pub fn program_of(word: str) -> str {
 }
 
 /// Splits at spaces outside quotes. Like llama-swap, it skips lines that start with `#`.
-priv fn words_of(cmd: str) -> Vec<str> {
+pub fn words_of(cmd: str) -> Vec<str> {
     let out: Vec<str> = []
     let word = std.bytes.Bytes.new()
     let quote: u8 = 0
@@ -89,6 +89,23 @@ priv fn words_of(cmd: str) -> Vec<str> {
     }
     if !word.is_empty() { out.push(std.text.from_utf8_lossy(word.view_of())) }
     out
+}
+
+/// Whether the engine `cmd` starts can take pictures, or nothing when that can't be told. Only for the
+/// engines swapdeck knows the options of.
+pub fn sees(cmd: str) -> Option<bool> {
+    let words = words_of(cmd)
+    let program = program_of(program_word(cmd))
+    if program == "blama" { return .Some(false) }
+    if program.starts_with("ninfer") { return .Some(words.contains("--vision")) }
+    if !program.starts_with("llama-server") { return .None }
+    if words.contains("--no-mmproj") { return .Some(false) }
+    for w in words {
+        if w == "--mmproj" || w == "-mm" || w == "--mmproj-url" || w == "-mmu" || w.starts_with("--mmproj=") { return .Some(true) }
+    }
+    // llama.cpp fetches the vision file by itself for a model named this way, if there is one.
+    for w in words { if w == "-hf" || w == "-hfr" || w == "--hf-repo" { return .None } }
+    .Some(false)
 }
 
 @derive(std.Json)

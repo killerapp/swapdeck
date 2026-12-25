@@ -47,15 +47,15 @@ test "a model on ninfer is a new entry with what ninfer needs" {
     assert entries_of(text)?.map({ e => e.id.clone() }) == ["muse", id.clone()]
     assert command_of(text, id) == "/llm/bin/ninfer-1/ninfer-serve /llm/models/muse.ninfer\n--host 127.0.0.1 --port \u{24}{PORT}\n--model-id $id\n--max-context 32768\n--kv-dtype int4\n--spec dflash2 --draft-tokens 15\n"
     assert text.contains("    useModelName: \"$id\"\n")
-    assert engine_of(command_of(text, id)) == "ninfer" && notes.len() == 2
+    assert engine_of(command_of(text, id)) == "ninfer" && notes.len() == 3 && notes[1].contains("text only")
     for l in diff(NINFER_CONFIG, text) { assert l.added }
     let twice = try { let _ = with_ninfer(text, f, "/llm/bin/ninfer-1/ninfer-serve")?; "" } catch { CantEdit { why } => why }
     assert twice.contains("already")
     // Only Glimmer's memory can be kept in 4 bits.
-    let q = ninfer_model("/llm/models/q.ninfer", 5, "{\"components\":{\"text\":{\"config\":{\"max_position_embeddings\":4096}},\"mtp\":{\"config\":{}}}}") ?? NinferFile { path: "", name: "" }
+    let q = ninfer_model("/llm/models/q.ninfer", 5, "{\"components\":{\"text\":{\"config\":{\"max_position_embeddings\":4096}},\"vision\":{},\"mtp\":{\"config\":{}}}}") ?? NinferFile { path: "", name: "" }
     let (other, _) = with_ninfer(NINFER_CONFIG, q, "/llm/bin/ninfer-1/ninfer-serve")?
     let cmd = command_of(other, "q-ninfer")
-    assert !cmd.contains("int4") && cmd.contains("--spec mtp --draft-tokens 3") && cmd.contains("--max-context 4096")
+    assert !cmd.contains("int4") && sees(cmd) == .Some(true) && sees(command_of(text, id)) == .Some(false) && cmd.contains("--spec mtp --draft-tokens 3") && cmd.contains("--max-context 4096")
 }
 
 test "a model on ninfer moves between ninfer builds only" {
@@ -93,4 +93,11 @@ test "finds ninfer beside llama.cpp, and the files it could run" {
         let p = b.plans.find({ x => is_ninfer(x.exe) }) ?? Plan { model: "", exe: "" }
         assert b.others(p).map({ x => last_part(x.dir) }) == ["ninfer-2"]
     }
+}
+
+test "tells which engines can take images" {
+    assert sees("/b/llama-server -m a.gguf --mmproj eyes.gguf --no-mmproj-offload") == .Some(true)
+    assert sees("/b/llama-server -m a.gguf") == .Some(false) && sees("llama-server --mmproj e.gguf --no-mmproj") == .Some(false)
+    assert sees("llama-server -hf some/model") is .None && sees("vllm serve x") is .None
+    assert sees("C:/b/blama.exe -m a.gguf") == .Some(false) && sees("ninfer-serve.exe a.ninfer --vision") == .Some(true)
 }

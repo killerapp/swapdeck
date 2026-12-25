@@ -10,7 +10,7 @@ priv struct NinferConfig { model_type: str = "", max_position_embeddings: u64 = 
 @derive(std.Json)
 priv struct NinferPart { config: NinferConfig = NinferConfig {} }
 @derive(std.Json)
-priv struct NinferParts { text: Option<NinferPart> = .None, mtp: Option<NinferPart> = .None, dflash2: Option<NinferPart> = .None }
+priv struct NinferParts { text: Option<NinferPart> = .None, mtp: Option<NinferPart> = .None, dflash2: Option<NinferPart> = .None, vision: Option<NinferPart> = .None }
 @derive(std.Json)
 priv struct NinferNames { name: str = "" }
 @derive(std.Json)
@@ -29,6 +29,8 @@ pub struct NinferFile {
     pub trained: u64 = 0
     /// How ninfer can guess ahead with this file: `dflash2`, `mtp`, or nothing.
     pub guesses: str = ""
+    /// Whether the file holds the part that looks at pictures.
+    pub sees: bool = false
 }
 
 /// How a `.ninfer` file starts: its name, a zero, and version 3 of the format.
@@ -56,7 +58,7 @@ pub fn ninfer_model(path: str, bytes: u64, list: str) -> Option<NinferFile> {
     let stem = if file.ends_with(".ninfer") { file[0..file.len() - 7].clone() } else { file }
     let name = if h.metadata is .Some(m) && m.name != "" { m.name.clone() } else { stem }
     let guesses = if h.components.dflash2 is .Some(_) { "dflash2" } else if h.components.mtp is .Some(_) { "mtp" } else { "" }
-    .Some(NinferFile { path: path.clone(), name, bytes, family: text.config.model_type.clone(), trained: text.config.max_position_embeddings, guesses })
+    .Some(NinferFile { path: path.clone(), name, bytes, family: text.config.model_type.clone(), trained: text.config.max_position_embeddings, guesses, sees: h.components.vision is .Some(_) })
 }
 
 /// Lists the ninfer builds beside the engines in use, the one built last first. It starts none.
@@ -117,11 +119,13 @@ pub fn with_ninfer(text: str, f: NinferFile, exe: str) -> (str, Vec<str>) fails 
     if glimmer { cmd.push("--kv-dtype int4") }
     if f.guesses == "dflash2" { cmd.push("--spec dflash2 --draft-tokens ${if glimmer { "15" } else { "7" }}") }
     if f.guesses == "mtp" { cmd.push("--spec mtp --draft-tokens 3") }
+    // Without this, ninfer turns pictures away even when the file has what it takes.
+    if f.sees { cmd.push("--vision") }
     // ninfer turns away a request for any other name than --model-id, so aliases need this too.
     let out = with_engine_name(with_entry(text, id, "${f.name} on ninfer", cmd)?, id, id)?
     let bad = clash(entries_of(out)?)
     if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
-    (out, ["Your other models stay as they are. Apps can ask for $id to use ninfer.", "ninfer needs an RTX 4090 and NVIDIA's driver 595 or newer. It takes no LoRA files."])
+    (out, ["Your other models stay as they are. Apps can ask for $id to use ninfer.", if f.sees { "It can take images." } else { "It takes text only: this file has nothing to look at images with." }, "ninfer needs an RTX 4090 and NVIDIA's driver 595 or newer. It takes no LoRA files."])
 }
 
 /// The models in ninfer's format that no entry uses yet.
@@ -155,6 +159,7 @@ pub fn ninfer_panel(d: Deck, mut v: ui.View<Msg>) {
             v.row_at("add", i, ui.Box { gap: 12.0, h: .Fixed(26.0), align: .Center }) { mut v =>
                 cell(mut v, "model", f.name, .Fixed(280.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
                 cell(mut v, "size", size_text(f.bytes), .Fixed(70.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                cell(mut v, "eyes", if f.sees { "Text and images" } else { "Text only" }, .Fixed(110.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
                 button(mut v, "go", "Add to llama-swap", .Secondary, false, .Conf(.AddNinfer { file: f.clone(), path: b.ninfers[0].exe.clone() }))
             }
         }
