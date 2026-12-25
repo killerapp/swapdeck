@@ -514,6 +514,16 @@ pub fn with_option(text: str, id: str, flag: Flag, value: str) -> str fails { Ca
     done
 }
 
+/// The word after the last of `names` in a command, or "".
+pub fn word_after(cmd: str, names: Vec<str>) -> str {
+    let words = words_at(cmd)
+    let out = ""
+    for i in 1..std.num.max(words.len(), 1) {
+        if names.contains(cmd[words[i - 1].from..words[i - 1].to].clone()) { out = cmd[words[i].from..words[i].to].clone() }
+    }
+    out
+}
+
 /// The program a command starts, without quotes around it.
 priv fn program_in(cmd: str) -> str {
     let words = words_at(cmd)
@@ -531,10 +541,11 @@ priv fn with_program(cmd: str, path: str) -> str {
     "${cmd[0..words[0].from]}${path_word(path)}${cmd[words[0].to..cmd.len()]}"
 }
 
-/// Starts a llama.cpp model with the llama-server at `path`. When its command names the program through
+/// Starts a model with another build of its engine, the one at `path`. When its command names the program through
 /// a macro, `whole_macro` changes the macro, and so every model that uses it.
 pub fn with_engine(text: str, id: str, path: str, whole_macro: bool) -> str fails { CantEdit } {
-    if !std.text.lower(engine_path(text, id)).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
+    let was = engine_path(text, id)
+    if !(is_blama(was) && is_blama(path)) && !std.text.lower(was).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
     let facts = facts_of(text)?
     let key: Vec<str> = ["models", id.clone(), "cmd"]
     let first = program_in(text_at(facts, path_of(key)))
@@ -594,7 +605,7 @@ pub fn without_model(text: str, id: str) -> str fails { CantEdit } {
 }
 
 /// A path as a command's word. Forward slashes work on Windows too, and llama-swap reads a backslash as an escape elsewhere.
-priv fn path_word(path: str) -> str {
+pub fn path_word(path: str) -> str {
     let p = path.trim().replace("\"", "")
     if p.len() > 2 && p.byte(1) == ':' { p = p.replace("\\", "/") }
     if p.contains(" ") { "\"$p\"" } else { p }
@@ -617,7 +628,13 @@ pub fn with_model(text: str, m: NewModel, like: str) -> str fails { CantEdit } {
     if m.vision.trim() != "" { cmd.push("--mmproj ${path_word(m.vision)}") }
     if m.context != "" { cmd.push("-c ${m.context}") }
     if m.layers != "" { cmd.push("-ngl ${m.layers}") }
+    with_entry(text, m.id, m.name, cmd)?
+}
 
+/// Adds a model after the last one, with `cmd`'s lines as its command.
+pub fn with_entry(text: str, id: str, name: str, cmd: Vec<str>) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let all = entries_of(text)?
     let lines = text.split("\n")
     let end = cr(lines)
     let outer: u64 = 2
@@ -641,14 +658,14 @@ pub fn with_model(text: str, m: NewModel, like: str) -> str fails { CantEdit } {
         new.push(end.clone())
         new.push("models:$end")
     }
-    new.push("${pad(outer)}${quoted(m.id)}:$end")
-    if m.name != "" { new.push("${pad(inner)}name: ${quoted(m.name)}$end") }
+    new.push("${pad(outer)}${quoted(id)}:$end")
+    if name != "" { new.push("${pad(inner)}name: ${quoted(name)}$end") }
     new.push("${pad(inner)}cmd: |$end")
     for c in cmd { new.push("${pad(inner + 2)}$c$end") }
 
-    let path = path_of(["models", m.id.clone()])
+    let path = path_of(["models", id.clone()])
     let now: Vec<Fact> = [Fact { path: path.clone(), value: "{" }, Fact { path: "$path${SEP}cmd", value: "s${std.text.join(cmd, "\n")}\n" }]
-    if m.name != "" { now.push(Fact { path: "$path${SEP}name", value: "s${m.name}" }) }
+    if name != "" { now.push(Fact { path: "$path${SEP}name", value: "s$name" }) }
     // `models:` with nothing in it, or not there at all, becomes a map.
     let changes: Vec<Change> = if all.is_empty() { [change("models", "{")] } else { [] }
     if facts.is_empty() { changes.push(change("", "{")) }
