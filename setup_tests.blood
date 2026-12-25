@@ -1,0 +1,167 @@
+/// The page where models are set up, tried against a pretend disk.
+namespace swapdeck
+
+/// A window with CONF open as /c/config.yaml.
+priv fn opened() -> Deck needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/c")?
+    std.sys.write_text("/c/config.yaml", CONF)?
+    let d = live()
+    // 2026-12-25 14:30:05 UTC
+    d.wall = 1_798_209_005
+    d.conf.start("/c/config.yaml")
+    let _ = turn_file(mut d)
+    d
+}
+
+priv fn on_disk() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("/c/config.yaml") catch { _ => "" } }
+
+test "nothing is written before a yes, and a copy is kept" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        assert d.conf.is_open() && d.conf.picked == "small" && d.conf.backup is .None && !d.conf.is_edited()
+        d.conf.context_field.set("65536")
+        assert d.conf.is_edited()
+        on(mut d, .Conf(.Review))
+        let _ = turn_file(mut d)
+        let .Some(r) = d.conf.review else { assert false; return }
+        assert r.lines.len() == 4 && on_disk() == CONF
+        on(mut d, .Conf(.No))
+        let _ = turn_file(mut d)
+        assert d.conf.review is .None && on_disk() == CONF
+        on(mut d, .Conf(.Review))
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        assert d.conf.wrong == "" && on_disk() == with_option(CONF, "small", .Context, "65536")?
+        assert std.sys.Fs.read_text("/c/config.yaml.bak-20261225-143005-swapdeck")? == CONF
+        assert d.conf.applied == .Waiting && !d.conf.is_edited()
+        assert d.conf.backup == .Some(Backup { path: "/c/config.yaml.bak-20261225-143005-swapdeck", when: "14:30, 25 Dec" })
+    }
+}
+
+test "going back restores the old file, and can be taken back too" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        on(mut d, .Conf(.Stay(1)))
+        on(mut d, .Conf(.Review))
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        let new = on_disk()
+        assert new != CONF
+        for want in [CONF.clone(), new.clone()] {
+            on(mut d, .Conf(.Undo))
+            let _ = turn_file(mut d)
+            assert d.conf.review is .Some(_)
+            on(mut d, .Conf(.Yes))
+            let _ = turn_file(mut d)
+            assert on_disk() == want
+        }
+    }
+}
+
+test "an edit made elsewhere isn't overwritten" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        d.conf.name_field.set("Mine")
+        on(mut d, .Conf(.Review))
+        std.sys.write_text("/c/config.yaml", "$CONF# by hand\n")?
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        assert on_disk() == "$CONF# by hand\n" && d.conf.wrong.starts_with("Nothing was saved") && d.conf.text == on_disk()
+        assert std.sys.Fs.list("/c")?.len() == 1
+    }
+}
+
+test "edits to several models are saved together" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        d.conf.name_field.set("Tiny")
+        on(mut d, .Conf(.Pick("big")))
+        d.conf.stay_field.set("90 s")
+        on(mut d, .Conf(.Stay(2)))
+        on(mut d, .Conf(.Review))
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        let e = entries_of(on_disk())?
+        assert e[0].name == "Tiny" && e[1].ttl == .Some(90) && d.conf.picked == "big"
+        d.conf.name_field.set("Gone")
+        on(mut d, .Conf(.Discard))
+        assert !d.conf.is_edited() && d.conf.name_field.value == ""
+    }
+}
+
+test "what llama-swap would refuse stays on the page" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        d.conf.aliases_field.set("little, big")
+        on(mut d, .Conf(.Review))
+        assert d.conf.review is .None && d.conf.wrong.contains("there is a model called big already")
+        d.conf.aliases_field.set("little, tiny")
+        d.conf.context_field.set("lots")
+        on(mut d, .Conf(.Pick("big")))
+        assert d.conf.picked == "small" && d.conf.wrong.contains("number of tokens")
+    }
+}
+
+test "a file handed over by another page becomes a model after a yes" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        on(mut d, .Conf(.AddFile { path: "/m/n.gguf", vision: "", id: "n", name: "" }))
+        assert d.page == .Models && d.conf.adding
+        on(mut d, .Conf(.Review))
+        let _ = turn_file(mut d)
+        assert on_disk() == CONF
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        assert entries_of(on_disk())?.len() == 4 && d.conf.picked == "n" && !d.conf.adding
+        on(mut d, .Conf(.Remove))
+        on(mut d, .Conf(.Yes))
+        let _ = turn_file(mut d)
+        assert on_disk() == CONF
+    }
+}
+
+test "the page knows whether llama-swap took the file" {
+    let d = live()
+    d.conf.applied = .Waiting
+    note_config(mut d, "[WARN] failed to reload config: models: oops")
+    assert d.conf.applied == .Refused && d.fault.contains("models: oops")
+    note_config(mut d, "[INFO] configuration reloaded")
+    assert d.conf.applied == .Done && d.fault == ""
+    d.conf.applied = .Waiting
+    hear(mut d, .Down { why: "gone", denied: false })
+    hear(mut d, .Up)
+    assert d.conf.applied == .Done
+}
+
+test "the warning names the clients that lose their model" {
+    let d = live()
+    d.conf.start("x")
+    d.conf.load(CONF)
+    d.conf.aliases_field.set("")
+    on(mut d, .Conf(.Review))
+    let .Some(r) = d.conf.review else { assert false; return }
+    assert r.notes.len() == 3
+    assert r.notes[0] == "Clients that ask for tiny will get an error." && r.notes[1].starts_with("little will still work")
+}
+
+test "times read back as they are written" {
+    for n in [1u64, 59, 60, 90, 600, 3600, 5400, 7200] { assert read_stay(stay_text(n)) == .Some(n) }
+    assert read_stay("15") == .Some(900) && read_stay("2 days") == .None && read_stay("") == .None
+}
+
+test "changing a shared engine names every model it moves" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        let two = CONF.replace("cmd: llama-server --port", "cmd: \u{24}{engine} --port")
+        std.sys.write_text("/c/config.yaml", two)?
+        d.conf.wish = .Read
+        let _ = turn_file(mut d)
+        on(mut d, .Conf(.UseEngine { model: "big", path: "C:/b2/llama-server.exe", whole_macro: true }))
+        let _ = turn_file(mut d)
+        let .Some(r) = d.conf.review else { assert false; return }
+        assert r.notes[0] == "This changes the engine of small, big, because they share it."
+        assert on_disk() == two
+        on(mut d, .Conf(.No))
+        assert !d.conf.is_edited()
+    }
+}

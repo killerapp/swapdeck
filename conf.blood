@@ -1,0 +1,719 @@
+/// Reads and edits llama-swap's config file. People write that file by hand, so an edit changes only
+/// the lines it has to: comments, order, spacing and settings swapdeck doesn't know stay as they are.
+///
+/// Every edit is checked before it leaves this file. A YAML parser reads the text before and after, and
+/// unless exactly the settings asked for differ, the edit is refused.
+namespace swapdeck
+
+/// Why an edit wasn't made.
+pub struct CantEdit { pub why: str }
+
+/// One model as the config file describes it.
+@derive(std.Eq)
+pub struct Entry {
+    pub id: str
+    pub name: str = ""
+    pub aliases: Vec<str> = []
+    /// Names it also answers to because `setParamsByID` has settings for them.
+    pub also: Vec<str> = []
+    /// Seconds without a request until it is unloaded. 0 keeps it loaded, and nothing means the file's default.
+    pub ttl: Option<u64> = .None
+    pub engine: str = ""
+    /// What follows `-c` and `-ngl` in a llama.cpp command. Empty when the command doesn't say.
+    pub context: str = ""
+    pub layers: str = ""
+}
+
+/// A model to add.
+@derive(std.Eq)
+pub struct NewModel {
+    pub id: str
+    pub name: str = ""
+    pub path: str = ""
+    /// The file that lets it see pictures, if it has one.
+    pub vision: str = ""
+    pub context: str = ""
+    pub layers: str = ""
+}
+
+/// The two settings swapdeck edits inside a llama.cpp command.
+@derive(Copy, std.Eq)
+pub enum Flag { Context, Layers }
+
+priv fn Flag.names(f: Flag) -> Vec<str> {
+    match f { .Context => ["-c", "--ctx-size"], .Layers => ["-ngl", "--gpu-layers", "--n-gpu-layers"] }
+}
+
+// What the file means, as a flat list: one fact for each value in it.
+
+priv const SEP: str = "\u{1f}"
+
+/// `value` starts with what kind it is: `p` a bare word, `s` text, `{` a map, `[` a list, `*` a reference.
+@derive(std.Eq)
+priv struct Fact { path: str, value: str }
+
+priv fn path_of(parts: [str]) -> str {
+    let out = ""
+    for i in 0..parts.len() { if i > 0 { out.push(SEP) }; out.push(parts[i]) }
+    out
+}
+
+priv fn facts_of(text: str) -> Vec<Fact> fails { CantEdit } {
+    let how = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
+    let doc = yaml.parse_with(text, how) catch { e => fail CantEdit { why: "line ${e.line}: ${e.msg}" } }
+    let out: Vec<Fact> = []
+    if doc.root_id() is .Some(root) { add_facts(doc, root, "", mut out) }
+    out
+}
+
+priv fn add_facts(doc: yaml.Doc, id: yaml.NodeId, path: str, mut out: Vec<Fact>) {
+    if doc.anchor(id) is .Some(a) { out.push(Fact { path: "$path$SEP&", value: std.text.from_utf8_lossy(a) }) }
+    if doc.tag(id) is .Some(a) { out.push(Fact { path: "$path$SEP!", value: std.text.from_utf8_lossy(a) }) }
+    match doc.kind(id) {
+        .Map => {
+            out.push(Fact { path: path.clone(), value: "{" })
+            for i in 0..doc.pair_count(id) {
+                let .Some(k) = doc.at(id, i * 2) else { continue }
+                let .Some(v) = doc.at(id, i * 2 + 1) else { continue }
+                let key = scalar(doc, k)
+                let name = key[1..key.len()]
+                add_facts(doc, v, if path == "" { name.clone() } else { "$path$SEP$name" }, mut out)
+            }
+        }
+        .Seq => {
+            out.push(Fact { path: path.clone(), value: "[" })
+            for i in 0..doc.child_count(id) {
+                if doc.at(id, i) is .Some(v) { add_facts(doc, v, "$path$SEP$i", mut out) }
+            }
+        }
+        _ => out.push(Fact { path: path.clone(), value: scalar(doc, id) })
+    }
+}
+
+priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> str {
+    if doc.alias_name(id) is .Some(a) { return "*${std.text.from_utf8_lossy(a)}" }
+    let kind = if doc.scalar_style(id) == .Plain { "p" } else { "s" }
+    "$kind${doc.as_str(id) ?? ""}"
+}
+
+priv fn under(path: str, top: str) -> bool { path == top || path.starts_with("$top$SEP") }
+
+priv fn look(facts: Vec<Fact>, path: str) -> Option<str> {
+    for f in facts { if f.path == path { return .Some(f.value.clone()) } }
+    .None
+}
+
+/// The text at `path`, or "" when there is none there.
+priv fn text_at(facts: Vec<Fact>, path: str) -> str {
+    let v = look(facts, path) ?? ""
+    if v.starts_with("p") || v.starts_with("s") { v[1..v.len()].clone() } else { "" }
+}
+
+/// The names one level below `path`, in the file's order.
+priv fn below(facts: Vec<Fact>, path: str) -> Vec<str> {
+    let head = "$path$SEP"
+    let out: Vec<str> = []
+    for f in facts {
+        if !f.path.starts_with(head) { continue }
+        let rest = f.path[head.len()..f.path.len()]
+        if !rest.contains(SEP) && rest != "&" && rest != "!" { out.push(rest.clone()) }
+    }
+    out
+}
+
+/// What an edit is meant to change: everything at and below `path` becomes `now`.
+priv struct Change { path: str, now: Vec<Fact> }
+
+priv fn change(path: str, value: str) -> Change { Change { path: path.clone(), now: [Fact { path: path.clone(), value: value.clone() }] } }
+
+/// `after`, once it is certain that it differs from `before` in `changes` and nothing else.
+priv fn checked(before: str, move after: str, changes: Vec<Change>) -> str fails { CantEdit } {
+    let want = facts_of(before)?
+    for c in changes {
+        want = want.filter { f => !under(f.path, c.path) }
+        for f in c.now { want.push(f.clone()) }
+    }
+    let got = facts_of(after) catch { CantEdit { why } => fail CantEdit { why: "the edit would break the file ($why)" } }
+    // Where a new setting lands among the others means nothing, so compare them sorted.
+    want.sort_by_key { f => "${f.path}$SEP$SEP${f.value}" }
+    got.sort_by_key { f => "${f.path}$SEP$SEP${f.value}" }
+    if want != got { fail CantEdit { why: "this part of the file is written in a way swapdeck can't edit safely. Change it by hand." } }
+    after
+}
+
+// The commands.
+
+@derive(Copy)
+priv struct Word { from: u64, to: u64 }
+
+/// The words of a command and where they are, without the lines llama-swap skips as comments.
+priv fn words_at(cmd: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = 0
+    let fresh = true
+    while i < cmd.len() {
+        let b = cmd.byte(i)
+        if b == '\n' { fresh = true; i += 1; continue }
+        if b == ' ' || b == '\t' || b == '\r' { i += 1; continue }
+        if fresh && b == '#' {
+            while i < cmd.len() && cmd.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        fresh = false
+        let from = i
+        let quote: u8 = 0
+        while i < cmd.len() {
+            let c = cmd.byte(i)
+            if quote != 0 { if c == quote { quote = 0 } }
+            else if c == '"' || c == '\'' { quote = c }
+            else if c == ' ' || c == '\t' || c == '\r' || c == '\n' { break }
+            i += 1
+        }
+        // A backslash alone at the end of a line only joins it to the next.
+        if !(i == from + 1 && b == '\\') { out.push(Word { from, to: i }) }
+    }
+    out
+}
+
+/// Where the value of `flag` is. The last one counts, as it does for llama.cpp.
+priv fn flag_at(cmd: str, flag: Flag) -> Option<Word> {
+    let words = words_at(cmd)
+    let names = flag.names()
+    let found: Option<Word> = .None
+    for i in 1..std.num.max(words.len(), 1) {
+        if names.contains(cmd[words[i - 1].from..words[i - 1].to].clone()) { found = .Some(words[i]) }
+    }
+    found
+}
+
+priv fn flag_of(cmd: str, flag: Flag) -> str { if flag_at(cmd, flag) is .Some(w) { cmd[w.from..w.to].clone() } else { "" } }
+
+/// `cmd` with `flag` set to `value`, added after the last word when it isn't there yet.
+priv fn with_flag(cmd: str, flag: Flag, value: str) -> str {
+    if flag_at(cmd, flag) is .Some(w) { return "${cmd[0..w.from]}$value${cmd[w.to..cmd.len()]}" }
+    let words = words_at(cmd)
+    let end = if words.is_empty() { 0 } else { words[words.len() - 1].to }
+    "${cmd[0..end]} ${flag.names()[0]} $value${cmd[end..cmd.len()]}"
+}
+
+/// `cmd` with the file's and the model's macros filled in.
+priv fn filled(facts: Vec<Fact>, id: str, cmd: str) -> str {
+    let out = cmd.clone()
+    // A macro can use others, a few deep.
+    for _ in 0..4 {
+        if !out.contains("\u{24}{") { break }
+        for top in [path_of(["models", id.clone(), "macros"]), "macros"] {
+            for m in below(facts, top) { out = out.replace("\u{24}{$m}", text_at(facts, "$top$SEP$m")) }
+        }
+    }
+    out
+}
+
+/// The command that starts `id`, with the macros filled in. "" when there is no such model.
+pub fn command_of(text: str, id: str) -> str {
+    let facts = facts_of(text) catch { _ => return "" }
+    filled(facts, id, text_at(facts, path_of(["models", id.clone(), "cmd"])))
+}
+
+/// Every model in the file, in the file's order.
+pub fn entries_of(text: str) -> Vec<Entry> fails { CantEdit } {
+    let facts = facts_of(text)?
+    let out: Vec<Entry> = []
+    for id in below(facts, "models") {
+        let at = path_of(["models", id.clone()])
+        let e = Entry { id: id.clone(), name: text_at(facts, "$at${SEP}name") }
+        for i in below(facts, "$at${SEP}aliases") { e.aliases.push(text_at(facts, "$at${SEP}aliases$SEP$i")) }
+        for k in below(facts, "$at${SEP}filters${SEP}setParamsByID") {
+            let n = k.replace("\u{24}{MODEL_ID}", id)
+            if n != id && !e.aliases.contains(n) { e.also.push(n) }
+        }
+        let ttl = text_at(facts, "$at${SEP}ttl")
+        // llama-swap writes "use the default" as -1 as well.
+        if ttl != "" && ttl != "-1" { e.ttl = .Some(std.num.parse_u64(ttl) catch { _ => fail CantEdit { why: "$id has a ttl that isn't a number of seconds: $ttl" } }) }
+        let cmd = filled(facts, id, text_at(facts, "$at${SEP}cmd"))
+        e.engine = engine_of(cmd)
+        if e.engine == "llama.cpp" {
+            e.context = flag_of(cmd, .Context)
+            e.layers = flag_of(cmd, .Layers)
+        }
+        out.push(move e)
+    }
+    out
+}
+
+/// The `globalTTL` of the file: what a model without a `ttl` of its own uses. 0 keeps it loaded.
+pub fn default_ttl(text: str) -> u64 {
+    let facts = facts_of(text) catch { _ => return 0 }
+    std.num.parse_u64(text_at(facts, "globalTTL")) catch { _ => 0 }
+}
+
+// The lines.
+
+/// A `key:` line. Its value runs from after `colon` to the line before `end`.
+priv struct Key { name: str, at: u64, end: u64, indent: u64, colon: u64 }
+
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == ' ' { n += 1 }
+    n
+}
+
+priv fn is_note(line: str) -> bool { line.trim() == "" || line.trim().starts_with("#") }
+
+/// The place just past the closing quote of the text that opens at `from`.
+priv fn past_quote(line: str, from: u64) -> Option<u64> {
+    let q = line.byte(from)
+    let i = from + 1
+    while i < line.len() {
+        let b = line.byte(i)
+        if q == '"' && b == '\\' { i += 2; continue }
+        if b == q {
+            if q == '\'' && i + 1 < line.len() && line.byte(i + 1) == q { i += 2; continue }
+            return .Some(i + 1)
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The key a line starts with and where its colon is.
+priv fn key_on(line: str) -> Option<(str, u64)> {
+    let from = indent_of(line)
+    if from >= line.len() { return .None }
+    let b = line.byte(from)
+    if b == '"' || b == '\'' {
+        let .Some(end) = past_quote(line, from) else { return .None }
+        if end >= line.len() || line.byte(end) != ':' { return .None }
+        return .Some((line[from + 1..end - 1].clone(), end))
+    }
+    if b == '-' || b == '?' || b == '#' { return .None }
+    for i in from..line.len() {
+        if line.byte(i) != ':' { continue }
+        if i + 1 == line.len() || line.byte(i + 1) == ' ' || line.byte(i + 1) == '\r' { return .Some((line[from..i].clone(), i)) }
+    }
+    .None
+}
+
+/// The keys directly inside lines `from` to `to`.
+priv fn keys_in(lines: Vec<str>, from: u64, to: u64) -> Vec<Key> {
+    let out: Vec<Key> = []
+    let deep: Option<u64> = .None
+    for i in from..to {
+        if is_note(lines[i]) { continue }
+        let n = indent_of(lines[i])
+        if deep is .Some(d) && n != d { continue }
+        let .Some((name, colon)) = key_on(lines[i]) else { continue }
+        deep = .Some(n)
+        out.push(Key { name, at: i, end: to, indent: n, colon })
+    }
+    for i in 0..out.len() {
+        let end = if i + 1 < out.len() { out[i + 1].at } else { to }
+        // Blank lines, and comments no deeper than the key, belong to what comes next.
+        while end > out[i].at + 1 && is_note(lines[end - 1]) && (lines[end - 1].trim() == "" || indent_of(lines[end - 1]) <= out[i].indent) { end -= 1 }
+        out[i].end = end
+    }
+    out
+}
+
+priv fn inside(lines: Vec<str>, k: Key) -> Vec<Key> { keys_in(lines, k.at + 1, k.end) }
+
+priv fn key_named(keys: Vec<Key>, name: str) -> Option<u64> {
+    for i in 0..keys.len() { if keys[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The key at `path`, going down from the top of the file.
+priv fn find_key(lines: Vec<str>, path: [str]) -> Option<Key> {
+    let keys = keys_in(lines, 0, lines.len())
+    for i in 0..path.len() {
+        let .Some(n) = key_named(keys, path[i]) else { return .None }
+        if i + 1 == path.len() { return .Some(keys[n].clone()) }
+        keys = inside(lines, keys[n])
+    }
+    .None
+}
+
+priv fn the_model(lines: Vec<str>, id: str) -> Key fails { CantEdit } {
+    find_key(lines, ["models", id.clone()]) ?? fail CantEdit { why: "swapdeck can't find $id's lines in the file. Change it by hand." }
+}
+
+priv fn cr(lines: Vec<str>) -> str { if lines[0].ends_with("\r") { "\r" } else { "" } }
+
+priv fn pad(n: u64) -> str { let s = ""; for _ in 0..n { s.push(" ") }; s }
+
+priv fn spliced(lines: Vec<str>, from: u64, to: u64, new: Vec<str>) -> Vec<str> {
+    let out = lines.slice(0, from)
+    for l in new { out.push(l.clone()) }
+    for i in to..lines.len() { out.push(lines[i].clone()) }
+    out
+}
+
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Where the one-line value after `colon` starts and ends, without a comment behind it.
+priv fn value_at(line: str, colon: u64) -> Option<Word> {
+    let from = colon + 1
+    while from < line.len() && line.byte(from) == ' ' { from += 1 }
+    if from >= line.len() || line.byte(from) == '\r' || line.byte(from) == '#' { return .Some(Word { from: colon + 1, to: colon + 1 }) }
+    let b = line.byte(from)
+    if b == '"' || b == '\'' { return if past_quote(line, from) is .Some(to) { .Some(Word { from, to }) } else { .None } }
+    if b == '|' || b == '>' || b == '&' || b == '*' || b == '!' || b == '{' || b == '[' { return .None }
+    let to = line.len()
+    for i in from + 1..line.len() { if line.byte(i) == '#' && line.byte(i - 1) == ' ' { to = i; break } }
+    while to > from && (line.byte(to - 1) == ' ' || line.byte(to - 1) == '\r') { to -= 1 }
+    .Some(Word { from, to })
+}
+
+priv fn replaced(line: str, w: Word, new: str) -> str {
+    let gap = if w.from == w.to { " " } else { "" }
+    "${line[0..w.from]}$gap$new${line[w.to..line.len()]}"
+}
+
+/// Sets a one-line setting of a model, or takes it out when `value` is empty.
+priv fn put(text: str, id: str, field: str, value: str) -> str fails { CantEdit } {
+    let lines = text.split("\n")
+    let m = the_model(lines, id)?
+    let fields = inside(lines, m)
+    if key_named(fields, field) is .Some(n) {
+        let k = fields[n].clone()
+        if value == "" { return std.text.join(spliced(lines, k.at, k.end, []), "\n") }
+        let .Some(w) = value_at(lines[k.at], k.colon) else { fail CantEdit { why: "$id's $field is written in a way swapdeck can't edit safely. Change it by hand." } }
+        lines[k.at] = replaced(lines[k.at], w, value)
+        return std.text.join(lines, "\n")
+    }
+    if value == "" { return text.clone() }
+    if fields.is_empty() { fail CantEdit { why: "swapdeck can't find $id's settings in the file. Change it by hand." } }
+    // A name goes first, and the rest after the command.
+    let at = if field == "name" { m.at + 1 } else if key_named(fields, "cmd") is .Some(n) { fields[n].end } else { m.end }
+    std.text.join(spliced(lines, at, at, ["${pad(fields[0].indent)}$field: $value${cr(lines)}"]), "\n")
+}
+
+pub fn with_name(text: str, id: str, name: str) -> str fails { CantEdit } {
+    let path = path_of(["models", id.clone(), "name"])
+    let to = if name == "" { Change { path, now: [] } } else { change(path, "s$name") }
+    checked(text, put(text, id, "name", if name == "" { "" } else { quoted(name) })?, [to])?
+}
+
+pub fn with_ttl(text: str, id: str, ttl: Option<u64>) -> str fails { CantEdit } {
+    let path = path_of(["models", id.clone(), "ttl"])
+    let (value, to) = if ttl is .Some(n) { ("$n", change(path, "p$n")) } else { ("", Change { path, now: [] }) }
+    checked(text, put(text, id, "ttl", value)?, [to])?
+}
+
+pub fn with_aliases(text: str, id: str, aliases: Vec<str>) -> str fails { CantEdit } {
+    let path = path_of(["models", id.clone(), "aliases"])
+    let facts = facts_of(text)?
+    let old: Vec<str> = []
+    for i in below(facts, path) { old.push(text_at(facts, "$path$SEP$i")) }
+    let lines = text.split("\n")
+    let m = the_model(lines, id)?
+    let fields = inside(lines, m)
+    let kept = old.filter { a => aliases.contains(a) }
+    let fresh = aliases.filter { a => !old.contains(a) }
+    let now: Vec<Fact> = [Fact { path: path.clone(), value: "[" }]
+    // A name that stays keeps its quotes, or the lack of them.
+    for a in kept { now.push(Fact { path: "$path$SEP${now.len() - 1}", value: look(facts, "$path$SEP${spot(old, a)}") ?? "" }) }
+    for a in fresh { now.push(Fact { path: "$path$SEP${now.len() - 1}", value: "s$a" }) }
+    let to: Vec<Change> = [Change { path: path.clone(), now }]
+    let .Some(n) = key_named(fields, "aliases") else {
+        if fields.is_empty() { fail CantEdit { why: "swapdeck can't find $id's settings in the file. Change it by hand." } }
+        let new: Vec<str> = ["${pad(fields[0].indent)}aliases:${cr(lines)}"]
+        for a in fresh { new.push("${pad(fields[0].indent + 2)}- ${quoted(a)}${cr(lines)}") }
+        let at = if key_named(fields, "cmd") is .Some(c) { fields[c].end } else { m.end }
+        return checked(text, std.text.join(spliced(lines, at, at, new), "\n"), to)?
+    }
+    let k = fields[n].clone()
+    let line = lines[k.at].clone()
+    let rest = line[k.colon + 1..line.len()].trim()
+    if rest.starts_with("[") {
+        // On one line: `aliases: [a, b]`.
+        let from = k.colon + 1
+        while line.byte(from) != '[' { from += 1 }
+        let to_end = line.find_from("]", from) catch { _ => fail CantEdit { why: "$id's aliases are written in a way swapdeck can't edit safely. Change them by hand." } }
+        let list = std.text.join(aliases.map { a => quoted(a) }, ", ")
+        lines[k.at] = "${line[0..from]}[$list${line[to_end..line.len()]}"
+        // Rewriting the line puts every name in quotes and in the order given.
+        let all: Vec<Fact> = [Fact { path: path.clone(), value: "[" }]
+        for a in aliases { all.push(Fact { path: "$path$SEP${all.len() - 1}", value: "s$a" }) }
+        return checked(text, std.text.join(lines, "\n"), [Change { path: path.clone(), now: all }])?
+    }
+    // One a line. Drop the lines of names that go, and add new ones after the last.
+    let out = lines.slice(0, k.at + 1)
+    let seen: u64 = 0
+    let last = k.at
+    let dash = k.indent + 2
+    for i in k.at + 1..k.end {
+        let is_item = lines[i].trim().starts_with("-")
+        if is_item { dash = indent_of(lines[i]); seen += 1 }
+        if is_item && seen <= old.len() && !aliases.contains(old[seen - 1]) { continue }
+        out.push(lines[i].clone())
+        if is_item { last = out.len() - 1 }
+    }
+    let tail = out.len()
+    for i in k.end..lines.len() { out.push(lines[i].clone()) }
+    if kept.is_empty() && fresh.is_empty() {
+        out[k.at] = replaced(line, Word { from: k.colon + 1, to: k.colon + 1 }, "[]")
+    } else {
+        let at = if last == k.at { tail } else { last + 1 }
+        out = spliced(out, at, at, fresh.map { a => "${pad(dash)}- ${quoted(a)}${cr(lines)}" })
+    }
+    checked(text, std.text.join(out, "\n"), to)?
+}
+
+priv fn spot(list: Vec<str>, x: str) -> u64 {
+    for i in 0..list.len() { if list[i] == x { return i } }
+    list.len()
+}
+
+/// Where the text of a setting that may go over several lines starts and ends, without its quotes.
+priv fn body_of(raw: str, colon: u64) -> Word {
+    let from = colon + 1
+    while from < raw.len() && raw.byte(from) == ' ' { from += 1 }
+    let to = raw.len()
+    if from < raw.len() {
+        let b = raw.byte(from)
+        if b == '|' || b == '>' { while from < raw.len() && raw.byte(from) != '\n' { from += 1 } }
+        else if b == '"' || b == '\'' {
+            to = (past_quote(raw, from) ?? raw.len()) - 1
+            from += 1
+        }
+    }
+    Word { from, to }
+}
+
+/// Sets a llama.cpp option in a model's command. A changed context size also goes to the places that
+/// tell clients about it, when they held the old one.
+pub fn with_option(text: str, id: str, flag: Flag, value: str) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let path = path_of(["models", id.clone(), "cmd"])
+    let said = look(facts, path) ?? ""
+    if !said.starts_with("p") && !said.starts_with("s") { fail CantEdit { why: "$id's command isn't written out in its own lines. Change it by hand." } }
+    let cmd = said[1..said.len()].clone()
+    let old = flag_of(filled(facts, id, cmd), flag)
+    let changes: Vec<Change> = [change(path, "${said[0..1]}${with_flag(cmd, flag, value)}")]
+    let lines = text.split("\n")
+    let .Some(k) = find_key(lines, ["models", id.clone(), "cmd"]) else { fail CantEdit { why: "swapdeck can't find $id's command in the file. Change it by hand." } }
+    let raw = std.text.join(lines.slice(k.at, k.end), "\n")
+    let b = body_of(raw, k.colon)
+    let new = "${raw[0..b.from]}${with_flag(raw[b.from..b.to], flag, value)}${raw[b.to..raw.len()]}"
+    lines = spliced(lines, k.at, k.end, new.split("\n"))
+    if flag == .Context && old != "" {
+        for place in [["metadata", "context_length"], ["capabilities", "context"]] {
+            let p = path_of(["models", id.clone(), place[0].clone(), place[1].clone()])
+            if text_at(facts, p) != old { continue }
+            let .Some(c) = find_key(lines, ["models", id.clone(), place[0].clone(), place[1].clone()]) else { continue }
+            let .Some(w) = value_at(lines[c.at], c.colon) else { continue }
+            lines[c.at] = replaced(lines[c.at], w, value)
+            changes.push(change(p, "p$value"))
+        }
+    }
+    let done = checked(text, std.text.join(lines, "\n"), changes)?
+    // A macro after it in the command could still have the last word.
+    let after = facts_of(done)?
+    if flag_of(filled(after, id, text_at(after, path)), flag) != value { fail CantEdit { why: "a macro in $id's command sets this too. Change it by hand." } }
+    done
+}
+
+/// The program a command starts, without quotes around it.
+priv fn program_in(cmd: str) -> str {
+    let words = words_at(cmd)
+    if words.is_empty() { return "" }
+    cmd[words[0].from..words[0].to].clone().replace("\"", "").replace("'", "")
+}
+
+/// The program that starts `id`. "" when there is no such model.
+pub fn engine_path(text: str, id: str) -> str { program_in(command_of(text, id)) }
+
+/// `cmd` with another program in front.
+priv fn with_program(cmd: str, path: str) -> str {
+    let words = words_at(cmd)
+    if words.is_empty() { return "$cmd" }
+    "${cmd[0..words[0].from]}${path_word(path)}${cmd[words[0].to..cmd.len()]}"
+}
+
+/// Starts a llama.cpp model with the llama-server at `path`. When its command names the program through
+/// a macro, `whole_macro` changes the macro, and so every model that uses it.
+pub fn with_engine(text: str, id: str, path: str, whole_macro: bool) -> str fails { CantEdit } {
+    if !std.text.lower(engine_path(text, id)).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
+    let facts = facts_of(text)?
+    let key: Vec<str> = ["models", id.clone(), "cmd"]
+    let first = program_in(text_at(facts, path_of(key)))
+    if whole_macro {
+        if !first.starts_with("\u{24}{") || !first.ends_with("}") { fail CantEdit { why: "$id's command doesn't name its engine through a macro." } }
+        let macro = first[2..first.len() - 1].clone()
+        key = ["models", id.clone(), "macros", macro.clone()]
+        if look(facts, path_of(key)) is .None { key = ["macros", macro.clone()] }
+    }
+    let at = path_of(key)
+    let new = with_program(text_at(facts, at), path)
+    let lines = text.split("\n")
+    let .Some(k) = find_key(lines, key) else { fail CantEdit { why: "swapdeck can't find where $id's engine is set. Change it by hand." } }
+    let kind = "s"
+    // On one line, a path in quotes can only start a value that has quotes around it itself.
+    if whole_macro || (path_word(path).starts_with("\"") && value_at(lines[k.at], k.colon) is .Some(_)) {
+        let .Some(w) = value_at(lines[k.at], k.colon) else { fail CantEdit { why: "$id's engine is set in a way swapdeck can't edit safely. Change it by hand." } }
+        // Single quotes keep any backslash as it is.
+        lines[k.at] = replaced(lines[k.at], w, "'${new.replace("'", "''")}'")
+    } else {
+        kind = (look(facts, at) ?? "s")[0..1].clone()
+        let raw = std.text.join(lines.slice(k.at, k.end), "\n")
+        let b = body_of(raw, k.colon)
+        let swapped = "${raw[0..b.from]}${with_program(raw[b.from..b.to], path)}${raw[b.to..raw.len()]}"
+        lines = spliced(lines, k.at, k.end, swapped.split("\n"))
+    }
+    checked(text, std.text.join(lines, "\n"), [change(at, "$kind$new")])?
+}
+
+/// Takes a model out, with the comments among its lines.
+pub fn without_model(text: str, id: str) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let at = path_of(["models", id.clone()])
+    let names: Vec<str> = [id.clone()]
+    for i in below(facts, "$at${SEP}aliases") { names.push(text_at(facts, "$at${SEP}aliases$SEP$i")) }
+    for f in facts {
+        if under(f.path, "models") || under(f.path, "macros") || under(f.path, "apiKeys") { continue }
+        let parts = f.path.split(SEP)
+        let value = if f.value == "" { "" } else { f.value[1..f.value.len()].clone() }
+        if names.contains(parts[parts.len() - 1]) || names.contains(value) {
+            fail CantEdit { why: "$id is still named under ${parts[0]} in the file. Take it out there first, by hand." }
+        }
+    }
+    let lines = text.split("\n")
+    let m = the_model(lines, id)?
+    let from = m.at
+    let to = m.end
+    while to < lines.len() && lines[to].trim() == "" { to += 1 }
+    if to == lines.len() {
+        // It was the last thing in the file, so the gap above it goes and the file's own ending stays.
+        to = m.end
+        while from > 0 && lines[from - 1].trim() == "" { from -= 1 }
+    }
+    checked(text, std.text.join(spliced(lines, from, to, []), "\n"), [Change { path: at, now: [] }]) catch { CantEdit { why } =>
+        fail CantEdit { why: if why.contains("alias") { "other models in the file reuse settings written under $id. Change it by hand." } else { why } }
+    }
+}
+
+/// A path as a command's word. Forward slashes work on Windows too, and llama-swap reads a backslash as an escape elsewhere.
+priv fn path_word(path: str) -> str {
+    let p = path.trim().replace("\"", "")
+    if p.len() > 2 && p.byte(1) == ':' { p = p.replace("\\", "/") }
+    if p.contains(" ") { "\"$p\"" } else { p }
+}
+
+/// Adds a llama.cpp model after the last one, run by the same program as `like`, or as the first that has one.
+pub fn with_model(text: str, m: NewModel, like: str) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let program = "llama-server"
+    let all = entries_of(text)?
+    let lead = all.find({ e => e.id == like && e.engine == "llama.cpp" }) ?? all.find({ e => e.engine == "llama.cpp" }) ?? Entry { id: "" }
+    if lead.id != "" {
+        let cmd = text_at(facts, path_of(["models", lead.id.clone(), "cmd"]))
+        let words = words_at(cmd)
+        program = cmd[words[0].from..words[0].to].clone()
+        // A macro of that model's own means nothing here.
+        for k in below(facts, path_of(["models", lead.id.clone(), "macros"])) { if program.contains("\u{24}{$k}") { program = filled(facts, lead.id, program) } }
+    }
+    let cmd: Vec<str> = [program, "--host 127.0.0.1 --port \u{24}{PORT}", "-m ${path_word(m.path)}"]
+    if m.vision.trim() != "" { cmd.push("--mmproj ${path_word(m.vision)}") }
+    if m.context != "" { cmd.push("-c ${m.context}") }
+    if m.layers != "" { cmd.push("-ngl ${m.layers}") }
+
+    let lines = text.split("\n")
+    let end = cr(lines)
+    let outer: u64 = 2
+    let inner: u64 = 4
+    let at = lines.len()
+    let new: Vec<str> = []
+    if find_key(lines, ["models"]) is .Some(top) {
+        let there = inside(lines, top)
+        at = top.at + 1
+        if !there.is_empty() {
+            let last = there[there.len() - 1].clone()
+            outer = last.indent
+            at = last.end
+            let fields = inside(lines, last)
+            inner = if fields.is_empty() { outer + 2 } else { fields[0].indent }
+            new.push(end.clone())
+        }
+    } else {
+        // Stay in front of the file's last line break.
+        if at > 0 && lines[at - 1] == "" { at -= 1 }
+        new.push(end.clone())
+        new.push("models:$end")
+    }
+    new.push("${pad(outer)}${quoted(m.id)}:$end")
+    if m.name != "" { new.push("${pad(inner)}name: ${quoted(m.name)}$end") }
+    new.push("${pad(inner)}cmd: |$end")
+    for c in cmd { new.push("${pad(inner + 2)}$c$end") }
+
+    let path = path_of(["models", m.id.clone()])
+    let now: Vec<Fact> = [Fact { path: path.clone(), value: "{" }, Fact { path: "$path${SEP}cmd", value: "s${std.text.join(cmd, "\n")}\n" }]
+    if m.name != "" { now.push(Fact { path: "$path${SEP}name", value: "s${m.name}" }) }
+    // `models:` with nothing in it, or not there at all, becomes a map.
+    let changes: Vec<Change> = if all.is_empty() { [change("models", "{")] } else { [] }
+    if facts.is_empty() { changes.push(change("", "{")) }
+    changes.push(Change { path, now })
+    if at == lines.len() {
+        // The file ends without a line break. The line above needs one now, and so does the command.
+        lines[at - 1].push(end)
+        new.push("")
+    }
+    let after = std.text.join(spliced(lines, at, at, new), "\n")
+    checked(text, move after, changes)?
+}
+
+/// What llama-swap would refuse about these models' names, or "" when it is fine.
+pub fn clash(all: Vec<Entry>) -> str {
+    let owner: Map<str, str> = Map.new()
+    for e in all { owner.insert(e.id.clone(), e.id.clone()) }
+    for e in all {
+        let mine = e.aliases.clone()
+        for a in e.also { mine.push(a.clone()) }
+        for i in 0..mine.len() {
+            let a = mine[i]
+            if owner.lookup(a) is .Some(o) {
+                if a == e.id { return "$a is already the name clients use for this model" }
+                return if o == e.id { "$a is listed twice" } else if o == a { "there is a model called $a already" } else { "$a already belongs to $o" }
+            }
+            owner.insert(a.clone(), e.id.clone())
+        }
+    }
+    ""
+}
+
+/// Which lines go and which come.
+@derive(std.Eq)
+pub struct DiffLine { pub at: u64, pub added: bool, pub text: str }
+
+pub fn diff(before: str, after: str) -> Vec<DiffLine> {
+    let a = before.split("\n")
+    let b = after.split("\n")
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let n = a.len()
+    let m = b.len()
+    while n > head && m > head && a[n - 1] == b[m - 1] { n -= 1; m -= 1 }
+    // The longest run of lines both have, counted from the end.
+    let w = m - head + 1
+    let best: Vec<u32> = Vec.filled<u32>((n - head + 1) * w, 0)
+    let i = n
+    while i > head {
+        i -= 1
+        let j = m
+        while j > head {
+            j -= 1
+            let here = (i - head) * w + (j - head)
+            best[here] = if a[i] == b[j] { best[here + w + 1] + 1 } else { std.num.max(best[here + w], best[here + 1]) }
+        }
+    }
+    let out: Vec<DiffLine> = []
+    let x = head
+    let y = head
+    while x < n || y < m {
+        let here = (x - head) * w + (y - head)
+        if x < n && y < m && a[x] == b[y] { x += 1; y += 1 }
+        else if x < n && (y == m || best[here + w] >= best[here + 1]) { out.push(DiffLine { at: x + 1, added: false, text: a[x].trim_end().clone() }); x += 1 }
+        else { out.push(DiffLine { at: y + 1, added: true, text: b[y].trim_end().clone() }); y += 1 }
+    }
+    out
+}

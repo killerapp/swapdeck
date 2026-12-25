@@ -18,6 +18,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 - **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
+- **Change a model's settings.** Models edits llama-swap's config file: context length, GPU layers, how long a model stays loaded, names, adding and removing. Comments and settings swapdeck doesn't know stay as they are. You see the exact lines before anything is saved, a copy is kept next to the file, and Undo goes back.
 - **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one. **Time** shows how long requests waited, read and wrote, the typical and slow answer, and how many of a drafter's guesses were kept.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it for its size or to turn it off.
@@ -70,6 +71,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
 - Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
+- llama-swap needs a restart to read a changed config file, unless it was started with `-watch-config`. Then it reloads at once, which unloads every model and cuts off running answers.
 - Apps are named by what they send: an `X-Title` header, or else their `User-Agent`. Anyone can send any name, so don't treat it as proof.
 
 ## Build it
@@ -95,6 +97,9 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `engine.blood` | telling which engine a model runs on |
 | `apps.blood` | telling which app sent a request |
 | `connect.blood` | the Connect an app panel |
+| `conf.blood` | editing llama-swap's config file |
+| `setup.blood` | the state of the page that does it, and saving |
+| `conf_view.blood` | how that page looks |
 | `spent.blood` | where the time of finished requests went |
 | `history.blood` | the usage history swapdeck keeps when asked to |
 | `overlay.blood`, `win/overlay.c` | the Windows overlay |
