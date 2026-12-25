@@ -298,6 +298,7 @@ test "a build that runs is left whole" {
             let said = remove_build(dir)
             let whole = std.sys.Fs.exists("$dir/ggml.dll") catch { std.sys.IoError { .. } => false }
             child.abort()
+            std.sys.Stdio.eprintln("SAID $said, whole $whole")
             assert said.contains("may be using it") && whole
         })?; true } catch { _ => false }
         assert fine

@@ -36,6 +36,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(LIB|INCLUDE|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' } | ForEach-Object { $_ >> $env:GITHUB_ENV }
       - run: blood pkg fetch
+      - run: blood test . -k "left whole" --show-output
       - run: blood test
       - run: blood build swapdeck.main -o swapdeck.exe
       - run: .\win\icon.ps1 swapdeck.exe
