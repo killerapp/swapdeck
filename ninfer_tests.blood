@@ -46,6 +46,7 @@ test "a model on ninfer is a new entry with what ninfer needs" {
     let id = "muse-glimmer-1.5-30b-ninfer"
     assert entries_of(text)?.map({ e => e.id.clone() }) == ["muse", id.clone()]
     assert command_of(text, id) == "/llm/bin/ninfer-1/ninfer-serve /llm/models/muse.ninfer\n--host 127.0.0.1 --port \u{24}{PORT}\n--model-id $id\n--max-context 32768\n--kv-dtype int4\n--spec dflash2 --draft-tokens 15\n"
+    assert text.contains("    useModelName: \"$id\"\n")
     assert engine_of(command_of(text, id)) == "ninfer" && notes.len() == 2
     for l in diff(NINFER_CONFIG, text) { assert l.added }
     let twice = try { let _ = with_ninfer(text, f, "/llm/bin/ninfer-1/ninfer-serve")?; "" } catch { CantEdit { why } => why }

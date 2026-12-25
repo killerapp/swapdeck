@@ -443,6 +443,11 @@ pub fn with_ttl(text: str, id: str, ttl: Option<u64>) -> str fails { CantEdit } 
     checked(text, put(text, id, "ttl", value)?, [to])?
 }
 
+/// Sets the one name llama-swap gives a model's engine, whichever of its names an app asked for.
+pub fn with_engine_name(text: str, id: str, name: str) -> str fails { CantEdit } {
+    checked(text, put(text, id, "useModelName", quoted(name))?, [change(path_of(["models", id.clone(), "useModelName"]), "s$name")])?
+}
+
 /// Sets how many requests a model takes at once. Empty leaves it to llama-swap.
 pub fn with_at_once(text: str, id: str, value: str) -> str fails { CantEdit } {
     let path = path_of(["models", id.clone(), "concurrencyLimit"])

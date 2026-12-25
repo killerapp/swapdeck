@@ -111,14 +111,14 @@ pub fn with_ninfer(text: str, f: NinferFile, exe: str) -> (str, Vec<str>) fails 
     let id = ninfer_id(f.name)
     if entries_of(text)?.find({ x => x.id == id }) is .Some(_) { fail CantEdit { why: "There is a model called $id already." } }
     let room = if f.trained == 0 { NINFER_ROOM } else { std.num.min(f.trained, NINFER_ROOM) }
-    // ninfer turns away a request that asks for any other name than --model-id.
     let cmd: Vec<str> = ["${path_word(exe)} ${path_word(f.path)}", "--host 127.0.0.1 --port \u{24}{PORT}", "--model-id $id", "--max-context $room"]
     // Glimmer was trained to remember in 4 bits. ninfer has that for no other model.
     let glimmer = f.family.starts_with("muse_glimmer")
     if glimmer { cmd.push("--kv-dtype int4") }
     if f.guesses == "dflash2" { cmd.push("--spec dflash2 --draft-tokens ${if glimmer { "15" } else { "7" }}") }
     if f.guesses == "mtp" { cmd.push("--spec mtp --draft-tokens 3") }
-    let out = with_entry(text, id, "${f.name} on ninfer", cmd)?
+    // ninfer turns away a request for any other name than --model-id, so aliases need this too.
+    let out = with_engine_name(with_entry(text, id, "${f.name} on ninfer", cmd)?, id, id)?
     let bad = clash(entries_of(out)?)
     if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
     (out, ["Your other models stay as they are. Apps can ask for $id to use ninfer.", "ninfer needs an RTX 4090 and NVIDIA's driver 595 or newer. It takes no LoRA files."])
