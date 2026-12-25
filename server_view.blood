@@ -178,10 +178,11 @@ priv fn server_list(d: Deck, mut v: ui.View<Msg>) {
                     cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
                     cell(mut v, "where", where_text(s), .Fill, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
                 }
-                cell(mut v, "way", if way_text(s) == s.title() { "" } else { way_text(s) }, .Fixed(130.0), ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-                // This computer always stays.
-                if !on && (s.ssh != "" || !is_local(s.url)) { button(mut v, "drop", "Remove", .Ghost, false, .DropServer(i)) }
-                if !on {
+                cell(mut v, "way", if way_text(s) == s.title() { "" } else { way_text(s) }, .Fixed(140.0), ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                v.row("acts", ui.Box { w: .Fixed(210.0), gap: 12.0, align: .Center, justify: .End }) { mut v =>
+                    if on { return }
+                    // This computer always stays.
+                    if s.ssh != "" || !is_local(s.url) { button(mut v, "drop", "Remove", .Ghost, false, .DropServer(i)) }
                     button(mut v, "edit", "Edit", .Ghost, false, .Form(.Edit { index: i, over_ssh: false }))
                     button(mut v, "use", "Connect", .Secondary, false, .UseServer(i))
                 }
