@@ -1,0 +1,96 @@
+namespace swapdeck
+
+priv const NINFER_CONFIG: str = """
+models:
+  "muse":
+    cmd: /llm/bin/llama.cpp-b13678/llama-server --port $${PORT} -m /llm/models/muse.gguf
+"""
+
+/// The start of a list of contents as ninfer's converter writes it, with things swapdeck skips.
+priv const GLIMMER_LIST: str = "{\"components\":{\"text\":{\"config\":{\"architectures\":[\"MuseGlimmerForCausalLM\"],\"model_type\":\"muse_glimmer_text\",\"max_position_embeddings\":1048576},\"resources\":{\"tokenizer\":\"r1\"}},\"dflash2\":{\"config\":{},\"target\":\"text\"}},\"objects\":[{\"id\":\"w\",\"shape\":[2,3]}],\"metadata\":{\"name\":\"Muse Glimmer 1.5 30B\"}}"
+
+/// A whole small file: the header, then the list.
+priv fn ninfer_bytes(list: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for b in [0x4eu8, 0x49, 0x4e, 0x46, 0x45, 0x52, 0x00, 0x03] { out.push_byte(b) }
+    let n = list.len()
+    for _ in 0..8u64 { out.push_byte((n % 256).to_u8()); n = n / 256 }
+    for _ in 0..16u64 { out.push_byte(7) }
+    for i in 0..list.len() { out.push_byte(list.byte(i)) }
+    out
+}
+
+test "a .ninfer file says what it is" {
+    let all = ninfer_bytes(GLIMMER_LIST)
+    assert ninfer_list(all.view_of()) is .Some(n) && n == GLIMMER_LIST.len()
+    let f = ninfer_model("/m/muse.ninfer", 5, GLIMMER_LIST) ?? NinferFile { path: "", name: "" }
+    assert f == NinferFile { path: "/m/muse.ninfer", name: "Muse Glimmer 1.5 30B", bytes: 5, family: "muse_glimmer_text", trained: 1048576, guesses: "dflash2" }
+    let plain = ninfer_model("/m/some_qwen.ninfer", 5, "{\"components\":{\"text\":{\"config\":{}},\"mtp\":{\"config\":{}}}}") ?? NinferFile { path: "", name: "" }
+    assert plain.name == "some_qwen" && plain.guesses == "mtp" && plain.trained == 0
+}
+
+test "other files, newer versions and damage are left out" {
+    assert ninfer_list([]) is .None
+    let newer = ninfer_bytes(GLIMMER_LIST).view_of().to_vec()
+    newer[7] = 4
+    assert ninfer_list(newer) is .None
+    let huge = ninfer_bytes(GLIMMER_LIST).view_of().to_vec()
+    huge[15] = 255
+    assert ninfer_list(huge) is .None
+    assert ninfer_model("/m/a.ninfer", 5, "{\"components\":{}}") is .None && ninfer_model("/m/a.ninfer", 5, "{") is .None
+}
+
+test "a model on ninfer is a new entry with what ninfer needs" {
+    let f = ninfer_model("/llm/models/muse.ninfer", 5, GLIMMER_LIST) ?? NinferFile { path: "", name: "" }
+    let (text, notes) = with_ninfer(NINFER_CONFIG, f, "/llm/bin/ninfer-1/ninfer-serve")?
+    let id = "muse-glimmer-1.5-30b-ninfer"
+    assert entries_of(text)?.map({ e => e.id.clone() }) == ["muse", id.clone()]
+    assert command_of(text, id) == "/llm/bin/ninfer-1/ninfer-serve /llm/models/muse.ninfer\n--host 127.0.0.1 --port \u{24}{PORT}\n--model-id $id\n--max-context 32768\n--kv-dtype int4\n--spec dflash2 --draft-tokens 15\n"
+    assert text.contains("    useModelName: \"$id\"\n")
+    assert engine_of(command_of(text, id)) == "ninfer" && notes.len() == 2
+    for l in diff(NINFER_CONFIG, text) { assert l.added }
+    let twice = try { let _ = with_ninfer(text, f, "/llm/bin/ninfer-1/ninfer-serve")?; "" } catch { CantEdit { why } => why }
+    assert twice.contains("already")
+    // Only Glimmer's memory can be kept in 4 bits.
+    let q = ninfer_model("/llm/models/q.ninfer", 5, "{\"components\":{\"text\":{\"config\":{\"max_position_embeddings\":4096}},\"mtp\":{\"config\":{}}}}") ?? NinferFile { path: "", name: "" }
+    let (other, _) = with_ninfer(NINFER_CONFIG, q, "/llm/bin/ninfer-1/ninfer-serve")?
+    let cmd = command_of(other, "q-ninfer")
+    assert !cmd.contains("int4") && cmd.contains("--spec mtp --draft-tokens 3") && cmd.contains("--max-context 4096")
+}
+
+test "a model on ninfer moves between ninfer builds only" {
+    let f = ninfer_model("/llm/models/muse.ninfer", 5, GLIMMER_LIST) ?? NinferFile { path: "", name: "" }
+    let (text, _) = with_ninfer(NINFER_CONFIG, f, "/llm/bin/ninfer-1/ninfer-serve")?
+    let id = "muse-glimmer-1.5-30b-ninfer"
+    let next = with_engine(text, id, "/llm/bin/ninfer-2/ninfer-serve", false)?
+    assert engine_path(next, id) == "/llm/bin/ninfer-2/ninfer-serve" && diff(text, next).len() == 2
+    for wrong in ["/llm/bin/llama.cpp-b13678/llama-server", "/llm/bin/blama-1/blama"] {
+        let why = try { let _ = with_engine(text, id, wrong, false)?; "" } catch { CantEdit { why } => why }
+        assert why.contains("can't change its engine")
+    }
+}
+
+test "finds ninfer beside llama.cpp, and the files it could run" {
+    provide { std.sys.MemFs } {
+        let put = try {
+            for (dir, file) in [("bin/llama.cpp-b13678", "llama-server"), ("bin/ninfer-1", "ninfer-serve"), ("bin/ninfer-2", "ninfer-serve.exe")] {
+                std.sys.Fs.make_dir_all("/llm/$dir")?
+                std.sys.write_text("/llm/$dir/$file", "12345")?
+            }
+            std.sys.Fs.make_dir_all("/llm/models/muse")?
+            std.sys.Fs.write_atomic("/llm/models/muse/muse.ninfer", ninfer_bytes(GLIMMER_LIST).view_of())?
+            std.sys.write_text("/llm/models/broken.ninfer", "not one")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert put
+        let b = Builds { models: "/llm/models" }
+        let _ = b.refresh(NINFER_CONFIG)
+        assert b.ninfers.len() == 2 && b.found.len() == 1 && b.blamas.is_empty()
+        assert b.ninfer_files.map({ f => f.path.clone() }) == ["/llm/models/muse/muse.ninfer"] && b.unused_ninfer().len() == 1
+        let (text, _) = with_ninfer(NINFER_CONFIG, b.ninfer_files[0], "/llm/bin/ninfer-1/ninfer-serve")?
+        let _ = b.refresh(text)
+        assert b.unused_ninfer().is_empty() && b.missing.is_empty()
+        let p = b.plans.find({ x => is_ninfer(x.exe) }) ?? Plan { model: "", exe: "" }
+        assert b.others(p).map({ x => last_part(x.dir) }) == ["ninfer-2"]
+    }
+}

@@ -68,6 +68,11 @@ pub struct Builds {
     pub found: Vec<Build> = []
     /// The blama builds, newest first.
     pub blamas: Vec<Build> = []
+    /// The ninfer builds, newest first, and the models in its own format in the models folder.
+    pub ninfers: Vec<Build> = []
+    pub ninfer_files: Vec<NinferFile> = []
+    /// The models folder, set by `main`.
+    pub models: str = ""
     /// Programs the config names by a full path that aren't there.
     pub missing: Vec<str> = []
     /// For `main`: look at the folders again.
@@ -213,6 +218,26 @@ pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
     out
 }
 
+/// Lists the folders beside the engines in use that hold one of `programs`, the one built last first.
+/// For engines whose builds have no numbers. `on` is what they compute on.
+pub fn find_servers(plans: Vec<Plan>, programs: [str], on: str) -> Vec<Build> needs { std.sys.Fs } {
+    let out: Vec<(i64, Build)> = []
+    for home in homes_of(plans) {
+        for e in entries(home) {
+            if !(e.kind is .Dir) || e.name.ends_with(".part") { continue }
+            for name in programs {
+                let exe = "$home/${e.name}/$name"
+                let s = std.sys.Fs.stat(exe) catch { std.sys.IoError { .. } => continue }
+                if !(s.kind is .File) { continue }
+                out.push((s.modified.ns, Build { dir: "$home/${e.name}", exe, on: on.clone(), bytes: s.len }))
+                break
+            }
+        }
+    }
+    out.sort_by { a, b => b.0.cmp(a.0) }
+    out.map { x => x.1.clone() }
+}
+
 /// What `dir` holds. A folder that can't be read counts as empty.
 pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } }
 
@@ -245,6 +270,8 @@ pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
     b.look = false
     b.found = find_builds(b.plans)
     b.blamas = find_blamas(b.plans)
+    b.ninfers = find_ninfers(b.plans)
+    b.ninfer_files = if b.ninfers.is_empty() { [] } else { find_ninfer_files(b.models) }
     b.missing = []
     for p in b.plans {
         if !is_full_path(p.exe) || b.missing.contains(p.exe) { continue }
@@ -439,9 +466,10 @@ pub fn Builds.kinds(b: Builds) -> Vec<str> {
     out
 }
 
-/// The builds `p`'s model could use instead. Only a model that starts llama-server or blama itself has any.
+/// The builds `p`'s model could use instead. Only a model that starts llama-server, blama or ninfer itself has any.
 pub fn Builds.others(b: Builds, p: Plan) -> Vec<Build> {
     if is_full_path(p.exe) && is_blama(p.exe) { return b.blamas.filter { x => !same_path(x.exe, p.exe) } }
+    if is_full_path(p.exe) && is_ninfer(p.exe) { return b.ninfers.filter { x => !same_path(x.exe, p.exe) } }
     if !is_full_path(p.exe) || program_of(p.exe) != "llama-server" { return [] }
     b.found.filter { x => !same_path(x.exe, p.exe) }
 }

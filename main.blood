@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-pub const VERSION: str = "0.11.0"
+pub const VERSION: str = "0.12.0"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -182,7 +182,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         write_history(mut d, dir)
         if d.find_conf() { changed = true }
         if turn_file(mut d) { changed = true }
-        if d.page == .Library && d.suggest_folder() { changed = true }
+        if (d.page == .Library || d.page == .Engines) && d.suggest_folder() { changed = true }
         if d.conf.file_changed || d.here_changed {
             d.conf.file_changed = false
             d.here_changed = false
@@ -192,6 +192,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         if hub.turn(mut d) { changed = true }
         d.check_builds()
         if depot.turn(mut d) { changed = true }
+        if d.builds.models != d.library.root { d.builds.models = d.library.root.clone(); d.builds.look = true }
         if (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
         if d.builds.auto_changed {
             d.builds.auto_changed = false
