@@ -9,7 +9,7 @@ priv fn opened() -> Deck needs { std.sys.Fs } fails { std.sys.IoError } {
     // 2026-12-25 14:30:05 UTC
     d.wall = 1_798_209_005
     d.conf.start("/c/config.yaml")
-    turn_file(mut d)
+    let _ = turn_file(mut d)
     d
 }
 
@@ -22,19 +22,19 @@ test "nothing is written before a yes, and a copy is kept" {
         d.conf.context_field.set("65536")
         assert d.conf.is_edited()
         on(mut d, .Conf(.Review))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         let .Some(r) = d.conf.review else { assert false; return }
         assert r.lines.len() == 4 && on_disk() == CONF
         on(mut d, .Conf(.No))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert d.conf.review is .None && on_disk() == CONF
         on(mut d, .Conf(.Review))
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert d.conf.wrong == "" && on_disk() == with_option(CONF, "small", .Context, "65536")?
         assert std.sys.Fs.read_text("/c/config.yaml.bak-20261225-143005-swapdeck")? == CONF
         assert d.conf.applied == .Waiting && !d.conf.is_edited()
-        assert d.conf.backup == .Some(Backup { path: "/c/config.yaml.bak-20261225-143005-swapdeck", when: "14:30 on 25 Dec" })
+        assert d.conf.backup == .Some(Backup { path: "/c/config.yaml.bak-20261225-143005-swapdeck", when: "14:30, 25 Dec" })
     }
 }
 
@@ -44,15 +44,15 @@ test "going back restores the old file, and can be taken back too" {
         on(mut d, .Conf(.Stay(1)))
         on(mut d, .Conf(.Review))
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         let new = on_disk()
         assert new != CONF
         for want in [CONF.clone(), new.clone()] {
             on(mut d, .Conf(.Undo))
-            turn_file(mut d)
+            let _ = turn_file(mut d)
             assert d.conf.review is .Some(_)
             on(mut d, .Conf(.Yes))
-            turn_file(mut d)
+            let _ = turn_file(mut d)
             assert on_disk() == want
         }
     }
@@ -65,7 +65,7 @@ test "an edit made elsewhere isn't overwritten" {
         on(mut d, .Conf(.Review))
         std.sys.write_text("/c/config.yaml", "$CONF# by hand\n")?
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert on_disk() == "$CONF# by hand\n" && d.conf.wrong.starts_with("Nothing was saved") && d.conf.text == on_disk()
         assert std.sys.Fs.list("/c")?.len() == 1
     }
@@ -80,7 +80,7 @@ test "edits to several models are saved together" {
         on(mut d, .Conf(.Stay(2)))
         on(mut d, .Conf(.Review))
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         let e = entries_of(on_disk())?
         assert e[0].name == "Tiny" && e[1].ttl == .Some(90) && d.conf.picked == "big"
         d.conf.name_field.set("Gone")
@@ -108,14 +108,14 @@ test "a file handed over by another page becomes a model after a yes" {
         on(mut d, .Conf(.AddFile { path: "/m/n.gguf", vision: "", id: "n", name: "" }))
         assert d.page == .Models && d.conf.adding
         on(mut d, .Conf(.Review))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert on_disk() == CONF
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert entries_of(on_disk())?.len() == 4 && d.conf.picked == "n" && !d.conf.adding
         on(mut d, .Conf(.Remove))
         on(mut d, .Conf(.Yes))
-        turn_file(mut d)
+        let _ = turn_file(mut d)
         assert on_disk() == CONF
     }
 }

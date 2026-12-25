@@ -548,7 +548,6 @@ priv fn path_word(path: str) -> str {
 pub fn with_model(text: str, m: NewModel, like: str) -> str fails { CantEdit } {
     let facts = facts_of(text)?
     let program = "llama-server"
-    let local = true
     let all = entries_of(text)?
     let lead = all.find({ e => e.id == like && e.engine == "llama.cpp" }) ?? all.find({ e => e.engine == "llama.cpp" }) ?? Entry { id: "" }
     if lead.id != "" {

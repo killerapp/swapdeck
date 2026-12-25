@@ -26,6 +26,7 @@ pub struct Flight {
     pub model: str = ""
     pub req_path: str = ""
     pub remote_ip: str = ""
+    pub req_headers: Headers = Headers {}
     pub resp_bytes: u64 = 0
     pub elapsed_ms: u64 = 0
 }

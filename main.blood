@@ -171,11 +171,16 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             changed = true
         }
         write_history(mut d, dir)
-        turn_file(mut d)
+        if turn_file(mut d) { changed = true }
         if d.conf.file_changed {
             d.conf.file_changed = false
             let why = save_settings(dir, settings_of(d))
             if why != "" { d.fault = why }
+        }
+        if d.connect.clip != "" {
+            let text = std.mem.replace(mut d.connect.clip, "")
+            if !ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text) { d.connect.copied = ""; d.fault = "Couldn't copy that" }
+            changed = true
         }
         if d.overlay_flip {
             d.overlay_flip = false
