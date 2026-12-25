@@ -11,8 +11,8 @@ priv fn library_page(d: Deck, mut v: ui.View<Msg>) {
     }
     if l.fault != "" { banner(mut v, "library_fault", rose(), l.fault, "Dismiss", false, .Library(.HideFault)) }
     v.scroll("library", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
-        downloads(d, mut v)
-        if l.finding { find_part(d, mut v) } else { shelf_part(d, mut v) }
+        // Below the results, so that a new download doesn't push the buttons away from the pointer.
+        if l.finding { find_part(d, mut v); downloads(d, mut v) } else { downloads(d, mut v); shelf_part(d, mut v) }
     }
 }
 
@@ -138,12 +138,15 @@ priv fn item_row(d: Deck, m: Item, i: u64, mut v: ui.View<Msg>) {
                     let fit = fit_of(weights_of(m, l.items), m.shape, d.card_bytes())
                     if fit != .Unknown { v.text("fit", fit.text(), ink(mut v, 11.5, ui.FACE_REGULAR, fit_color(fit))) }
                 }
-                if l.config != "" {
+                if d.conf.text != "" {
                     let users = d.users(m)
                     v.text("users", if users.is_empty() { "Not in llama-swap's config" } else { "Used by ${std.text.join(users, ", ")}" }, soft)
                 }
             }
             if m.dir != "" { v.text("dir", m.dir, ink(mut v, 11.0, ui.FACE_MONO, t.subtle)) }
+        }
+        if m.kind == .Model && m.missing == 0 && d.conf.text != "" && d.users(m).is_empty() {
+            button(mut v, "set_up", "Add to llama-swap", .Secondary, false, .Library(.SetUp(m.key.clone())))
         }
         button(mut v, "remove", "Delete", .Ghost, false, .Library(.Remove(m.key.clone())))
     }
@@ -161,7 +164,7 @@ priv fn find_part(d: Deck, mut v: ui.View<Msg>) {
             let field = field_style(mut v, "words", l.words.value == "")
             v.text_field("words", "Part of a model's name", l.words, .{ style: field }, { move c => .Library(.EditWords(move c)) })
             v.key(.Enter, ui.Mods {}, .Library(.Find))
-            button(mut v, "find", if l.words.value.trim() == "" { "Show popular" } else { "Search" }, .Primary, l.searching, .Library(.Find))
+            button(mut v, "find", if l.words.value.trim() == "" { "Show popular" } else { "Search" }, .Secondary, l.searching, .Library(.Find))
         }
         if l.find_fault != "" { v.text_box("fault", "${l.find_fault}.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, rose())) }
         else if l.searching || l.opening { v.text("wait", "Asking Hugging Face", ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }

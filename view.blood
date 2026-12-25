@@ -93,6 +93,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                 notices(d, mut v)
                 match d.page {
                     .Live => live_page(d, mut v)
+                    .Models => conf_page(d, mut v)
                     .Analytics => analytics_page(d, mut v)
                     .Activity => activity_page(d, mut v)
                     .Library => library_page(d, mut v)
@@ -101,6 +102,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                 }
             }
         }
+        if d.conf.review is .Some(r) { conf_review(r, mut v) }
         if d.ask is .Some(q) { confirm(q, mut v) }
     }
 }
@@ -168,6 +170,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         // out of here, such as one model's settings, is opened from another page.
         let pages: [(str, Page)] = [
             ("Live", .Live)
+            ("Models", .Models)
             ("Analytics", .Analytics)
             ("Activity", .Activity)
             ("Library", .Library)

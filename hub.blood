@@ -385,6 +385,8 @@ priv fn fetch_all(site: Site, q: Queued, mut line: Line, asks: std.sync.Channel<
             // Some other file has the name. Replacing it is not this button's business.
             if std.sys.Fs.exists(place)? { return .Failed("${h.to} is already there and is a different file") }
             std.sys.Fs.make_dir_all(std.path.join(q.root, dir_of(h.to)))?
+            // Bytes of another file, or of an older version of this one, are no start for it.
+            if read_half(q.root, "${h.to}.part.json") != .Some(h.clone()) && size_at("$place.part") > 0 { std.sys.Fs.remove("$place.part")? }
             std.sys.write_text("$place.part.json", std.json.encode(h))?
         }
         ""

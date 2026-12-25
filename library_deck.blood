@@ -19,6 +19,8 @@ pub enum LibraryMsg {
     Discard(str)
     /// Delete the model with this key.
     Remove(str)
+    /// Set the model with this key up in llama-swap.
+    SetUp(str)
     HideFault
 }
 
@@ -44,8 +46,6 @@ pub struct Library {
     /// This computer's card, in bytes. 0 when it isn't known.
     pub card: u64 = 0
     pub card_asked: bool = false
-    /// llama-swap's config, to tell which models use a file. Empty when swapdeck can't read it.
-    pub config: str = ""
     pub finding: bool = false
     pub words: ui.TextField = ui.TextField {}
     /// The words last looked for, and what came back.
@@ -89,7 +89,7 @@ pub fn Deck.card_bytes(d: Deck) -> u64 {
 /// The models in llama-swap's config that use any of `m`'s files.
 pub fn Deck.users(d: Deck, m: Item) -> Vec<str> {
     let out: Vec<str> = []
-    for f in m.files { for id in users_of(d.library.config, file_of(f)) { if !out.contains(id) { out.push(id.clone()) } } }
+    for f in m.files { for id in users_of(d.conf.text, file_of(f)) { if !out.contains(id) { out.push(id.clone()) } } }
     out
 }
 
@@ -174,8 +174,31 @@ pub fn on_library(mut d: Deck, move msg: LibraryMsg) {
             })
         }
         .Remove(key) => d.ask_remove(key)
+        .SetUp(key) => d.set_up(key)
         .HideFault => d.library.fault = ""
     }
+}
+
+/// Opens the form for a new model in llama-swap's config, filled in for this one.
+priv fn Deck.set_up(mut d: Deck, key: str) {
+    let m = d.library.items.find({ x => x.key == key }) ?? return
+    // llama-server finds the other parts of a model by its first one.
+    let first = m.files.find({ f => part_of(file_of(f)).1 == 1 }) ?? return
+    let eyes: Option<Item> = .None
+    for x in d.library.items {
+        if x.kind == .Vision && goes_with(m, x) && x.size > size_of(eyes) { eyes = .Some(x.clone()) }
+    }
+    let vision = if eyes is .Some(x) { d.library.path_of(x.key) } else { "" }
+    let path = d.library.path_of(first)
+    on(mut d, .Conf(.AddFile { path, vision, id: std.text.lower(m.name).replace(" ", "-"), name: m.name.clone() }))
+}
+
+priv fn size_of(m: Option<Item>) -> u64 { if m is .Some(x) { x.size } else { 0 } }
+
+/// Where a file is, the way this system writes it.
+priv fn Library.path_of(l: Library, rel: str) -> str {
+    let path = std.path.join(l.root, rel)
+    if std.path.host_flavor() is .Windows { path.replace("/", "\\") } else { path }
 }
 
 /// Asks before deleting a model, and says who would miss it. A loaded one can't be deleted.
@@ -193,7 +216,7 @@ priv fn Deck.ask_remove(mut d: Deck, key: str) {
     }
     let count = if m.files.len() == 1 { file_of(m.key) } else { "the ${m.files.len()} files of ${m.name}" }
     let missed = if !users.is_empty() { " llama-swap's config still uses it for ${std.text.join(users, ", ")}, which will stop working." }
-        else if d.library.config == "" { " swapdeck can't tell whether llama-swap uses it." }
+        else if d.conf.text == "" { " swapdeck can't tell whether llama-swap uses it." }
         else { " No model in llama-swap's config uses it. Another program still might." }
     d.ask = .Some(Question {
         title: "Delete ${m.name}?"
@@ -258,5 +281,8 @@ pub fn Fit.text(f: Fit) -> str {
 /// `3 min left`, or nothing while it can't be told.
 pub fn Move.left_text(m: Move) -> str {
     if m.speed < 1_000 || m.got >= m.total { return "" }
-    "${span_text((m.total - m.got) / m.speed * 1_000 + 1_000)} left"
+    let mins = ((m.total - m.got) / m.speed + 30) / 60
+    if mins == 0 { return "less than a minute left" }
+    if mins < 60 { return "$mins min left" }
+    "${mins / 60} h ${mins % 60} min left"
 }
