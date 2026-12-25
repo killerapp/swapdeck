@@ -26,13 +26,15 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
+![The models on disk, and whether each fits the card](docs/models.png)
+
 ![Analytics for the last 24 hours](docs/analytics.png)
 
 ![The overlay in four states](docs/overlay.png)
 
 ## How lean it is
 
-The overlay takes about **1.6 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 3.9 MB file with nothing to install.
+The overlay takes about **1.6 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
 
 | Over a minute | swapdeck overlay | NVIDIA's overlay processes |
 |---|---|---|
