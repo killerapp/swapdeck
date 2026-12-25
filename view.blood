@@ -163,11 +163,19 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
             let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
             v.text("word", word, small)
         }
-        nav(d, mut v, "Live", .Live, .Char { ch: '1' })
-        nav(d, mut v, "Analytics", .Analytics, .Char { ch: '2' })
-        nav(d, mut v, "Activity", .Activity, .Char { ch: '3' })
-        nav(d, mut v, "Logs", .Logs, .Char { ch: '4' })
-        nav(d, mut v, "Settings", .Settings, .Char { ch: '5' })
+        // One line for each page, top to bottom. Ctrl and a digit opens them in this order. A page left
+        // out of here, such as one model's settings, is opened from another page.
+        let pages: [(str, Page)] = [
+            ("Live", .Live)
+            ("Analytics", .Analytics)
+            ("Activity", .Activity)
+            ("Logs", .Logs)
+            ("Settings", .Settings)
+        ]
+        for i in 0..pages.len {
+            let (name, page) = pages[i]
+            nav(d, mut v, name, page, '1' + i.to_u32())
+        }
         v.spacer("push", .Fill, .Fill)
         // The overlay and pausing are one click away from every page.
         if d.overlay_can { overlay_switch(d, mut v) }
@@ -184,7 +192,7 @@ priv fn overlay_switch(d: Deck, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: ui.KeyIn) {
+priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: u32) {
     let t = theme()
     let here = d.page == page
     let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
@@ -199,7 +207,7 @@ priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: ui.KeyIn)
     })
     v.button_box(label, label, .Fill, .Fixed(32.0), st, .Open(page))
     v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-    v.key(key, ui.Mods { cmd: true }, .Open(page))
+    v.key(.Char { ch: key }, ui.Mods { cmd: true }, .Open(page))
 }
 
 
