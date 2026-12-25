@@ -1,16 +1,13 @@
 name: Windows
 
-# One run per change: a branch is built through its pull request, or by hand from the Actions page.
+# Runs for a release tag, or by hand on any branch from the Actions page. Not for each change,
+# to save the account's Actions minutes: changes are built and tested elsewhere.
 on:
   push:
-    branches: [main]
     tags: ["v*"]
-    paths-ignore: ["**.md", "docs/**"]
-  pull_request:
-    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
-# A newer push to the same branch replaces a run that is still going. A release's never is.
+# A newer run of the same branch replaces one that is still going. A release's never is.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -89,7 +86,7 @@ jobs:
       # A copy to try from the run's page. GitHub refuses it once the account's storage is full, which
       # says nothing about the build, so that doesn't fail the run.
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         with:
           name: swapdeck
