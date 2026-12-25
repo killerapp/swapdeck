@@ -9,7 +9,7 @@ test "probe curl" {
             for a in ["-q", "--silent", "--show-error", "--include", "--no-buffer", "--globoff", "--proto", "=https", "--noproxy", "*", "--connect-timeout", "5", "--user-agent", "swapdeck", "--request", "GET", "--config", "-", "--url", "$url/api/events"] { std.sys.arg(mut c, a) }
             let err: std.sys.Stream = if way == 0 { .Null } else { .Capture }
             let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: err, own_group: way != 2, reset_sigpipe: true })?
-            child.write_all("header = \"Authorization: Bearer probe-key-123\"\n")?
+            let _ = try child.write_all("header = \"Authorization: Bearer probe-key-123\"\n")
             // The last one leaves its input open a while longer.
             if way == 3 { std.sys.Clock.sleep(std.time.millis(300)) }
             child.close_stdin()
@@ -23,7 +23,7 @@ test "probe curl" {
                 said.push("  $i @${(std.sys.Clock.now() - t0) / 1_000_000} ms: $line, $done\n")
                 if done is .Some(_) { over = true; break }
             }
-            if over { let o = child.close()?; said.push("  ${o.status} ${o.stderr}\n") } else { child.abort() }
+            if over { let o: Option<std.sys.Output> = try child.close(); if o is .Some(x) { said.push("  ${x.status} ${x.stderr}\n") } } else { child.abort() }
         }
         std.sys.write_text(std.sys.Env.var("PROBE_OUT") ?? "probe.txt", said)?
     }
