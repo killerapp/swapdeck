@@ -3,7 +3,10 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Models, Analytics, Activity, Library, Logs, Settings }
+pub enum Page { Live, Library, Models, Engines, Analytics, Activity, Logs, Settings }
+
+/// The pages that share "Models" in the sidebar.
+pub fn Page.is_models(p: Page) -> bool { p == .Library || p == .Models || p == .Engines }
 
 pub enum Link {
     Connecting
@@ -27,6 +30,8 @@ pub enum Step { Ask(Job), Forget, Library(HubJob), Leave }
 /// What the person did.
 pub enum Msg {
     Open(Page)
+    /// Show one of the views of Models: files here, finding more, setting up, engines.
+    View(u64)
     Load(str)
     Unload(str)
     Cancel(str)
@@ -57,16 +62,20 @@ pub enum Msg {
     Library(LibraryMsg)
     /// Something on the page where models are set up.
     Conf(ConfMsg)
+    Builds(BuildsMsg)
     Connect(ConnectMsg)
 }
 
 pub struct Deck {
     pub page: Page = .Live
+    /// The page of Models that was open last.
+    pub models_page: Page = .Library
     pub link: Link = .Connecting
     pub url: str = ""
     pub key_file: str = ""
     pub models: Vec<Model> = []
     pub engines: Vec<Engine> = []
+    pub builds: Builds = Builds {}
     pub cards: Vec<Card> = []
     pub pause: Pause = Pause {}
     /// This window started the pause that is on now.
@@ -180,6 +189,8 @@ pub fn Deck.reset(mut d: Deck) {
     d.ask = .None
     d.fault = ""
     d.redial = false
+    // The task that would have answered ended with the connection.
+    if d.builds.newest is .Asking { d.builds.newest = .Unasked }
 }
 
 pub fn Deck.is_live(d: Deck) -> bool { d.link is .Live }
@@ -224,9 +235,15 @@ pub fn tidy_url(typed: str) -> str {
 
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
+        .View(n) => {
+            if n < 2 { d.library.finding = n == 1 }
+            on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else { .Engines }))
+        }
         .Open(p) => {
             // The file may have changed since it was last looked at.
-            if (p == .Models || p == .Library) && d.conf.file != "" { d.conf.wish = .Read }
+            if (p == .Models || p == .Library || p == .Engines) && d.conf.file != "" { d.conf.wish = .Read }
+            if p == .Engines { d.builds.look = true }
+            if d.page.is_models() { d.models_page = d.page }
             d.page = p
             if p == .Library { d.scan_library() }
         }
@@ -341,6 +358,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.usage_stale = true
         }
         .Overlay => d.overlay_flip = true
+        .Builds(m) => on_builds(mut d, move m)
         .Library(m) => on_library(mut d, move m)
         .Connect(m) => on_connect(mut d.connect, move m)
         .Forget => d.ask = .Some(Question {
@@ -423,6 +441,7 @@ pub fn hear(mut d: Deck, move news: News) {
         }
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
+        .Releases(n) => d.builds.newest = n
         .Rows(r) => {
             if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.

@@ -5,7 +5,7 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let c = d.conf
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
-        heading(mut v, "Models")
+        models_views(d, mut v)
         v.space()
         if c.is_open() {
             if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }

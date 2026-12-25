@@ -98,6 +98,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                     .Activity => activity_page(d, mut v)
                     .Library => library_page(d, mut v)
                     .Logs => logs_page(d, mut v)
+                    .Engines => builds_page(d, mut v)
                     .Settings => settings_page(d, mut v)
                 }
             }
@@ -170,10 +171,9 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         // out of here, such as one model's settings, is opened from another page.
         let pages: [(str, Page)] = [
             ("Live", .Live)
-            ("Models", .Models)
+            ("Models", if d.page.is_models() { d.page } else { d.models_page })
             ("Analytics", .Analytics)
             ("Activity", .Activity)
-            ("Library", .Library)
             ("Logs", .Logs)
             ("Settings", .Settings)
         ]
@@ -244,6 +244,14 @@ priv fn notices(d: Deck, mut v: ui.View<Msg>) {
 priv fn heading(mut v: ui.View<Msg>, text: str) {
     let st = ink(mut v, 20.0, ui.FACE_SEMIBOLD, theme().text)
     v.text("heading", text, st)
+}
+
+/// The heading of the pages under Models, with the way from one to the next.
+priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
+    heading(mut v, "Models")
+    v.spacer("gap", .Fixed(6.0), .Fill)
+    let at = match d.page { .Models => 2, .Engines => 3, _ => if d.library.finding { 1 } else { 0 } }
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", "Engines"], at, { n => .View(n) })
 }
 
 priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {
@@ -478,7 +486,7 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
         v.col("about", ui.Box { gap: 3.0 }) { mut v =>
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
-                if engine != "" { ui.kit.badge(mut v, "engine", engine, .Neutral, DARK) }
+                if engine != "" { ui.kit.badge(mut v, "engine", engine_text(engine, d.build(m.id)), .Neutral, DARK) }
                 if d.cards.find({ c => c.id == m.id }) is .Some(c) {
                     if c.context > 0 { ui.kit.badge(mut v, "context", "${tokens_text(c.context)} context", .Neutral, DARK) }
                     if c.quant != "" { ui.kit.badge(mut v, "quant", c.quant, .Neutral, DARK) }

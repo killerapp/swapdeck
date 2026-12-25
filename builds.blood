@@ -1,0 +1,334 @@
+/// Which build of llama.cpp each model runs on, which builds are on disk, and which is newest.
+/// Everything here only reads: no build is fetched, removed or put to use, and nothing is asked of
+/// GitHub until the person presses the button for it.
+namespace swapdeck
+
+/// The program a model's command starts, as llama-swap's config has it.
+@derive(std.Eq)
+pub struct Plan { pub model: str, pub exe: str }
+
+/// A folder holding a llama.cpp build.
+@derive(std.Eq)
+pub struct Build {
+    pub dir: str
+    pub exe: str
+    /// The number in the folder's name, or 0 when it has none.
+    pub number: u64 = 0
+    /// What it computes on, such as `CUDA 13`.
+    pub on: str = ""
+    pub bytes: u64 = 0
+}
+
+/// One file of a release.
+@derive(std.Json, std.Eq)
+pub struct ReleaseFile { pub name: str = "", pub size: u64 = 0 }
+
+@derive(std.Json, std.Eq)
+pub struct Release {
+    pub tag_name: str = ""
+    pub published_at: Option<str> = .None
+    pub draft: bool = false
+    pub assets: Vec<ReleaseFile> = []
+}
+
+/// What asking GitHub came to.
+pub enum Newest { Unasked, Asking, Known(Vec<Release>), Failed(str) }
+
+/// What the person did on the page about engines.
+pub enum BuildsMsg {
+    /// Ask GitHub what is newest.
+    Check
+    /// Look at the folders again.
+    Look
+    /// Show or hide the builds this model could use instead.
+    Switch(str)
+}
+
+/// Everything the page about engines keeps.
+pub struct Builds {
+    /// The config text `plans` was read from.
+    pub text: str = ""
+    pub plans: Vec<Plan> = []
+    /// What is wrong with the config, or nothing.
+    pub broken: str = ""
+    pub found: Vec<Build> = []
+    /// Programs the config names by a full path that aren't there.
+    pub missing: Vec<str> = []
+    /// For `main`: look at the folders again.
+    pub look: bool = true
+    /// The model whose other builds are on show, or nothing.
+    pub switching: str = ""
+    pub newest: Newest = .Unasked
+    /// For `main`: ask GitHub now.
+    pub ask: bool = false
+}
+
+/// `7` for `b7` standing by itself in `text`, with four digits at least: build numbers have been
+/// that long since 2023, and shorter ones are other things. 0 when there is none.
+pub fn build_number(text: str) -> u64 {
+    let i: u64 = 0
+    while i < text.len() {
+        let starts = (text.byte(i) == 'b' || text.byte(i) == 'B') && (i == 0 || !is_word(text.byte(i - 1)))
+        i += 1
+        if !starts { continue }
+        let n: u64 = 0
+        let from = i
+        while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' && i - from < 9 {
+            n = n * 10 + (text.byte(i) - '0').to_u64()
+            i += 1
+        }
+        if i - from >= 4 && (i == text.len() || !is_word(text.byte(i))) { return n }
+    }
+    0
+}
+
+priv fn is_word(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// The build a command starts, from its program's folder or its container image, or 0.
+pub fn build_of(cmd: str) -> u64 { build_number(program_word(cmd)) }
+
+/// Reads which program each model starts. A model without a command has none here.
+pub fn read_plans(text: str) -> Vec<Plan> fails { CantEdit } {
+    let out: Vec<Plan> = []
+    for e in entries_of(text)? {
+        let exe = program_word(command_of(text, e.id))
+        if exe != "" { out.push(Plan { model: e.id.clone(), exe }) }
+    }
+    out
+}
+
+/// A path to compare with: Windows takes either slash and any case.
+priv fn path_key(path: str) -> str {
+    let p = path.replace("\\", "/")
+    if p.len() > 1 && p.byte(1) == ':' { std.text.lower(p) } else { p }
+}
+
+pub fn same_path(a: str, b: str) -> bool { path_key(a) == path_key(b) }
+
+/// Whether `path` says where a file is by itself, unlike a bare name or a container image.
+priv fn is_full_path(path: str) -> bool { path.starts_with("/") || path.len() > 2 && path.byte(1) == ':' }
+
+/// The folder `path` is in, without a slash at the end, or nothing.
+pub fn folder_of(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' || path.byte(i) == '\\' { return path[0..i].clone() }
+    }
+    ""
+}
+
+pub fn last_part(path: str) -> str {
+    let dir = folder_of(path)
+    if dir == "" { path.clone() } else { path[dir.len() + 1..path.len()].clone() }
+}
+
+/// What a build computes on, told from the libraries beside it.
+pub fn runs_on(files: Vec<str>) -> str {
+    let cuda = false
+    let runtime: u64 = 0
+    for f in files {
+        let n = std.text.lower(f)
+        if n.contains("ggml-vulkan") { return "Vulkan" }
+        if n.contains("ggml-hip") || n.contains("ggml-rocm") { return "ROCm" }
+        if n.contains("ggml-sycl") { return "SYCL" }
+        if n.contains("ggml-cuda") { cuda = true }
+        if n.starts_with("cudart64_") { runtime = leading_number(n[9..n.len()]) }
+    }
+    if !cuda { return "Processor" }
+    if runtime == 0 { "CUDA" } else { "CUDA $runtime" }
+}
+
+priv fn leading_number(text: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && i < 6 && text.byte(i) >= '0' && text.byte(i) <= '9' { n = n * 10 + (text.byte(i) - '0').to_u64(); i += 1 }
+    n
+}
+
+priv const SERVERS: [str; 2] = ["llama-server.exe", "llama-server"]
+
+/// Lists the llama.cpp builds in the folders `plans` point at, and in the folders beside those,
+/// newest first. It never starts one: that could wake the graphics card.
+pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
+    let homes: Vec<str> = []
+    for p in plans {
+        let home = folder_of(folder_of(p.exe))
+        if home != "" && !(homes.find({ h => same_path(h, home) }) is .Some(_)) { homes.push(home) }
+    }
+    let out: Vec<Build> = []
+    for home in homes {
+        for e in entries(home) {
+            if !(e.kind is .Dir) { continue }
+            if look_in("$home/${e.name}") is .Some(b) { out.push(b) }
+        }
+    }
+    out.sort_by { a, b => b.number.cmp(a.number) }
+    out
+}
+
+/// What `dir` holds. A folder that can't be read counts as empty.
+priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } }
+
+priv fn look_in(dir: str) -> Option<Build> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    for e in entries(dir) { if !(e.kind is .Dir) { files.push(e.name.clone()) } }
+    for s in SERVERS {
+        if !files.contains(s) { continue }
+        let bytes: u64 = 0
+        for f in files { bytes += try { std.sys.Fs.stat("$dir/$f")?.len } catch { std.sys.IoError { .. } => 0 } }
+        return .Some(Build { dir: dir.clone(), exe: "$dir/$s", number: build_number(last_part(dir)), on: runs_on(files), bytes })
+    }
+    .None
+}
+
+/// Brings the page's facts in line with the config's text, and lists the folders when asked to or
+/// when the config points somewhere new. True means there may be news to draw.
+pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
+    if b.text != text {
+        b.text = text.clone()
+        b.broken = ""
+        b.plans = read_plans(text) catch { CantEdit { why } => { b.broken = why; [] } }
+        b.look = true
+    }
+    if !b.look { return false }
+    b.look = false
+    b.found = find_builds(b.plans)
+    b.missing = []
+    for p in b.plans {
+        if !is_full_path(p.exe) || b.missing.contains(p.exe) { continue }
+        let there = std.sys.Fs.exists(p.exe) catch { std.sys.IoError { .. } => true }
+        if !there { b.missing.push(p.exe.clone()) }
+    }
+    true
+}
+
+pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
+    match move msg {
+        .Check => {
+            if d.builds.newest is .Asking { return }
+            d.builds.newest = .Asking
+            d.builds.ask = true
+        }
+        .Look => d.builds.look = true
+        .Switch(id) => d.builds.switching = if d.builds.switching == id { "" } else { id }
+    }
+}
+
+/// The models whose command starts `build`.
+pub fn Builds.users(b: Builds, build: Build) -> Vec<str> {
+    b.plans.filter({ p => same_path(p.exe, build.exe) }).map { p => p.model.clone() }
+}
+
+// What is newest.
+
+/// GitHub's list, newest first. Its "latest" mark isn't used: llama.cpp marks every build as a
+/// pre-release. A build's files arrive one by one, so the very newest may not have ours yet.
+pub const GITHUB: str = "https://api.github.com"
+priv const RELEASES_PATH: str = "/repos/ggml-org/llama.cpp/releases?per_page=5"
+
+pub fn parse_releases(text: str) -> Vec<Release> fails { std.json.Bad } { std.json.decode<Vec<Release>>(text)? }
+
+/// The file of `r` that would stand in for a build that computes on `on`, or nothing.
+pub fn file_for(r: Release, on: str, windows: bool) -> Option<ReleaseFile> {
+    let kind = std.text.lower(on).replace(" ", "-").replace("processor", "cpu")
+    // Linux files have no "cpu" in their name, and a letter can follow the major version.
+    let want = if windows { "bin-win-$kind" } else if kind == "cpu" { "bin-ubuntu-x64" } else { "bin-ubuntu-$kind" }
+    for f in r.assets {
+        // The runtime's own zip is named after the same kind but isn't a build.
+        if f.name.starts_with("llama-") && f.name.contains(want) && f.name.contains("x64") { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// A build that can be downloaded.
+pub struct NewBuild { pub number: u64, pub file: ReleaseFile, pub day: str }
+
+/// The newest build for `on`, or nothing when GitHub listed none.
+pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild> {
+    let best: Option<NewBuild> = .None
+    let most: u64 = 0
+    for r in list {
+        let n = build_number(r.tag_name)
+        if r.draft || n <= most { continue }
+        if file_for(r, on, windows) is .Some(file) {
+            most = n
+            best = .Some(NewBuild { number: n, file, day: day_of(r.published_at.clone() ?? "") })
+        }
+    }
+    best
+}
+
+/// `24 Dec` from an RFC 3339 time.
+priv fn day_of(stamp: str) -> str {
+    let t = std.time.parse_rfc3339(stamp) catch { _ => return "an unknown day" }
+    slice_text(t.ns / 1_000_000_000, .Month, 0)
+}
+
+/// What the builds in use compute on, or every build on disk when none is in use.
+pub fn Builds.kinds(b: Builds) -> Vec<str> {
+    let used = b.found.filter { x => !b.users(x).is_empty() }
+    let out: Vec<str> = []
+    for x in if used.is_empty() { b.found.clone() } else { used } { if !out.contains(x.on) { out.push(x.on.clone()) } }
+    out
+}
+
+/// The builds `p`'s model could use instead. Only a model that starts llama-server itself has any.
+pub fn Builds.others(b: Builds, p: Plan) -> Vec<Build> {
+    if !is_full_path(p.exe) || program_of(p.exe) != "llama-server" { return [] }
+    b.found.filter { x => !same_path(x.exe, p.exe) }
+}
+
+/// The highest build number on disk for `on`.
+pub fn Builds.best(b: Builds, on: str) -> u64 {
+    let n: u64 = 0
+    for x in b.found { if x.on == on { n = std.num.max(n, x.number) } }
+    n
+}
+
+/// A page of releases is about 60 KB each.
+priv const REPLY_MAX: u64 = 4_194_304
+
+pub fn ask_github(site: Site) -> Newest needs { std.sys.Process } {
+    try {
+        let list = parse_releases(std.text.from_utf8_lossy(fetch_bytes(site, "${site.base}$RELEASES_PATH", "", REPLY_MAX)?))?
+        .Known(list)
+    } catch {
+        NoAnswer { why } => .Failed(why)
+        std.json.Bad { .. } => .Failed("GitHub's answer didn't make sense")
+    }
+}
+
+/// Asks GitHub each time it is told to, until the channel closes.
+pub fn watch_github(site: Site, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>) needs { std.sys.Process } {
+    loop {
+        let _ = asks.recv() catch { std.sync.ChannelClosed {} => return }
+        if news.send(.Releases(ask_github(site))) is .Err(_) { return }
+    }
+}
+
+/// What asking GitHub taught, a line for each kind of build in use, numbered.
+pub fn Builds.news_lines(b: Builds, windows: bool) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    match b.newest {
+        .Unasked | .Asking => {}
+        .Failed(why) => out.push((why.clone(), 0))
+        .Known(list) => for on in b.kinds() { out.push((news_line(newest_for(list, on, windows), on, b.best(on)), out.len())) }
+    }
+    out
+}
+
+priv fn news_line(offer: Option<NewBuild>, on: str, have: u64) -> str {
+    let .Some(o) = offer else { return "$on: none of the last few releases has a file for it." }
+    if have == 0 { return "$on: the newest is b${o.number}, from ${o.day}. The builds here have no number to compare." }
+    if o.number <= have { return "$on: you have the newest, b$have." }
+    "$on: b${o.number} is out, from ${o.day}. The newest here is b$have."
+}
+
+/// The build `p`'s model is running on now, when the config has named another one since.
+pub fn Deck.stale_build(d: Deck, p: Plan) -> Option<u64> {
+    if !(d.models.find({ m => m.id == p.model && m.is_up() }) is .Some(_)) { return .None }
+    let now = d.build(p.model)
+    let planned = build_number(p.exe)
+    if now == 0 || planned == 0 || now == planned { .None } else { .Some(now) }
+}

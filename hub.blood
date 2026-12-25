@@ -173,6 +173,8 @@ priv fn curl(site: Site) -> std.sys.Command {
 /// Why curl failed, in words.
 pub fn curl_fault(name: str, code: u8, said: str) -> str {
     if code == 22 {
+        // GitHub's answer to more than 60 questions an hour from one address.
+        if name == "GitHub" && (said.contains(" 403") || said.contains(" 429")) { return "GitHub has had too many questions from this address. Try again in an hour" }
         if said.contains(" 401") || said.contains(" 403") { return "$name doesn't give this out without signing in or accepting its terms" }
         if said.contains(" 404") { return "$name doesn't have it any more" }
         if said.contains(" 429") { return "$name asks to wait a while before trying again" }
