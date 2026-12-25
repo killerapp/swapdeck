@@ -528,3 +528,16 @@ test "the overlay keeps no log lines" {
     logged(mut d, "[INFO] inference paused")
     assert d.logs.is_empty() && d.pauses == [""]
 }
+
+test "asks for llama-swap's version once, on Settings" {
+    assert try { parse_version("{\"version\":\"286\",\"commit\":\"ab\"}")? == "v286" && parse_version("{\"version\":\"0\",\"commit\":\"ab\"}")? == "built from ab" && parse_version("{\"version\":\"local_ab\"}")? == "local_ab" && parse_version("{}")? == "" } catch { _ => false }
+    let d = live()
+    d.out = []
+    on(mut d, .Open(.Settings))
+    on(mut d, .Open(.Settings))
+    assert d.out.filter({ j => j == .FetchVersion }).len() == 1
+    hear(mut d, .Version("v286"))
+    assert d.version == "v286"
+    hear(mut d, .Down { why: "gone", denied: false })
+    assert d.version == "" && !d.version_asked
+}

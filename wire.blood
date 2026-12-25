@@ -179,6 +179,17 @@ pub fn parse_rows(text: str) -> Vec<Row> fails { std.json.Bad } {
 }
 
 @derive(std.Json)
+priv struct VersionWire { version: str = "", commit: str = "" }
+
+/// `v286` for a release. A copy someone built has another word for a version, or none but its commit.
+pub fn parse_version(text: str) -> str fails { std.json.Bad } {
+    let w = std.json.decode<VersionWire>(text)?
+    if w.version == "" || w.version == "0" { return if w.commit == "" { "" } else { "built from ${w.commit}" } }
+    for i in 0..w.version.len() { if w.version.byte(i) < '0' || w.version.byte(i) > '9' { return w.version.clone() } }
+    "v${w.version}"
+}
+
+@derive(std.Json)
 priv struct SwapMeta { context_length: std.json.Value = .Null, quantization: std.json.Value = .Null }
 @derive(std.Json)
 priv struct CardMeta { llamaswap: Option<SwapMeta> = .None }

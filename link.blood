@@ -22,6 +22,8 @@ pub enum Job {
     FetchRows
     /// The settings of a llama-swap on another computer.
     FetchSettings
+    /// Which version of llama-swap answers.
+    FetchVersion
     /// Card readings newer than this unix ms. 0 asks for the whole hour llama-swap keeps.
     FetchGauges(i64)
     /// Every finished request llama-swap still knows of from unix second `since` on.
@@ -52,6 +54,8 @@ pub enum News {
     Engines(Vec<Engine>)
     /// Settings of a llama-swap on another computer, or `why` it has none to show.
     Settings(Remote)
+    /// llama-swap's version, or "" when it doesn't tell.
+    Version(str)
     /// A job ended, with the reason if it failed.
     Done { job: Job, fault: Option<str> }
 }
@@ -77,6 +81,7 @@ pub fn Job.route(job: Job) -> (http.Method, str) {
         .FetchCards => (.Get, "/v1/models")
         .FetchEngines => (.Get, "/running")
         .FetchSettings => (.Post, "/api/mcp")
+        .FetchVersion => (.Get, "/api/version")
         .FetchRows => (.Get, "/api/metrics/activity?limit=100")
         .FetchGauges(after) => (.Get, "/api/performance?after=$after")
         .FetchHistory { .. } => (.Get, history_page(1))
@@ -88,7 +93,7 @@ pub fn Job.route(job: Job) -> (http.Method, str) {
 }
 
 /// Whether `job` only reads.
-pub fn Job.is_fetch(job: Job) -> bool { job is .FetchCards || job is .FetchEngines || job is .FetchRows || job is .FetchSettings || job is .FetchGauges(_) || job is .FetchUsage { .. } || job is .FetchHistory { .. } }
+pub fn Job.is_fetch(job: Job) -> bool { job is .FetchCards || job is .FetchVersion || job is .FetchEngines || job is .FetchRows || job is .FetchSettings || job is .FetchGauges(_) || job is .FetchUsage { .. } || job is .FetchHistory { .. } }
 
 /// Lines the bars up with local hours and days. These zone names count west as positive, and only
 /// whole hours have one; elsewhere the bars follow UTC.
@@ -174,6 +179,7 @@ fn perform(to: Target, job: Job) -> News needs { http.Client, std.sys.Process } 
             .Load(_) => if r.status < 400 || r.status == 404 && !r.body.contains("\"src\":\"llama-swap\"") { return .Done { job: job.clone(), fault: .None } }
             _ => if r.is_ok() {
                 if job is .FetchCards { return .Cards(parse_cards(r.body)?) }
+                if job is .FetchVersion { return .Version(parse_version(r.body)?) }
                 if job is .FetchEngines { return .Engines(parse_engines(r.body)?) }
                 if job is .FetchRows { return .Rows(parse_rows(r.body)?) }
                 if job is .FetchGauges(_) { return .Gauges(parse_gauges(r.body)?) }
@@ -192,6 +198,7 @@ fn perform(to: Target, job: Job) -> News needs { http.Client, std.sys.Process } 
         e => explain(e)
     }
     if job is .FetchSettings { return .Settings(Remote { why: fault }) }
+    if job is .FetchVersion { return .Version("") }
     .Done { job: job.clone(), fault: .Some(fault) }
 }
 

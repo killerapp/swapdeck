@@ -165,6 +165,9 @@ pub struct Deck {
     pub conf: Conf = Conf {}
     /// The settings of a llama-swap on another computer.
     pub remote: Remote = Remote {}
+    /// llama-swap's version, once it told, and whether it was asked.
+    pub version: str = ""
+    pub version_asked: bool = false
     /// The "Connect an app" panel.
     pub connect: Connect = Connect {}
     /// Jobs for `main` to send.
@@ -202,6 +205,8 @@ pub fn Deck.reset(mut d: Deck) {
     d.ask = .None
     d.fault = ""
     d.remote = Remote {}
+    d.version = ""
+    d.version_asked = false
     d.redial = false
 }
 
@@ -245,6 +250,13 @@ pub fn tidy_url(typed: str) -> str {
     }
 }
 
+/// Asks llama-swap for its version when Settings, the only page that shows it, is open.
+fn Deck.ask_version(mut d: Deck) {
+    if d.version_asked || d.page != .Settings || !d.is_live() { return }
+    d.version_asked = true
+    d.send(.FetchVersion)
+}
+
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
         .Here => { d.here = true; d.here_changed = true }
@@ -258,6 +270,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if p == .Engines { d.builds.look = true }
             if d.page.is_models() { d.models_page = d.page }
             d.page = p
+            d.ask_version()
             if p == .Library { d.scan_library() }
             d.look_away()
         }
@@ -416,11 +429,14 @@ pub fn hear(mut d: Deck, move news: News) {
             if d.keep { d.catch_up() }
             d.ask_usage()
             d.look_away()
+            d.ask_version()
         }
         .Down { why, denied } => {
             d.link = .Down { why, denied }
-            // It may come back with other settings.
+            // It may come back with other settings, or as another version.
             d.remote = Remote {}
+            d.version = ""
+            d.version_asked = false
             d.models = []
             d.hidden = []
             d.flights = []
@@ -471,6 +487,7 @@ pub fn hear(mut d: Deck, move news: News) {
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
         .Settings(r) => d.remote = r
+        .Version(v) => d.version = v
         .Rows(r) => {
             if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.

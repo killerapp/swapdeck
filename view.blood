@@ -907,6 +907,9 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
         }
         v.text_box("history_help", told, .Fill, .Hug, help)
         if d.has_saved && !d.keep { v.row("clear", ui.Box { }) { mut v => button(mut v, "forget", "Delete kept history", .Secondary, false, .Forget) } }
+        v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
+        v.text("version", "swapdeck $VERSION", label)
+        if d.version != "" { v.text("swap_version", "llama-swap ${d.version}", label) }
     }
 }
 
