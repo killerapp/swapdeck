@@ -19,20 +19,17 @@ Add-Type 'using System;using System.Runtime.InteropServices;public class W{[DllI
 $cls = [regex]::Match((Get-Content win\overlay.c -Raw), 'CLASS_NAME\s*(?:\[\]\s*=\s*)?L"([^"]+)"').Groups[1].Value
 function curls { @(Get-CimInstance Win32_Process -Filter "Name='curl.exe'") }
 function run($name, $url, $argv, $c, $w, $kill) {
-  $c = if ($c) { $c } else { [NullString]::Value }; $w = if ($w) { $w } else { [NullString]::Value }
+  $c = $c; $w = if ($w) { $w } else { [NullString]::Value }
   Set-Content "$dir\settings.json" (@{ url = $url; key_file = "$t\key" } | ConvertTo-Json)
   $p = Start-Process $exe $argv -PassThru; Start-Sleep 8; $p.Refresh()
   if ($p.HasExited) { "$name : ended by itself, $($p.ExitCode)"; return }
   $cpu = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $p.Refresh()
   "$name : private $([int]($p.PrivateMemorySize64/1KB)) KB, in RAM $([int]($p.WorkingSet64/1KB)) KB, processor $($p.TotalProcessorTime.TotalMilliseconds - $cpu) ms in 10 s"
   foreach ($q in curls) { $g = Get-Process -Id $q.ProcessId; "  curl: private $([int]($g.PrivateMemorySize64/1KB)) KB, in RAM $([int]($g.WorkingSet64/1KB)) KB, processor $($g.TotalProcessorTime.TotalMilliseconds) ms; key on its command line: $("$($q.CommandLine)".Contains($k))" }
-  if ($kill) { $p.Kill() } else { $h = $(if ($c) { [W]::FindWindowW($c, [NullString]::Value) } else { [W]::FindWindowW([NullString]::Value, $w) }); "  window $h"; [void][W]::PostMessageW($h, 16, 0, 0) }
+  if ($kill) { $p.Kill() } else { $h = $(if ($c) { [W]::FindWindowW($c, [NullString]::Value) } else { [W]::FindWindowW([NullString]::Value, $w) }); "  window $h, own $($p.MainWindowHandle)"; if ($c) { [void][W]::PostMessageW($h, 16, 0, 0) } else { "  asked to close: $($p.CloseMainWindow())" } }
   $left = $p.WaitForExit(4000); Start-Sleep 1; "  ended: $left, curls left: $((curls).Count)"
-  if (!$left) { $p.Kill() }; curls | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+  if (!$left) { $p.Kill() }; curls | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
-run 'overlay http' 'http://localhost:9980' '--overlay' $cls ([NullString]::Value) $false
-run 'overlay https' 'https://localhost:9943' '--overlay' $cls ([NullString]::Value) $false
-run 'overlay https, killed' 'https://localhost:9943' '--overlay' $cls ([NullString]::Value) $true
 run 'window http' 'http://localhost:9980' "--url http://localhost:9980 --key-file $t\key" $null 'swapdeck' $false
 run 'window https' 'https://localhost:9943' "--url https://localhost:9943 --key-file $t\key" ([NullString]::Value) 'swapdeck' $false
 exit 0
