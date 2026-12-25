@@ -1,0 +1,162 @@
+/// ninfer, an open-source engine in CUDA made for one RTX 4090: which builds of it are on disk, and
+/// adding a model for it. It reads only its own `.ninfer` files, so a GGUF file can't be moved to it.
+namespace swapdeck
+
+pub fn is_ninfer(path: str) -> bool { program_of(path).starts_with("ninfer") }
+
+/// The settings of one part of a `.ninfer` file.
+@derive(std.Json)
+priv struct NinferConfig { model_type: str = "", max_position_embeddings: u64 = 0 }
+@derive(std.Json)
+priv struct NinferPart { config: NinferConfig = NinferConfig {} }
+@derive(std.Json)
+priv struct NinferParts { text: Option<NinferPart> = .None, mtp: Option<NinferPart> = .None, dflash2: Option<NinferPart> = .None }
+@derive(std.Json)
+priv struct NinferNames { name: str = "" }
+@derive(std.Json)
+priv struct NinferHead { components: NinferParts = NinferParts {}, metadata: Option<NinferNames> = .None }
+
+/// A model in ninfer's own format.
+@derive(std.Eq)
+pub struct NinferFile {
+    pub path: str
+    /// The name inside the file, or the file's own.
+    pub name: str
+    pub bytes: u64 = 0
+    /// What kind of model it is, such as `muse_glimmer_text`.
+    pub family: str = ""
+    /// The longest conversation it was trained on, in tokens. 0 when the file doesn't say.
+    pub trained: u64 = 0
+    /// How ninfer can guess ahead with this file: `dflash2`, `mtp`, or nothing.
+    pub guesses: str = ""
+}
+
+/// How a `.ninfer` file starts: its name, a zero, and version 3 of the format.
+priv const NINFER_MAGIC: [u8; 8] = [0x4e, 0x49, 0x4e, 0x46, 0x45, 0x52, 0x00, 0x03]
+/// The header before the file's list of contents.
+priv const NINFER_START: u64 = 32
+/// Glimmer's list takes under 1 MB. A larger one than this is taken for damage.
+priv const NINFER_LIST_MAX: u64 = 16 * 1_048_576
+
+/// How long the list of contents is, from a file's first 32 bytes. Nothing when it isn't a `.ninfer`
+/// file of a version known here.
+pub fn ninfer_list(start: [u8]) -> Option<u64> {
+    if start.len() < NINFER_START { return .None }
+    for i in 0..NINFER_MAGIC.len() { if start[i] != NINFER_MAGIC[i] { return .None } }
+    let n: u64 = 0
+    for i in 0..8u64 { n = n * 256 + start[15 - i].to_u64() }
+    if n == 0 || n > NINFER_LIST_MAX { .None } else { .Some(n) }
+}
+
+/// What the list of contents of the file at `path` says about the model.
+pub fn ninfer_model(path: str, bytes: u64, list: str) -> Option<NinferFile> {
+    let h = std.json.decode<NinferHead>(list) catch { std.json.Bad { .. } => return .None }
+    let .Some(text) = h.components.text else { return .None }
+    let file = last_part(path)
+    let stem = if file.ends_with(".ninfer") { file[0..file.len() - 7].clone() } else { file }
+    let name = if h.metadata is .Some(m) && m.name != "" { m.name.clone() } else { stem }
+    let guesses = if h.components.dflash2 is .Some(_) { "dflash2" } else if h.components.mtp is .Some(_) { "mtp" } else { "" }
+    .Some(NinferFile { path: path.clone(), name, bytes, family: text.config.model_type.clone(), trained: text.config.max_position_embeddings, guesses })
+}
+
+/// Lists the ninfer builds beside the engines in use, the one built last first. It starts none.
+pub fn find_ninfers(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } { find_servers(plans, ["ninfer-serve.exe", "ninfer-serve"], "CUDA") }
+
+/// Lists the `.ninfer` files in the models folder and in the folders right inside it. Only the start
+/// of each is read.
+pub fn find_ninfer_files(root: str) -> Vec<NinferFile> needs { std.sys.Fs } {
+    let out: Vec<NinferFile> = []
+    if root == "" { return out }
+    let dirs: Vec<str> = [root.clone()]
+    for e in entries(root) { if e.kind is .Dir && !e.name.starts_with(".") { dirs.push(std.path.join(root, e.name)) } }
+    for dir in dirs {
+        for e in entries(dir) {
+            if !(e.kind is .File) || !e.name.ends_with(".ninfer") { continue }
+            if read_ninfer(std.path.join(dir, e.name)) is .Some(f) { out.push(f) }
+        }
+    }
+    out
+}
+
+priv fn read_ninfer(path: str) -> Option<NinferFile> needs { std.sys.Fs } {
+    let start = head_of(path, NINFER_START) ?? return .None
+    let n = ninfer_list(start.view_of()) ?? return .None
+    let whole = head_of(path, NINFER_START + n) ?? return .None
+    let all = whole.view_of()
+    // A download that has only just started.
+    if all.len() < NINFER_START + n { return .None }
+    let bytes = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+    ninfer_model(path, bytes, std.text.from_utf8_lossy(all[NINFER_START..NINFER_START + n]))
+}
+
+/// The conversation a new entry makes room for. ninfer's own guide starts Glimmer with this much.
+priv const NINFER_ROOM: u64 = 32_768
+
+/// The entry's name in llama-swap: letters, digits and dashes, with `-ninfer` at the end.
+priv fn ninfer_id(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let low = std.text.lower(name)
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        let keep = b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '.'
+        if keep { out.push_byte(b) } else if !out.is_empty() && out.view_of()[out.len() - 1] != '-' { out.push_byte('-') }
+    }
+    let id = std.text.from_utf8_lossy(out.view_of())
+    while id.ends_with("-") { id = id[0..id.len() - 1].clone() }
+    if id == "" { "ninfer" } else { "$id-ninfer" }
+}
+
+/// The file with an entry for the model `f`, run by the ninfer at `exe`, and what to know about it.
+pub fn with_ninfer(text: str, f: NinferFile, exe: str) -> (str, Vec<str>) fails { CantEdit } {
+    let id = ninfer_id(f.name)
+    if entries_of(text)?.find({ x => x.id == id }) is .Some(_) { fail CantEdit { why: "There is a model called $id already." } }
+    let room = if f.trained == 0 { NINFER_ROOM } else { std.num.min(f.trained, NINFER_ROOM) }
+    let cmd: Vec<str> = ["${path_word(exe)} ${path_word(f.path)}", "--host 127.0.0.1 --port \u{24}{PORT}", "--model-id $id", "--max-context $room"]
+    // Glimmer was trained to remember in 4 bits. ninfer has that for no other model.
+    let glimmer = f.family.starts_with("muse_glimmer")
+    if glimmer { cmd.push("--kv-dtype int4") }
+    if f.guesses == "dflash2" { cmd.push("--spec dflash2 --draft-tokens ${if glimmer { "15" } else { "7" }}") }
+    if f.guesses == "mtp" { cmd.push("--spec mtp --draft-tokens 3") }
+    // ninfer turns away a request for any other name than --model-id, so aliases need this too.
+    let out = with_engine_name(with_entry(text, id, "${f.name} on ninfer", cmd)?, id, id)?
+    let bad = clash(entries_of(out)?)
+    if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
+    (out, ["Your other models stay as they are. Apps can ask for $id to use ninfer.", "ninfer needs an RTX 4090 and NVIDIA's driver 595 or newer. It takes no LoRA files."])
+}
+
+/// The models in ninfer's format that no entry uses yet.
+pub fn Builds.unused_ninfer(b: Builds) -> Vec<NinferFile> {
+    let used: Vec<str> = []
+    for p in b.plans { if is_ninfer(p.exe) { used.push(std.text.lower(command_of(b.text, p.model)).replace("\\", "/")) } }
+    b.ninfer_files.filter { f =>
+        let name = std.text.lower(last_part(f.path))
+        !(used.find({ c => c.contains("/$name") }) is .Some(_))
+    }
+}
+
+/// The ninfer builds on this computer, and the models that could be added for the newest.
+pub fn ninfer_panel(d: Deck, mut v: ui.View<Msg>) {
+    let b = d.builds
+    if b.ninfers.is_empty() { return }
+    let t = theme()
+    let st = panel(mut v)
+    v.col("ninfer", ui.Box { gap: 10.0, style: st }) { mut v =>
+        subheading(mut v, "title", "ninfer on this computer")
+        for i in 0..b.ninfers.len() { build_row(d, b.ninfers[i], i, mut v) }
+        if b.ninfer_files.is_empty() {
+            v.text_box("none", "ninfer reads only its own .ninfer files, and there are none in your models folder.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            return
+        }
+        let files = b.unused_ninfer()
+        if files.is_empty() { return }
+        v.text_box("hint", "Models in ninfer's format that llama-swap doesn't have yet:", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        for i in 0..files.len() {
+            let f = files[i].clone()
+            v.row_at("add", i, ui.Box { gap: 12.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+                cell(mut v, "model", f.name, .Fixed(280.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                cell(mut v, "size", size_text(f.bytes), .Fixed(70.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                button(mut v, "go", "Add to llama-swap", .Secondary, false, .Conf(.AddNinfer { file: f.clone(), path: b.ninfers[0].exe.clone() }))
+            }
+        }
+    }
+}

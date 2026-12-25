@@ -3,12 +3,13 @@
 namespace swapdeck
 
 /// How a program's file name starts, and what to call it. The longer of two that match goes first.
-priv const ENGINES: [(str, str); 14] = [
+priv const ENGINES: [(str, str); 15] = [
     ("llama-server", "llama.cpp")
     ("llama.cpp", "llama.cpp")
     ("llama_cpp", "llama.cpp")
     ("llamafile", "llamafile")
     ("blama", "blama")
+    ("ninfer", "ninfer")
     ("koboldcpp", "KoboldCpp")
     ("vllm", "vLLM")
     ("sglang", "SGLang")
@@ -41,7 +42,8 @@ pub fn program_word(cmd: str) -> str {
     if !is_starter(program_of(words[at])) { return words[at].clone() }
     for i in at + 1..words.len() {
         // A model file can be named after anything, so it says nothing about the engine.
-        if std.text.lower(words[i]).ends_with(".gguf") { continue }
+        let low = std.text.lower(words[i])
+        if low.ends_with(".gguf") || low.ends_with(".ninfer") { continue }
         if known_engine(program_of(words[i])) != "" { return words[i].clone() }
     }
     ""

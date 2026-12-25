@@ -443,6 +443,11 @@ pub fn with_ttl(text: str, id: str, ttl: Option<u64>) -> str fails { CantEdit } 
     checked(text, put(text, id, "ttl", value)?, [to])?
 }
 
+/// Sets the one name llama-swap gives a model's engine, whichever of its names an app asked for.
+pub fn with_engine_name(text: str, id: str, name: str) -> str fails { CantEdit } {
+    checked(text, put(text, id, "useModelName", quoted(name))?, [change(path_of(["models", id.clone(), "useModelName"]), "s$name")])?
+}
+
 /// Sets how many requests a model takes at once. Empty leaves it to llama-swap.
 pub fn with_at_once(text: str, id: str, value: str) -> str fails { CantEdit } {
     let path = path_of(["models", id.clone(), "concurrencyLimit"])
@@ -674,7 +679,7 @@ priv fn with_program(cmd: str, path: str) -> str {
 /// a macro, `whole_macro` changes the macro, and so every model that uses it.
 pub fn with_engine(text: str, id: str, path: str, whole_macro: bool) -> str fails { CantEdit } {
     let was = engine_path(text, id)
-    if !(is_blama(was) && is_blama(path)) && !std.text.lower(was).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
+    if !(is_blama(was) && is_blama(path)) && !(is_ninfer(was) && is_ninfer(path)) && !std.text.lower(was).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
     let facts = facts_of(text)?
     let key: Vec<str> = ["models", id.clone(), "cmd"]
     let first = program_in(text_at(facts, path_of(key)))
