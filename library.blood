@@ -304,7 +304,7 @@ priv fn table_size(head: [u8]) -> u64 {
     if gguf.find_tensor(head, info, "per_layer_token_embd.weight") is .Some(t) { t.byte_len } else { 0 }
 }
 
-priv fn head_of(path: str, most: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+pub fn head_of(path: str, most: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
     try {
         let fd = std.sys.Fs.open(path, .Read)?
         let out = std.bytes.Bytes.new()

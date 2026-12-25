@@ -674,7 +674,7 @@ priv fn with_program(cmd: str, path: str) -> str {
 /// a macro, `whole_macro` changes the macro, and so every model that uses it.
 pub fn with_engine(text: str, id: str, path: str, whole_macro: bool) -> str fails { CantEdit } {
     let was = engine_path(text, id)
-    if !(is_blama(was) && is_blama(path)) && !std.text.lower(was).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
+    if !(is_blama(was) && is_blama(path)) && !(is_ninfer(was) && is_ninfer(path)) && !std.text.lower(was).contains("llama-server") { fail CantEdit { why: "$id isn't started with llama.cpp's llama-server, so swapdeck can't change its engine." } }
     let facts = facts_of(text)?
     let key: Vec<str> = ["models", id.clone(), "cmd"]
     let first = program_in(text_at(facts, path_of(key)))

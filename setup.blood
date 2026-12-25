@@ -23,6 +23,8 @@ pub enum ConfMsg {
     AddFile { path: str, vision: str, id: str, name: str }
     /// Add a second entry for `model` that runs on the blama at `path`.
     TryBlama { model: str, path: str }
+    /// Add an entry for a model in ninfer's format, run by the ninfer at `path`.
+    AddNinfer { file: NinferFile, path: str }
     /// Start `model` with the build of its engine at `path`. `whole_macro` also moves the models that share its macro.
     UseEngine { model: str, path: str, whole_macro: bool }
     /// Start all of `models` with the llama-server at `path`. `name` is what to call it.
@@ -384,6 +386,17 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             d.conf.adding = false
             let (text, notes) = with_blama(d.conf.draft, model, path) catch { CantEdit { why } => { d.conf.wrong = why; return } }
             propose(mut d, "Try $model on blama?", "Add", text)
+            if std.mem.replace(mut d.conf.review, .None) is .Some(r) {
+                for n in notes { r.notes.push(n.clone()) }
+                d.conf.review = .Some(r)
+            }
+        }
+        .AddNinfer { file, path } => {
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            let (text, notes) = with_ninfer(d.conf.draft, file, path) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Add ${file.name} on ninfer?", "Add", text)
             if std.mem.replace(mut d.conf.review, .None) is .Some(r) {
                 for n in notes { r.notes.push(n.clone()) }
                 d.conf.review = .Some(r)

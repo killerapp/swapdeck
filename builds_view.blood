@@ -35,6 +35,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
             newest(d, mut v)
         }
         blama_panel(d, mut v)
+        ninfer_panel(d, mut v)
     }
 }
 
@@ -67,7 +68,7 @@ priv fn plan_note(d: Deck, p: Plan) -> (str, ui.Color) {
     if d.stale_build(p) is .Some(n) { return ("Still running b$n, until llama-swap reads its config again", amber()) }
     let on = if d.builds.found.find({ b => same_path(b.exe, p.exe) }) is .Some(b) { b.on.clone() } else { "" }
     if build_number(p.exe) != 0 { return (on, t.muted) }
-    if is_blama(p.exe) { return (last_part(folder_of(p.exe)), t.muted) }
+    if is_blama(p.exe) || is_ninfer(p.exe) { return (last_part(folder_of(p.exe)), t.muted) }
     (if on == "" { "Version unknown" } else { "$on, version unknown" }, t.muted)
 }
 

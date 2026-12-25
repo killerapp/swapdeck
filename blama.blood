@@ -5,23 +5,7 @@ namespace swapdeck
 pub fn is_blama(path: str) -> bool { program_of(path) == "blama" }
 
 /// Lists the blama builds beside the engines in use, the one built last first. It starts none.
-pub fn find_blamas(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
-    let out: Vec<(i64, Build)> = []
-    for home in homes_of(plans) {
-        for e in entries(home) {
-            if !(e.kind is .Dir) || e.name.ends_with(".part") { continue }
-            for name in ["blama.exe", "blama"] {
-                let exe = "$home/${e.name}/$name"
-                let s = std.sys.Fs.stat(exe) catch { std.sys.IoError { .. } => continue }
-                if !(s.kind is .File) { continue }
-                out.push((s.modified.ns, Build { dir: "$home/${e.name}", exe, on: "Vulkan", bytes: s.len }))
-                break
-            }
-        }
-    }
-    out.sort_by { a, b => b.0.cmp(a.0) }
-    out.map { x => x.1.clone() }
-}
+pub fn find_blamas(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } { find_servers(plans, ["blama.exe", "blama"], "Vulkan") }
 
 /// The most of a conversation a trial makes room for. blama keeps it in full precision, which takes
 /// about four times what llama.cpp needs for it in 8 bits.
