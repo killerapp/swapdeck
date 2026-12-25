@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.9.6"
+const VERSION: str = "0.9.7"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -236,6 +236,8 @@ pub fn main() -> u8 {
         let dir = settings_dir()
         if args.contains("--overlay") {
             if Strip.supported() == 0 { std.sys.Stdio.eprintln("swapdeck: the overlay only works on Windows"); return 1 }
+            // Windows gives it a hidden console, whose helper program takes about 1 MB for nothing.
+            Strip.hush()
             return run_overlay(dir)
         }
         let picked = read_args(load_settings(dir), args) catch {
