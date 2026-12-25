@@ -1,0 +1,151 @@
+/// The settings of a llama-swap on another computer, to look at. llama-swap can't be asked for its config
+/// file, but its MCP address answers questions about the settings in use. It hides the keys it recognises
+/// and lets others through, so swapdeck shows only the parts of a command it knows to be harmless.
+///
+/// This never goes into `Conf`: what is here isn't the file, so nothing may offer to save it.
+namespace swapdeck
+
+/// One model, without anything that could be a secret.
+@derive(std.Eq)
+pub struct Seen {
+    pub entry: Entry
+    /// The model's file, without its folder.
+    pub file: str = ""
+    /// The options swapdeck knows, as they would be typed, and how many words it left out.
+    pub options: str = ""
+    pub hidden: u64 = 0
+}
+
+pub struct Remote {
+    pub asking: bool = false
+    pub known: bool = false
+    pub models: Vec<Seen> = []
+    /// Seconds without a request until a model that doesn't say is unloaded. 0 keeps it loaded.
+    pub ttl: u64 = 0
+    /// Why there is nothing to show.
+    pub why: str = ""
+}
+
+/// Only what is shown is asked for, so the rest of the settings never travel.
+priv const QUERY: str = "{globalTTL, models: ((.models // {}) | map_values({name, aliases, ttl, cmd} | with_entries(select(.value != null))))}"
+
+/// The question as MCP wants it.
+pub fn settings_ask() -> Ask {
+    let q = QUERY.replace("\\", "\\\\").replace("\"", "\\\"")
+    Ask {
+        method: .Post, path: "/api/mcp", total_ms: 20_000
+        headers: ["Content-Type: application/json", "Accept: application/json, text/event-stream", "Mcp-Protocol-Version: 2026-07-28", "Mcp-Method: tools/call", "Mcp-Name: config__get_config"]
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"config__get_config\",\"arguments\":{\"query\":\"$q\"}}}"
+    }
+}
+
+@derive(std.Json)
+priv struct SaidWire { text: str = "" }
+@derive(std.Json)
+priv struct ToolWire { content: Vec<SaidWire> = [], isError: bool = false }
+@derive(std.Json)
+priv struct McpWire { result: Option<ToolWire> = .None }
+
+pub struct NoSettings { pub why: str }
+
+priv const TOO_OLD: str = "This llama-swap doesn't tell its settings. It may be an older version, or have its Help page turned off"
+
+/// What an answer says, or why it says nothing. Failures never repeat the answer.
+pub fn read_settings(r: Reply) -> Remote fails { NoSettings } {
+    if r.status == 401 { fail NoSettings { why: "llama-swap refused the API key" } }
+    if r.status == 403 { fail NoSettings { why: "This API key may not read llama-swap's settings" } }
+    if r.status < 200 || r.status > 299 { fail NoSettings { why: TOO_OLD } }
+    let wire = std.json.decode<McpWire>(r.body) catch { _ => fail NoSettings { why: ODD_SETTINGS } }
+    let .Some(tool) = wire.result else { fail NoSettings { why: TOO_OLD } }
+    if tool.content.is_empty() { fail NoSettings { why: ODD_SETTINGS } }
+    let said = tool.content[0].text
+    if tool.isError {
+        fail NoSettings { why: if said.contains("larger than") { "llama-swap has too many settings to send at once" } else { TOO_OLD } }
+    }
+    let open = std.text.find(said, "```yaml\n") catch { _ => fail NoSettings { why: ODD_SETTINGS } }
+    let text = said[open + 8..said.len()].trim_end()
+    if !text.ends_with("```") { fail NoSettings { why: ODD_SETTINGS } }
+    let yaml = text[0..text.len() - 3].clone()
+    let out = Remote { known: true, ttl: default_ttl(yaml) }
+    for e in entries_of(yaml) catch { CantEdit { .. } => fail NoSettings { why: ODD_SETTINGS } } {
+        out.models.push(seen(e, command_of(yaml, e.id)))
+    }
+    out
+}
+
+priv const ODD_SETTINGS: str = "llama-swap's answer about its settings didn't make sense"
+
+/// Options whose value is a number or a plain word, never a secret.
+priv const TELLING: [str; 52] = [
+    "-c", "--ctx-size", "-ngl", "--gpu-layers", "--n-gpu-layers", "-b", "--batch-size", "-ub", "--ubatch-size"
+    "-t", "--threads", "-tb", "--threads-batch", "-np", "--parallel", "-fa", "--flash-attn", "-ctk", "--cache-type-k"
+    "-ctv", "--cache-type-v", "-ncmoe", "--n-cpu-moe", "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu"
+    "-dev", "--device", "--temp", "--top-k", "--top-p", "--min-p", "--repeat-penalty", "--presence-penalty"
+    "--frequency-penalty", "--seed", "-n", "--predict", "--n-predict", "--reasoning-format", "--reasoning-budget"
+    "--draft-max", "--draft-min", "--draft-p-min", "-ngld", "--gpu-layers-draft", "--port", "--cache-ram", "--pooling"
+]
+
+/// Options that stand alone.
+priv const BARE: [str; 14] = [
+    "--jinja", "--no-jinja", "--mlock", "--no-mmap", "--cpu-moe", "-cmoe", "--metrics", "--no-webui", "--embedding"
+    "--embeddings", "--reranking", "--cont-batching", "--no-cont-batching", "--context-shift"
+]
+
+/// Options that name a model file.
+priv const FILES: [str; 6] = ["-m", "--model", "--mmproj", "-mm", "-md", "--model-draft"]
+
+priv fn one_of(list: [str], w: str) -> bool { for x in list { if x == w { return true } }; false }
+
+/// Whether `v` can be the value of an option in `TELLING`: short, and only letters, digits, `.`, `,`, `_` and `-`.
+priv fn is_plain(v: str) -> bool {
+    if v == "" || v.len() > 24 { return false }
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == ',' || b == '_' || b == '-') { return false }
+    }
+    // `-c --api-key` has no value, and `-1` is one.
+    !v.starts_with("-") || v.len() > 1 && v.byte(1) >= '0' && v.byte(1) <= '9'
+}
+
+/// A model file's name, or "" when the word is something else.
+priv fn model_file(word: str) -> str { let f = file_of(word.replace("\\", "/")); if std.text.lower(f).ends_with(".gguf") { f } else { "" } }
+
+/// What of a command may be shown. Every word that isn't known to be harmless is only counted.
+pub fn seen(e: Entry, cmd: str) -> Seen {
+    let words = words_of(cmd)
+    let s = Seen { entry: e.clone() }
+    // These come out of the command as well, and one could be a key put in the wrong place.
+    if s.entry.context != "" && !is_plain(s.entry.context) { s.entry.context = "" }
+    if s.entry.layers != "" && !is_plain(s.entry.layers) { s.entry.layers = "" }
+    if !is_plain(s.entry.engine) { s.entry.engine = "" }
+    let parts: Vec<str> = []
+    // The first word is the program, which `engine` tells.
+    let i: u64 = 1
+    while i < words.len() {
+        let w = words[i].clone()
+        let next = if i + 1 < words.len() { words[i + 1].clone() } else { "" }
+        let name = w.clone()
+        let value = next.clone()
+        let joined = w.starts_with("--") && w.contains("=")
+        if joined { let at = w.find("=") catch { _ => 0 }; name = w[0..at].clone(); value = w[at + 1..w.len()].clone() }
+        let took: u64 = if joined { 1 } else { 2 }
+        if !joined && one_of(BARE, w) { parts.push(w); i += 1; continue }
+        if one_of(TELLING, name) && is_plain(value) { parts.push("$name $value"); i += took; continue }
+        if one_of(FILES, name) && model_file(value) != "" {
+            if name == "-m" || name == "--model" { s.file = model_file(value) } else { parts.push("$name ${model_file(value)}") }
+            i += took
+            continue
+        }
+        s.hidden += 1
+        i += 1
+    }
+    s.options = std.text.join(parts, "  ")
+    s
+}
+
+/// Asks for the settings when a page under Models is on show and they are on another computer.
+pub fn Deck.look_away(mut d: Deck) {
+    if d.here || !d.page.is_models() || !d.is_live() || d.remote.asking { return }
+    d.remote.asking = true
+    d.send(.FetchSettings)
+}

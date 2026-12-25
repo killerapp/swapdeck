@@ -2,8 +2,9 @@
 /// from one channel and put `News` on another, and never touch the window.
 namespace swapdeck
 
-/// Where llama-swap is. The key is only ever sent to `url`; it is not saved or shown.
-pub struct Target { pub url: str, pub key: str = "" }
+/// Where llama-swap is. The key is only ever sent to `url`; it is not saved or shown. `tool` is the curl
+/// that `https://` addresses go through.
+pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl" }
 
 /// Something to ask of llama-swap.
 @derive(std.Eq)
@@ -19,6 +20,8 @@ pub enum Job {
     /// The command behind each running model. llama-swap leaves out stopped ones.
     FetchEngines
     FetchRows
+    /// The settings of a llama-swap on another computer.
+    FetchSettings
     /// Card readings newer than this unix ms. 0 asks for the whole hour llama-swap keeps.
     FetchGauges(i64)
     /// Every finished request llama-swap still knows of from unix second `since` on.
@@ -47,6 +50,8 @@ pub enum News {
     Usage { span: Span, model: str, usage: Usage }
     History(Vec<Row>)
     Engines(Vec<Engine>)
+    /// Settings of a llama-swap on another computer, or `why` it has none to show.
+    Settings(Remote)
     /// A job ended, with the reason if it failed.
     Done { job: Job, fault: Option<str> }
 }
@@ -71,6 +76,7 @@ pub fn Job.route(job: Job) -> (http.Method, str) {
         .Cancel(id) => (.Post, "/api/inflight/${url_name(id)}/cancel")
         .FetchCards => (.Get, "/v1/models")
         .FetchEngines => (.Get, "/running")
+        .FetchSettings => (.Post, "/api/mcp")
         .FetchRows => (.Get, "/api/metrics/activity?limit=100")
         .FetchGauges(after) => (.Get, "/api/performance?after=$after")
         .FetchHistory { .. } => (.Get, history_page(1))
@@ -82,7 +88,7 @@ pub fn Job.route(job: Job) -> (http.Method, str) {
 }
 
 /// Whether `job` only reads.
-pub fn Job.is_fetch(job: Job) -> bool { job is .FetchCards || job is .FetchEngines || job is .FetchRows || job is .FetchGauges(_) || job is .FetchUsage { .. } || job is .FetchHistory { .. } }
+pub fn Job.is_fetch(job: Job) -> bool { job is .FetchCards || job is .FetchEngines || job is .FetchRows || job is .FetchSettings || job is .FetchGauges(_) || job is .FetchUsage { .. } || job is .FetchHistory { .. } }
 
 /// Lines the bars up with local hours and days. These zone names count west as positive, and only
 /// whole hours have one; elsewhere the bars follow UTC.
@@ -110,7 +116,7 @@ pub fn explain(e: http.ClientError) -> str {
             .Dns { host, .. } => "Can't find a computer named $host"
             .Timeout { .. } => "llama-swap took too long to answer"
             .Cancelled => "Stopped"
-            .Insecure | .Tls { .. } => "Only http:// addresses work"
+            .Insecure | .Tls { .. } => "Couldn't make a safe connection"
             .InvalidUrl { .. } => "That isn't a web address"
             _ => "The connection broke off"
         }
@@ -125,16 +131,28 @@ priv const PAGES: u64 = 200
 
 priv fn history_page(n: u64) -> str { "/api/metrics/activity?limit=$PAGE&page=$n" }
 
+/// Makes one request, over curl when the address asks for a safe connection.
+priv fn reach(to: Target, ask: Ask) -> Reply needs { http.Client, std.sys.Process } fails { http.ClientError, BadKey, NoAnswer } {
+    if is_secure(to.url) { return ask_secure(to, ask)? }
+    let req = request(to, ask.method, ask.path)?
+        .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: ask.total_ms, total_ms: ask.total_ms, idle_ms: 60_000 })
+    for h in ask.headers {
+        let at = h.find(": ") catch { _ => continue }
+        req = req.with_header(h[0..at].clone(), h[at + 2..h.len()].clone()) catch { _ => fail BadKey {} }
+    }
+    if ask.body != "" { req = req.with_text_body(ask.body) }
+    let resp = http.Client.execute(req)?
+    Reply { status: resp.status, body: std.text.from_utf8_lossy(resp.bytes()) }
+}
+
 /// Collects rows, newest first, back to `since`. Rows that arrive meanwhile push others onto the
 /// next page, so some can come twice; whoever keeps them drops repeats.
-priv fn read_history(to: Target, since: i64) -> Vec<Row> needs { http.Client } fails { http.ClientError, BadKey, std.json.Bad } {
+priv fn read_history(to: Target, since: i64) -> Vec<Row> needs { http.Client, std.sys.Process } fails { http.ClientError, BadKey, NoAnswer, std.json.Bad } {
     let all: Vec<Row> = []
     for n in 1..PAGES + 1 {
-        let req = request(to, .Get, history_page(n))?
-            .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 })
-        let resp = http.Client.execute(req)?
-        if !resp.is_ok() { return all }
-        let rows = parse_rows(std.text.from_utf8_lossy(resp.bytes()))?
+        let r = reach(to, Ask { method: .Get, path: history_page(n), total_ms: 60_000 })?
+        if !r.is_ok() { return all }
+        let rows = parse_rows(r.body)?
         let done = rows.len() < PAGE || seconds_of(rows[rows.len() - 1].timestamp) < since
         for r in rows { all.push(r.clone()) }
         if done { break }
@@ -142,45 +160,53 @@ priv fn read_history(to: Target, since: i64) -> Vec<Row> needs { http.Client } f
     all
 }
 
+pub fn Reply.is_ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
 /// Does one job and says what came of it.
-fn perform(to: Target, job: Job) -> News needs { http.Client } {
+fn perform(to: Target, job: Job) -> News needs { http.Client, std.sys.Process } {
     let fault = try {
         if job is .FetchHistory { since } { return .History(read_history(to, since)?) }
+        if job is .FetchSettings { return .Settings(read_settings(reach(to, settings_ask())?)?) }
         let (method, path) = job.route()
-        let total = if job is .Load(_) { LOAD_MS } else { STOP_MS }
-        let req = request(to, method, path)?
-            .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: total, total_ms: total, idle_ms: 60_000 })
-        let resp = http.Client.execute(req)?
-        let body = std.text.from_utf8_lossy(resp.bytes())
+        let r = reach(to, Ask { method, path, total_ms: if job is .Load(_) { LOAD_MS } else { STOP_MS } })?
         match job {
             // A model without a page of its own answers 404 once it's running.
-            .Load(_) => if resp.status < 400 || resp.status == 404 && !body.contains("\"src\":\"llama-swap\"") { return .Done { job: job.clone(), fault: .None } }
-            _ => if resp.is_ok() {
-                if job is .FetchCards { return .Cards(parse_cards(body)?) }
-                if job is .FetchEngines { return .Engines(parse_engines(body)?) }
-                if job is .FetchRows { return .Rows(parse_rows(body)?) }
-                if job is .FetchGauges(_) { return .Gauges(parse_gauges(body)?) }
+            .Load(_) => if r.status < 400 || r.status == 404 && !r.body.contains("\"src\":\"llama-swap\"") { return .Done { job: job.clone(), fault: .None } }
+            _ => if r.is_ok() {
+                if job is .FetchCards { return .Cards(parse_cards(r.body)?) }
+                if job is .FetchEngines { return .Engines(parse_engines(r.body)?) }
+                if job is .FetchRows { return .Rows(parse_rows(r.body)?) }
+                if job is .FetchGauges(_) { return .Gauges(parse_gauges(r.body)?) }
                 if job is .FetchUsage { span, model, .. } {
-                    return .Usage { span, model: model.clone(), usage: parse_usage(body)? }
+                    return .Usage { span, model: model.clone(), usage: parse_usage(r.body)? }
                 }
                 return .Done { job: job.clone(), fault: .None }
             }
         }
-        fault_text(resp.status, body)
+        fault_text(r.status, r.body)
     } catch {
         BadKey {} => "The API key has characters that can't be sent"
+        NoAnswer { why } => why
+        NoSettings { why } => why
         std.json.Bad { .. } => "llama-swap's answer didn't make sense"
         e => explain(e)
     }
+    if job is .FetchSettings { return .Settings(Remote { why: fault }) }
     .Done { job: job.clone(), fault: .Some(fault) }
 }
 
 /// Takes jobs until the channel closes.
-pub fn work(to: Target, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client } {
+pub fn work(to: Target, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
         if news.send(perform(to, job)) is .Err(_) { return }
     }
+}
+
+/// What to say when the stream of events doesn't open, and whether it is about the key.
+fn refusal(status: u16) -> (str, bool) {
+    if status == 401 || status == 403 { return ("llama-swap refused the API key", true) }
+    ("llama-swap answered $status. This app needs a version with /api/events", false)
 }
 
 /// Reads one stream of events until it ends, passing on each.
@@ -194,8 +220,7 @@ priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) 
     defer http.HttpStream.close(move s)
     if !s.is_ok() {
         let status = s.status()
-        if status == 401 || status == 403 { return .Some(("llama-swap refused the API key", true)) }
-        return .Some(("llama-swap answered $status. This app needs a version with /api/events", false))
+        return .Some(refusal(status))
     }
     if main && news.send(.Up) is .Err(_) { return .None }
     let parser = http.SseParser.new()
@@ -211,11 +236,12 @@ priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) 
 /// Keeps one stream open, trying again after a pause when it ends. Only the `main` one reports
 /// that llama-swap is up or down.
 pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, http.HostLookup, std.tasks.Tasks }
 {
     while !std.tasks.scope_cancelled() {
-        let end: Option<(str, bool)> = try { listen(to, path, main, news)? } catch {
+        let end: Option<(str, bool)> = try { if is_secure(to.url) { listen_secure(to, path, main, news)? } else { listen(to, path, main, news)? } } catch {
             BadKey {} => .Some(("The API key has characters that can't be sent", true))
+            NoAnswer { why } => .Some((why, false))
             e => .Some((explain(e), false))
         }
         let .Some((why, denied)) = end else { return }

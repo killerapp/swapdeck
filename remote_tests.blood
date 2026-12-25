@@ -1,0 +1,121 @@
+/// llama-swap on another computer: `https://` addresses, and its settings.
+namespace swapdeck
+
+priv fn afar() -> Deck {
+    let d = Deck.start("https://box.test:8100", "")
+    d.link = .Live
+    d
+}
+
+priv fn answer_of(yaml: str) -> Reply {
+    let text = "Current llama-swap configuration, jq query .x (credentials redacted, values resolved):\n\n```yaml\n$yaml\n```\n"
+    Reply { status: 200, body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}}" }
+}
+
+priv fn why_not(r: Reply) -> str { try { let _ = read_settings(r)?; "" } catch { NoSettings { why } => why } }
+
+test "curl gets the key and the question through its input" {
+    assert curl_says("sk-1", ["A: b"], "{\"q\":\"\\\"x\\\"\"}")? == "header = \"Authorization: Bearer sk-1\"\nheader = \"A: b\"\ndata-raw = \"{\\\"q\\\":\\\"\\\\\\\"x\\\\\\\"\\\"}\"\n"
+    assert curl_says("", [], "")? == ""
+    // A line break in a key would let it set curl's other options.
+    for bad in ["a\nurl = \"https://evil.test\"", "a b", "é"] {
+        assert (try { let _ = curl_says(bad, [], "")?; false } catch { BadKey {} => true })
+    }
+}
+
+test "an answer is split into its status and body" {
+    assert split_reply("HTTP/2 200 \r\ncontent-type: x\r\n") is .None
+    let raw = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 401 Unauthorized\r\nA: b\r\n\r\nno"
+    let .Some((status, at)) = split_reply(raw) else { assert false; return }
+    assert status == 401 && raw[at..raw.len()] == "no"
+    let .Some((odd, _)) = split_reply("what\r\n\r\n") else { assert false; return }
+    assert odd == 0
+}
+
+test "only https addresses go through curl" {
+    assert is_secure("https://a.test") && is_secure("HTTPS://a.test")
+    assert !is_secure("http://a.test") && !is_secure("http://a.test/https://")
+}
+
+test "secrets in a command stay hidden" {
+    let e = Entry { id: "a" }
+    let cases = [
+        "llama-server --token hunter2 -c 4096"
+        "llama-server --token=hunter2 -c 4096"
+        "llama-server -c 4096 --api-key [REDACTED] hunter2 key\" --password=hunter2"
+        "llama-server -c 4096 -khunter2"
+        "llama-server -c 4096 hunter2"
+        "llama-server --model hunter2 -c 4096"
+        "llama-server -c 4096 --jinja hunter2"
+        "llama-server -c 4096 --chat-template-kwargs '{\"k\":\"hunter2\"}'"
+        "llama-server -c 4096 --hf-token \"hunter2"
+        "KEY=hunter2 llama-server -c 4096"
+    ]
+    for c in cases {
+        let s = seen(e, c)
+        assert !std.json.encode(s.options).contains("hunter2") && s.file == "" && s.options.contains("-c 4096") && s.hidden > 0
+    }
+    // The parts read out of the command elsewhere are checked too.
+    let yaml = "models:\n    a:\n        cmd: llama-server -c hunter2=x -ngl hunter2=y\n    b:\n        cmd: KEY=hunter2 llama-server\n"
+    let r = read_settings(answer_of(yaml))?
+    assert r.models.len() == 2
+    for s in r.models { assert !s.entry.context.contains("hunter2") && !s.entry.layers.contains("hunter2") && !s.entry.engine.contains("hunter2") && s.hidden > 0 }
+}
+
+test "a command's harmless parts show" {
+    let s = seen(Entry { id: "a" }, "C:\\bin\\llama-server.exe --port 5800 -m \"C:\\my models\\Q.gguf\" --mmproj /m/v.gguf -ngl -1 --jinja")
+    assert s.file == "Q.gguf" && s.options == "--port 5800  --mmproj v.gguf  -ngl -1  --jinja" && s.hidden == 0
+}
+
+test "the settings llama-swap tells" {
+    let r = read_settings(answer_of("globalTTL: 3600\nmodels:\n    a:\n        aliases:\n            - x\n            - y\n        cmd: llama-server -m /m/Q.gguf -c 8192\n        name: Big\n    b:\n        cmd: vllm serve z\n        ttl: 0"))?
+    assert r.known && r.ttl == 3600 && r.models.len() == 2
+    assert facts_text(r.models[0], r.ttl) == "Q.gguf  ·  unloads after 1 h 0 min unused  ·  also called x, y"
+    assert facts_text(r.models[1], r.ttl) == "stays loaded" && r.models[1].entry.engine == "vLLM"
+    assert read_settings(answer_of("globalTTL: 0\nmodels: {}"))?.models.is_empty()
+}
+
+test "why there are no settings to show" {
+    assert why_not(Reply { status: 401, body: "" }).contains("refused") && why_not(Reply { status: 403, body: "" }).contains("may not")
+    assert why_not(Reply { status: 404, body: "" }).contains("older version")
+    assert why_not(Reply { status: 200, body: "<html>" }).contains("didn't make sense")
+    let err = "{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"Error: the result of . is larger than 32KB.\"}]}}"
+    assert why_not(Reply { status: 200, body: err }).contains("too many")
+}
+
+test "the settings are asked for only when they are on another computer" {
+    let d = afar()
+    assert !d.here
+    on(mut d, .Open(.Analytics))
+    assert !d.out.contains(.FetchSettings)
+    on(mut d, .Open(.Models))
+    assert d.out.contains(.FetchSettings)
+    hear(mut d, .Settings(Remote { known: true, models: [Seen { entry: Entry { id: "a" } }] }))
+    // Nothing of it lands where it could be saved.
+    assert d.remote.models.len() == 1 && !d.remote.asking && !d.conf.is_open() && d.conf.text == "" && d.conf.file == ""
+    hear(mut d, .Down { why: "x", denied: false })
+    assert !d.remote.known
+    let near = Deck.start("http://127.0.0.1:8100", "")
+    near.link = .Live
+    on(mut near, .Open(.Models))
+    assert !near.out.contains(.FetchSettings)
+}
+
+test "settings come over plain http as well, and failures show on the page" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/mcp", 200, answer_of("models:\n    a:\n        cmd: llama-server").body)
+        let .Settings(r) = perform(Target { url: "http://box.test" }, .FetchSettings) else { assert false; return }
+        assert r.known && r.models.len() == 1
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/api/mcp", 404, "")
+        let .Settings(none) = perform(Target { url: "http://box.test" }, .FetchSettings) else { assert false; return }
+        assert !none.known && none.why != ""
+    }
+}
+
+test "a missing curl is said so" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        let .Done { fault: .Some(why), .. } = perform(Target { url: "https://box.test", tool: "no-such-curl-here" }, .FetchCards) else { assert false; return }
+        assert why.contains("curl")
+    }
+}

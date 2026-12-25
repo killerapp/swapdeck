@@ -1,0 +1,163 @@
+/// Talking to a llama-swap behind an `https://` address, such as one Tailscale Serve hands out. The
+/// system's own `curl` does it, for the same reason as the downloads: it checks certificates against the
+/// system's. Addresses with `http://` never come here.
+///
+/// Other programs can read the command a program was started with, so the key and what is sent go to curl
+/// through its input.
+namespace swapdeck
+
+/// What came back: the status, and everything after the headers.
+pub struct Reply { pub status: u16, pub body: str }
+
+/// A request to make. `headers` are whole lines, such as `Accept: text/plain`.
+pub struct Ask { pub method: http.Method, pub path: str, pub headers: Vec<str> = [], pub body: str = "", pub total_ms: u64 }
+
+pub fn is_secure(url: str) -> bool { std.text.lower(url).starts_with("https://") }
+
+/// `text` as a quoted value in curl's settings.
+priv fn curl_quoted(text: str) -> str {
+    let t = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    "\"$t\""
+}
+
+/// What curl reads from its input.
+pub fn curl_says(key: str, headers: Vec<str>, body: str) -> str fails { BadKey } {
+    for i in 0..key.len() { if key.byte(i) < 33 || key.byte(i) > 126 { fail BadKey {} } }
+    let out = ""
+    if key != "" { out.push("header = ${curl_quoted("Authorization: Bearer $key")}\n") }
+    for h in headers { out.push("header = ${curl_quoted(h)}\n") }
+    if body != "" { out.push("data-raw = ${curl_quoted(body)}\n") }
+    out
+}
+
+/// Starts curl on one request, with the headers of the answer in front of its body. It never follows an
+/// answer that points elsewhere, so the key goes to this address only.
+priv fn dial(to: Target, ask: Ask) -> std.sys.IoChild needs { std.sys.Process } fails { BadKey, NoAnswer } {
+    let says = curl_says(to.key, ask.headers, ask.body)?
+    let c = std.sys.command(to.tool)
+    let method = if ask.method == .Post { "POST" } else { "GET" }
+    for a in ["-q", "--silent", "--include", "--no-buffer", "--globoff", "--proto", "=https", "--noproxy", "*", "--connect-timeout", "5", "--user-agent", "swapdeck", "--request", method, "--config", "-"] { std.sys.arg(mut c, a) }
+    if ask.total_ms > 0 { std.sys.arg(mut c, "--max-time"); std.sys.arg(mut c, "${ask.total_ms / 1_000}") }
+    // curl sends no length with a POST that has no body, and some servers want one.
+    if ask.method == .Post && ask.body == "" { std.sys.arg(mut c, "--data-raw"); std.sys.arg(mut c, "") }
+    std.sys.arg(mut c, "--url")
+    std.sys.arg(mut c, "${to.url}${ask.path}")
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => fail NoAnswer { why: "Can't start curl, which https:// addresses need" }
+    }
+    child.write_all(says) catch { std.sys.IoError { .. } => {
+        child.abort()
+        fail NoAnswer { why: "The connection broke off" }
+    } }
+    child.close_stdin()
+    child
+}
+
+/// Why curl gave up, in the words the rest of swapdeck uses.
+pub fn secure_fault(url: str, code: u8) -> str {
+    match code {
+        3 => "That isn't a web address"
+        6 => "Can't find a computer named ${host_of(url)}"
+        7 => "Nothing is answering at that address"
+        28 => "llama-swap took too long to answer"
+        35 => "Couldn't make a safe connection. The address may need http:// instead"
+        60 => "This computer doesn't trust the certificate of ${host_of(url)}"
+        _ => "The connection broke off"
+    }
+}
+
+/// The status in `head`, or 0.
+priv fn status_in(head: str) -> u16 {
+    let words = head.split("\r\n")[0].split(" ")
+    if words.len() < 2 || !words[0].starts_with("HTTP/") { return 0 }
+    let n = std.num.parse_u64(words[1]) catch { _ => return 0 }
+    if n > 999 { 0 } else { n.to_u16() }
+}
+
+/// Splits what curl has written so far into a status and where the body starts. Nothing until all the
+/// headers are here. An answer such as `100 Continue` only comes before the real one.
+pub fn split_reply(raw: [u8]) -> Option<(u16, u64)> {
+    let from: u64 = 0
+    loop {
+        let end = from
+        while end + 4 <= raw.len() && !(raw[end] == 13 && raw[end + 1] == 10 && raw[end + 2] == 13 && raw[end + 3] == 10) { end += 1 }
+        if end + 4 > raw.len() { return .None }
+        let status = status_in(std.text.from_utf8_lossy(raw[from..end]))
+        if status >= 200 || status == 0 { return .Some((status, end + 4)) }
+        from = end + 4
+    }
+}
+
+priv const LARGEST: u64 = 16_777_216
+
+/// Makes one request and waits for all of the answer.
+pub fn ask_secure(to: Target, ask: Ask) -> Reply needs { std.sys.Process } fails { BadKey, NoAnswer } {
+    let child = dial(to, ask)?
+    let got = std.bytes.Bytes.new()
+    loop {
+        if std.tasks.scope_cancelled() { child.abort(); fail NoAnswer { why: "Stopped" } }
+        if got.len() > LARGEST { child.abort(); fail NoAnswer { why: "llama-swap sent too much" } }
+        let n = child.read_stdout_within(mut got, STEP_NS) catch { std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { continue }
+            child.abort()
+            fail NoAnswer { why: "The connection broke off" }
+        } }
+        if n == 0 { break }
+    }
+    let out = child.close() catch { std.sys.IoError { .. } => fail NoAnswer { why: "curl stopped unexpectedly" } }
+    let code = code_of(out.status)
+    if code != 0 { fail NoAnswer { why: secure_fault(to.url, code) } }
+    let .Some((status, at)) = split_reply(got.view_of()) else { fail NoAnswer { why: "The connection broke off" } }
+    Reply { status, body: std.text.from_utf8_lossy(got.view_of()[at..got.len()]) }
+}
+
+/// Reads one stream of events until it ends, like `listen` does for `http://`. curl ends with this task.
+pub fn listen_secure(to: Target, path: str, main: bool, news: std.sync.Channel<News>) -> Option<(str, bool)>
+    needs { std.sys.Process }
+    fails { BadKey, NoAnswer }
+{
+    let child = dial(to, Ask { method: .Get, path: path.clone(), total_ms: 0 })?
+    let end = hear_out(mut child, main, news)
+    if end is .Said(x) { child.abort(); return x }
+    let out = child.close() catch { std.sys.IoError { .. } => fail NoAnswer { why: "The connection broke off" } }
+    let code = code_of(out.status)
+    if code != 0 { fail NoAnswer { why: secure_fault(to.url, code) } }
+    .Some(("llama-swap closed the connection", false))
+}
+
+/// How reading a stream ended: with something to say, or because curl did.
+priv enum Heard { Said(Option<(str, bool)>), Over }
+
+priv fn hear_out(mut child: std.sys.IoChild, main: bool, news: std.sync.Channel<News>) -> Heard {
+    let parser = http.SseParser.new()
+    let got = std.bytes.Bytes.new()
+    let open = false
+    loop {
+        if std.tasks.scope_cancelled() { return .Said(.None) }
+        let n = child.read_stdout_within(mut got, STEP_NS) catch { std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { continue }
+            // Closing the window ends the read this way too, while curl would go on.
+            return .Said(if std.tasks.scope_cancelled() { .None } else { .Some(("The connection broke off", false)) })
+        } }
+        if n == 0 { return .Over }
+        let from: u64 = 0
+        if !open {
+            let .Some((status, at)) = split_reply(got.view_of()) else { if got.len() > 65_536 { return .Said(.Some(("llama-swap's answer didn't make sense", false))) }; continue }
+            if status < 200 || status > 299 { return .Said(.Some(refusal(status))) }
+            if main && news.send(.Up) is .Err(_) { return .Said(.None) }
+            open = true
+            from = at
+        }
+        let at = from
+        loop {
+            // One event this app can't read shouldn't cost the rest.
+            let step: Option<Option<http.SseEvent>> = try { .Some(parser.step(got.view_of(), mut at)?) } catch { _ => .None }
+            let .Some(maybe) = step else { continue }
+            let .Some(ev) = maybe else { break }
+            let told: Event = parse_event(ev.data) catch { _ => .Other }
+            if told is .Other { continue }
+            if news.send(.Told(move told)) is .Err(_) { return .Said(.None) }
+        }
+        got.clear()
+    }
+}

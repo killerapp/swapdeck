@@ -4,7 +4,7 @@ namespace swapdeck
 priv fn here() -> Target { Target { url: "http://swap.test", key: "" } }
 
 test "a pause llama-swap refuses says why" {
-    provide { http.Client.Stub(.empty()) } {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post("/api/models/pause", 200, "{}")
         assert perform(here(), .Pause) is .Done { fault: .None, .. }
         http.ClientStubCtrl.clear_routes()
