@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-pub const VERSION: str = "0.12.1"
+pub const VERSION: str = "0.13.0"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -10,6 +10,8 @@ Usage: swapdeck [--url URL] [--key-file PATH]
   --overlay         show only the overlay (Windows)
   --version         print the version
   --help            print this
+
+swapdeck gpu shares the graphics card between programs, without a window. See swapdeck gpu --help.
 
 Without options, swapdeck uses what was last saved in Settings. LLAMA_SWAP_API_KEY, if set, is used
 when there is no key file.
@@ -233,6 +235,8 @@ priv fn window_spec() -> ui.app.WindowSpec {
 pub fn main() -> u8 {
     provide { Strip, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, ui.WindowHost, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
+        // First, as the program it runs has options of its own.
+        if !args.is_empty() && args[0] == "gpu" { return swapdeck.gpu.command(args.slice(1, args.len()), std.path.join(settings_dir(), "gpu")) }
         if args.contains("--version") { let _ = try std.sys.Stdio.write_out("swapdeck $VERSION\n"); return 0 }
         let dir = settings_dir()
         if args.contains("--overlay") {

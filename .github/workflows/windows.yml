@@ -45,6 +45,7 @@ jobs:
       - run: blood build swapdeck.main -o swapdeck.exe
       - run: .\win\icon.ps1 swapdeck.exe
       - run: .\swapdeck.exe --version
+      - run: .\win\gpu_check.ps1 swapdeck.exe
       - name: Check that the icon is in it
         run: |
           Add-Type -AssemblyName System.Drawing

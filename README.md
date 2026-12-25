@@ -25,6 +25,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one. **Time** shows how long requests waited, read and wrote, the typical and slow answer, and how many of a drafter's guesses were kept.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
+- **`swapdeck gpu`** (early version) lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line and without a window. See [docs/gpu.md](docs/gpu.md).
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
 ![The models on disk, and whether each fits the card](docs/models.png)
@@ -126,6 +127,7 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `depot.blood` | downloading a llama.cpp build |
 | `spent.blood` | where the time of finished requests went |
 | `history.blood` | the usage history swapdeck keeps when asked to |
+| `gpu.blood`, `gpu_book.blood`, `gpu_outside.blood`, `gpu_command.blood` | `swapdeck gpu`: the rules, the files, who else is on the card, the commands |
 | `overlay.blood`, `win/overlay.c` | the Windows overlay |
 | `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
 | `view.blood` | the window |
