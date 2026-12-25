@@ -1,0 +1,444 @@
+/// The page where models are set up: what is typed there, the edits that makes of llama-swap's config
+/// file, and reading and writing that file. Nothing is written before a yes to the exact lines.
+namespace swapdeck
+
+/// What the person did on the page.
+pub enum ConfMsg {
+    EditFile(ui.FieldChange)
+    /// Use the config file typed in.
+    OpenFile
+    /// Go back to choosing the file.
+    OtherFile
+    Pick(str)
+    EditName(ui.FieldChange)
+    EditAliases(ui.FieldChange)
+    EditContext(ui.FieldChange)
+    EditLayers(ui.FieldChange)
+    /// 0 the file's default, 1 keep it loaded, 2 after a time.
+    Stay(u64)
+    EditStay(ui.FieldChange)
+    /// Start a new model with empty fields.
+    Add
+    /// Start a new model from files on this computer. `vision` may be empty.
+    AddFile { path: str, vision: str, id: str, name: str }
+    EditId(ui.FieldChange)
+    EditPath(ui.FieldChange)
+    EditVision(ui.FieldChange)
+    StopAdding
+    Remove
+    /// Show the lines that would change.
+    Review
+    /// Show what going back to the last backup would change.
+    Undo
+    /// Drop every edit that isn't saved.
+    Discard
+    Yes
+    No
+}
+
+/// The change on show, waiting for a yes.
+pub struct Review { pub title: str, pub verb: str, pub text: str, pub lines: Vec<DiffLine>, pub notes: Vec<str> }
+
+/// A copy of the config file from before one of swapdeck's changes.
+@derive(std.Eq)
+pub struct Backup { pub path: str, pub when: str }
+
+/// Whether llama-swap uses the file as it was last saved here.
+@derive(Copy, std.Eq)
+pub enum Applied { Unasked, Waiting, Done }
+
+/// What `main` should do with the file.
+pub enum Wish { Nothing, Read, ReadBackup, Write(str) }
+
+pub struct Conf {
+    /// Where llama-swap's config file is, or "" when nobody has said.
+    pub file: str = ""
+    /// `file` changed, so the settings need saving.
+    pub file_changed: bool = false
+    /// The file as last read. "" when it couldn't be, and then `trouble` says why.
+    pub text: str = ""
+    pub trouble: str = ""
+    /// The file with the edits made so far, and its models.
+    pub draft: str = ""
+    pub entries: Vec<Entry> = []
+    /// The `globalTTL` in it.
+    pub usual: u64 = 0
+    pub picked: str = ""
+    pub adding: bool = false
+    pub stay: u64 = 0
+    /// Why the last click did nothing.
+    pub wrong: str = ""
+    pub review: Option<Review> = .None
+    pub backup: Option<Backup> = .None
+    pub applied: Applied = .Unasked
+    /// llama-swap said that it reloads by itself when the file changes.
+    pub watched: bool = false
+    pub wish: Wish = .Nothing
+    pub file_field: ui.TextField = ui.TextField {}
+    pub name_field: ui.TextField = ui.TextField {}
+    pub aliases_field: ui.TextField = ui.TextField {}
+    pub context_field: ui.TextField = ui.TextField {}
+    pub layers_field: ui.TextField = ui.TextField {}
+    pub stay_field: ui.TextField = ui.TextField {}
+    pub id_field: ui.TextField = ui.TextField {}
+    pub path_field: ui.TextField = ui.TextField {}
+    pub vision_field: ui.TextField = ui.TextField {}
+}
+
+pub fn Conf.is_open(c: Conf) -> bool { c.file != "" && c.trouble == "" }
+
+/// Sets the file that was used last time, to be read when the window starts.
+pub fn Conf.start(mut c: Conf, file: str) {
+    c.file = file.clone()
+    c.file_field.set(file)
+    if file != "" { c.wish = .Read }
+}
+
+pub fn Conf.entry(c: Conf) -> Option<Entry> { c.entries.find({ e => e.id == c.picked }) }
+
+/// `90 s`, `10 min`, `2 h`: whichever says it in whole numbers.
+pub fn stay_text(seconds: u64) -> str {
+    if seconds % 60 != 0 || seconds == 0 { return "$seconds s" }
+    if seconds % 3600 != 0 { return "${seconds / 60} min" }
+    "${seconds / 3600} h"
+}
+
+/// Seconds from what `stay_text` writes. A number alone is minutes.
+pub fn read_stay(typed: str) -> Option<u64> {
+    let t = std.text.lower(typed.trim())
+    let n: u64 = 0
+    while n < t.len() && t.byte(n) >= '0' && t.byte(n) <= '9' { n += 1 }
+    let count = std.num.parse_u64(t[0..n]) catch { _ => return .None }
+    if count > 100_000_000 { return .None }
+    match t[n..t.len()].trim() {
+        "" | "m" | "min" | "minute" | "minutes" => .Some(count * 60)
+        "s" | "sec" | "second" | "seconds" => .Some(count)
+        "h" | "hour" | "hours" => .Some(count * 3600)
+        _ => .None
+    }
+}
+
+/// What is typed between the commas.
+priv fn names_in(typed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in typed.split(",") { if part.trim() != "" { out.push(part.trim().clone()) } }
+    out
+}
+
+/// Puts the picked model's settings in the fields.
+priv fn Conf.fill(mut c: Conf) {
+    let e = c.entry() ?? Entry { id: "" }
+    c.name_field.set(e.name)
+    c.aliases_field.set(std.text.join(e.aliases, ", "))
+    c.context_field.set(e.context)
+    c.layers_field.set(e.layers)
+    c.stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
+    c.stay_field.set(if e.ttl is .Some(n) && n > 0 { stay_text(n) } else { "" })
+}
+
+/// Makes `text` the file with the edits so far.
+priv fn Conf.redraft(mut c: Conf, text: str) fails { CantEdit } {
+    c.entries = entries_of(text)?
+    c.usual = default_ttl(text)
+    c.draft = text.clone()
+    if c.entry() == .None { c.picked = if c.entries.is_empty() { "" } else { c.entries[0].id.clone() } }
+    c.fill()
+}
+
+/// Takes in the file as it is on disk now.
+pub fn Conf.load(mut c: Conf, text: str) {
+    if c.trouble == "" && c.text == text && text != "" { return }
+    let lost = c.draft != c.text
+    c.text = text.clone()
+    c.trouble = ""
+    c.redraft(text) catch { CantEdit { why } => { c.trouble = "swapdeck can't read this file: $why"; c.entries = []; c.draft = text.clone() } }
+    if lost { c.review = .None; c.wrong = "The file was changed by something else, so the edits here that weren't saved are gone." }
+}
+
+pub fn Conf.unread(mut c: Conf, why: str) {
+    c.trouble = why.clone()
+    c.text = ""; c.draft = ""
+    c.entries = []
+    c.review = .None
+}
+
+priv fn is_count(typed: str) -> bool {
+    if typed == "" { return false }
+    for i in 0..typed.len() { if typed.byte(i) < '0' || typed.byte(i) > '9' { return false } }
+    true
+}
+
+priv fn check_context(typed: str) fails { CantEdit } {
+    if !is_count(typed) { fail CantEdit { why: "The context length is a number of tokens, such as 32768." } }
+}
+
+priv fn check_layers(typed: str) fails { CantEdit } {
+    if !is_count(typed) && typed != "auto" && typed != "all" { fail CantEdit { why: "GPU layers is a number, auto or all." } }
+}
+
+/// The draft with what is in the fields now. Only what differs from the draft is touched.
+priv fn typed_in(c: Conf) -> str fails { CantEdit } {
+    let .Some(e) = c.entry() else { return c.draft.clone() }
+    let out = c.draft.clone()
+    let name = c.name_field.value.trim()
+    if name != e.name { out = with_name(out, e.id, name)? }
+    let aliases = names_in(c.aliases_field.value)
+    if aliases != names_in(std.text.join(e.aliases, ", ")) { out = with_aliases(out, e.id, aliases)? }
+    let ttl: Option<u64> = match c.stay {
+        0 => .None
+        1 => .Some(0)
+        _ => {
+            let .Some(n) = read_stay(c.stay_field.value) else { fail CantEdit { why: "Write the time as 10 min, 2 h or 90 s." } }
+            if n == 0 { fail CantEdit { why: "To never unload it, choose Keep loaded." } }
+            .Some(n)
+        }
+    }
+    if ttl != e.ttl { out = with_ttl(out, e.id, ttl)? }
+    let context = c.context_field.value.trim()
+    if context != e.context { check_context(context)?; out = with_option(out, e.id, .Context, context)? }
+    let layers = c.layers_field.value.trim()
+    if layers != e.layers { check_layers(layers)?; out = with_option(out, e.id, .Layers, layers)? }
+    let bad = clash(entries_of(out)?)
+    if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
+    out
+}
+
+/// The draft with the new model in the fields.
+priv fn typed_new(c: Conf) -> str fails { CantEdit } {
+    let m = NewModel {
+        id: c.id_field.value.trim().clone(), name: c.name_field.value.trim().clone(), path: c.path_field.value.trim().clone()
+        vision: c.vision_field.value.trim().clone(), context: c.context_field.value.trim().clone(), layers: c.layers_field.value.trim().clone()
+    }
+    if m.id == "" { fail CantEdit { why: "Give the model a name that clients ask for." } }
+    if m.path == "" { fail CantEdit { why: "Say where the model's file is." } }
+    if c.entries.find({ e => e.id == m.id }) is .Some(_) { fail CantEdit { why: "There is a model called ${m.id} already." } }
+    if m.context != "" { check_context(m.context)? }
+    if m.layers != "" { check_layers(m.layers)? }
+    let out = with_model(c.draft, m, c.picked)?
+    let bad = clash(entries_of(out)?)
+    if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
+    out
+}
+
+/// What the person should know before saying yes.
+priv fn notes_on(d: Deck, after: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = d.conf
+    let old = entries_of(c.text) catch { _ => [] }
+    let new = entries_of(after) catch { _ => [] }
+    let works: Vec<str> = []
+    for e in new { works.push(e.id.clone()); for a in e.aliases { works.push(a.clone()) }; for a in e.also { works.push(a.clone()) } }
+    for e in old {
+        let gone: Vec<str> = []
+        let stays: Vec<str> = []
+        if !works.contains(e.id) { gone.push(e.id.clone()) }
+        for a in e.aliases {
+            if !works.contains(a) { gone.push(a.clone()) }
+            else if new.find({ n => n.id == e.id && n.also.contains(a) }) is .Some(_) { stays.push(a.clone()) }
+        }
+        if !gone.is_empty() { out.push("Clients that ask for ${std.text.join(gone, ", ")} will get an error.") }
+        if !stays.is_empty() { out.push("${std.text.join(stays, ", ")} will still work, because the file has settings for it under setParamsByID.") }
+        if new.find({ n => n.id == e.id }) is .Some(n) {
+            let was = std.num.parse_u64(e.context) catch { _ => 0 }
+            let is_now = std.num.parse_u64(n.context) catch { _ => 0 }
+            if was > 0 && is_now > was { out.push("${e.id}: a longer context takes more of the card's memory. swapdeck can't tell whether it fits.") }
+        }
+    }
+    let up = d.models.filter { m => m.is_up() }.len()
+    let cut = if d.flights.is_empty() { "" } else { " and cut off ${plural(d.flights.len(), "running request", "running requests")}" }
+    if c.watched { if up > 0 { out.push("llama-swap reloads as soon as this is saved. That will unload every model$cut.") } }
+    else { out.push("llama-swap reads the file when it starts, so restart it afterwards. Only one started with -watch-config picks changes up by itself${if cut == "" { "" } else { ", and that would unload every model$cut" }}.") }
+    out
+}
+
+priv fn propose(mut d: Deck, title: str, verb: str, text: str) {
+    let lines = diff(d.conf.text, text)
+    if lines.is_empty() { d.conf.wrong = "Nothing is different from the file."; return }
+    let notes = notes_on(d, text)
+    d.conf.review = .Some(Review { title: title.clone(), verb: verb.clone(), text: text.clone(), lines, notes })
+}
+
+priv fn Conf.begin(mut c: Conf, id: str, name: str, path: str, vision: str) {
+    c.adding = true
+    c.id_field.set(id)
+    c.name_field.set(name)
+    c.path_field.set(path)
+    c.vision_field.set(vision)
+    c.context_field.set("")
+    c.layers_field.set("")
+}
+
+/// Keeps what is in the fields as part of the draft. False when it can't be, and `wrong` says why.
+priv fn Conf.keep(mut c: Conf) -> bool {
+    if c.adding { return true }
+    let text = typed_in(c) catch { CantEdit { why } => { c.wrong = why; return false } }
+    if text != c.draft { c.redraft(text) catch { CantEdit { why } => { c.wrong = why; return false } } }
+    true
+}
+
+pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
+    d.conf.wrong = ""
+    match move msg {
+        .EditFile(x) => { let _ = d.conf.file_field.apply_change(x) }
+        .OpenFile => {
+            // Explorer's "Copy as path" adds quotes.
+            let file = d.conf.file_field.value.trim().replace("\"", "")
+            if file == "" { return }
+            d.conf = Conf { watched: d.conf.watched }
+            d.conf.start(file)
+            d.conf.file_changed = true
+        }
+        .OtherFile => {
+            let file = d.conf.file.clone()
+            d.conf = Conf { watched: d.conf.watched }
+            d.conf.file_field.set(file)
+            d.conf.file_changed = true
+        }
+        .Pick(id) => {
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            d.conf.picked = id
+            d.conf.fill()
+        }
+        .EditName(x) => { let _ = d.conf.name_field.apply_change(x) }
+        .EditAliases(x) => { let _ = d.conf.aliases_field.apply_change(x) }
+        .EditContext(x) => { let _ = d.conf.context_field.apply_change(x) }
+        .EditLayers(x) => { let _ = d.conf.layers_field.apply_change(x) }
+        .Stay(n) => d.conf.stay = n
+        .EditStay(x) => { let _ = d.conf.stay_field.apply_change(x) }
+        .Add => if d.conf.keep() { d.conf.begin("", "", "", "") }
+        .AddFile { path, vision, id, name } => {
+            d.page = .Models
+            if d.conf.keep() { d.conf.begin(id, name, path, vision) }
+        }
+        .EditId(x) => { let _ = d.conf.id_field.apply_change(x) }
+        .EditPath(x) => { let _ = d.conf.path_field.apply_change(x) }
+        .EditVision(x) => { let _ = d.conf.vision_field.apply_change(x) }
+        .StopAdding => { d.conf.adding = false; d.conf.fill() }
+        .Remove => {
+            let id = d.conf.picked.clone()
+            let text = without_model(d.conf.draft, id) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Remove $id?", "Remove", text)
+        }
+        .Review => {
+            if d.conf.adding {
+                let text = typed_new(d.conf) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+                propose(mut d, "Add ${d.conf.id_field.value.trim()}?", "Add", text)
+            } else if d.conf.keep() {
+                let text = d.conf.draft.clone()
+                propose(mut d, "Save these changes?", "Save", text)
+            }
+        }
+        .Undo => d.conf.wish = .ReadBackup
+        .Discard => {
+            d.conf.adding = false
+            let text = d.conf.text.clone()
+            d.conf.redraft(text) catch { CantEdit { why } => d.conf.wrong = why }
+        }
+        .Yes => if std.mem.replace(mut d.conf.review, .None) is .Some(r) { d.conf.wish = .Write(r.text) }
+        .No => d.conf.review = .None
+    }
+}
+
+/// Whether anything on the page differs from the file.
+pub fn Conf.is_edited(c: Conf) -> bool {
+    if c.adding || c.draft != c.text { return true }
+    let e = c.entry() ?? return false
+    let stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
+    c.name_field.value != e.name || c.aliases_field.value != std.text.join(e.aliases, ", ") || c.stay != stay
+        || (c.stay == 2 && read_stay(c.stay_field.value) != e.ttl) || c.context_field.value != e.context || c.layers_field.value != e.layers
+}
+
+/// Notices in llama-swap's log what became of a changed file.
+pub fn note_config(mut d: Deck, line: str) {
+    if line.contains("watching configuration for changes") { d.conf.watched = true }
+    if d.conf.applied != .Waiting { return }
+    if line.trim_end().ends_with("configuration reloaded") { d.conf.applied = .Done }
+    let at = line.find("failed to reload config: ") catch { _ => return }
+    d.fault = "llama-swap didn't take the new file and goes on with the old one: ${line[at + 25..line.len()].trim()}"
+}
+
+// The disk.
+
+priv const MARK: str = "-swapdeck"
+
+priv fn file_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' || path.byte(i) == '\\' { from = i + 1 } }
+    path[from..path.len()].clone()
+}
+
+/// `20261225-143005`, in the time where the person is.
+priv fn stamp(at: i64) -> str {
+    let t = std.time.utc(std.time.Timestamp { ns: at * 1_000_000_000 })
+    "${t.date.year}${two(t.date.month.to_i64())}${two(t.date.day.to_i64())}-${two(t.time.hour.to_i64())}${two(t.time.minute.to_i64())}${two(t.time.second.to_i64())}"
+}
+
+/// The newest copy swapdeck made of `file`.
+priv fn last_backup(file: str) -> Option<Backup> needs { std.sys.Fs } {
+    let name = "${file_name(file)}.bak-"
+    let folder = file[0..file.len() - file_name(file).len()].clone()
+    let best = ""
+    let look_in = if folder == "" { "." } else { folder.clone() }
+    for f in std.sys.Fs.list(look_in) catch { _ => return .None } {
+        // Its time in the name puts the newest last.
+        if f.name.starts_with(name) && f.name.ends_with(MARK) && f.name.len() == name.len() + 15 + MARK.len() && f.name > best { best = f.name.clone() }
+    }
+    if best == "" { return .None }
+    let s = best[name.len()..name.len() + 15]
+    let month = std.num.parse_u64(s[4..6]) catch { _ => return .None }
+    let day = std.num.parse_u64(s[6..8]) catch { _ => return .None }
+    if month == 0 || month > 12 { return .None }
+    .Some(Backup { path: "$folder$best", when: "${s[9..11]}:${s[11..13]} on $day ${MONTHS[month - 1]}" })
+}
+
+/// Reads or writes the config file when the page asked for it.
+pub fn turn_file(mut d: Deck) needs { std.sys.Fs } {
+    match std.mem.replace(mut d.conf.wish, .Nothing) {
+        .Nothing => {}
+        .Read => read_file(mut d.conf)
+        .ReadBackup => {
+            read_file(mut d.conf)
+            let .Some(b) = d.conf.backup else { return }
+            let text = std.sys.Fs.read_text(b.path) catch { _ => { d.conf.wrong = "Can't read ${b.path}"; return } }
+            propose(mut d, "Go back to the file from ${b.when}?", "Go back", text)
+        }
+        .Write(text) => write_file(mut d, text)
+    }
+}
+
+priv fn read_file(mut c: Conf) needs { std.sys.Fs } {
+    if c.file == "" { return }
+    let text = std.sys.Fs.read_text(c.file) catch {
+        std.sys.IoError { .. } => { c.unread("Can't read ${c.file}"); return }
+        std.Malformed { .. } => { c.unread("${c.file} isn't a text file"); return }
+    }
+    c.load(text)
+    c.backup = last_backup(c.file)
+}
+
+priv fn write_file(mut d: Deck, text: str) needs { std.sys.Fs } {
+    // Someone may have edited it since, by hand or from another window.
+    let now = std.sys.Fs.read_text(d.conf.file) catch { _ => { d.conf.wrong = "Nothing was saved: can't read ${d.conf.file}"; return } }
+    if now != d.conf.text {
+        d.conf.load(now)
+        d.conf.wrong = "Nothing was saved. The file was changed by something else in the meantime, and this is how it is now."
+        return
+    }
+    let at = d.wall + d.zone
+    let copy = "${d.conf.file}.bak-${stamp(at)}$MARK"
+    try {
+        while std.sys.Fs.exists(copy)? { at += 1; copy = "${d.conf.file}.bak-${stamp(at)}$MARK" }
+        std.sys.write_text(copy, now)?
+    } catch { _ => { d.conf.wrong = "Nothing was saved: can't make a copy of the file next to it."; return } }
+    // Written through a link, so the link stays.
+    let failed = try { std.sys.write_text(std.sys.Fs.resolve(d.conf.file)?, text)?; false } catch { _ => true }
+    if failed { d.conf.wrong = "The file couldn't be saved. A copy from before is in $copy"; return }
+    let added = if d.conf.adding { d.conf.id_field.value.trim().clone() } else { "" }
+    d.conf.adding = false
+    d.conf.draft = d.conf.text.clone()
+    if added != "" { d.conf.picked = added }
+    d.conf.load(text)
+    d.conf.backup = last_backup(d.conf.file)
+    d.conf.applied = .Waiting
+}

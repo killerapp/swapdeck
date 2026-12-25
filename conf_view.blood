@@ -1,0 +1,187 @@
+/// The page where models are set up, and the change it shows before saving.
+namespace swapdeck
+
+pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let c = d.conf
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        heading(mut v, "Models")
+        v.space()
+        if c.is_open() {
+            if c.backup is .Some(b) { button(mut v, "undo", "Go back to ${b.when}", .Ghost, false, .Conf(.Undo)) }
+            if !c.adding { button(mut v, "add", "Add a model", .Secondary, false, .Conf(.Add)) }
+        }
+    }
+    if c.applied == .Waiting {
+        let text = match d.link {
+            .Down { .. } => "Saved. llama-swap isn't answering now. If it won't start with the new file, go back to the one before."
+            _ => if c.watched { "Saved. llama-swap is about to reload." } else { "Saved, but not in use yet: restart llama-swap to use it." }
+        }
+        banner(mut v, "waiting", amber(), text, "", false, .Conf(.No))
+    } else if c.applied == .Done {
+        banner(mut v, "done", green(), "Saved, and llama-swap uses it.", "", false, .Conf(.No))
+    }
+    if c.wrong != "" { banner(mut v, "wrong", rose(), c.wrong, "", false, .Conf(.No)) }
+    if !c.is_open() { choose_file(c, mut v); return }
+    v.row("both", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        model_list(c, mut v)
+        v.scroll("side", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+            let st = panel(mut v)
+            v.col("form", ui.Box { gap: 5.0, style: st }) { mut v =>
+                if c.adding { new_form(c, mut v) } else if c.entry() is .Some(e) { edit_form(c, e, mut v) } else {
+                    v.text("none", "This file has no models yet.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                }
+            }
+            v.row("file", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("path", c.file, .Fill, .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                button(mut v, "other", "Use another file", .Ghost, false, .Conf(.OtherFile))
+            }
+        }
+    }
+}
+
+priv fn choose_file(c: Conf, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("choose", ui.Box { max_w: 620.0, gap: 6.0, style: st }) { mut v =>
+        if c.trouble != "" { v.text_box("trouble", "${c.trouble}.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+        field(mut v, "file", "Where llama-swap's config file is", c.file_field, "The file llama-swap was started with, often config.yaml. It has to be on this computer. swapdeck changes it only when you save, shows you the lines first, and keeps a copy.", { move x => .EditFile(move x) })
+        v.row("go", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle {}, DARK, .Conf(.OpenFile))
+        }
+    }
+}
+
+priv fn model_list(c: Conf, mut v: ui.View<Msg>) {
+    let t = theme()
+    let old = if c.draft == c.text { c.entries.clone() } else { entries_of(c.text) catch { _ => [] } }
+    v.scroll("list", ui.Box { w: .Fixed(210.0), h: .Fill, gap: 2.0 }) { mut v =>
+        for i in 0..c.entries.len() {
+            let e = c.entries[i]
+            let here = !c.adding && e.id == c.picked
+            let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
+            let st = v.style(ui.Style {
+                bg: .Some(bg), hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) }), pressed_bg: .Some(t.border), radius: 6.0
+            })
+            v.stack_ix(i, ui.Box { h: .Fixed(44.0) }) { mut v =>
+                v.button_box("pick", "", .Fill, .Fill, st, .Conf(.Pick(e.id.clone())))
+                v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title_text(e))
+                v.row("over", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+                        cell(mut v, "name", title_text(e), .Fill, ink(mut v, 13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if here { t.text } else { t.muted }))
+                        cell(mut v, "id", e.id, .Fill, ink(mut v, 11.0, ui.FACE_MONO, t.subtle))
+                    }
+                    // Edited, and not saved yet.
+                    if !old.contains(e) { dot(mut v, "edited", amber()) }
+                }
+            }
+        }
+    }
+}
+
+priv fn title_text(e: Entry) -> str { if e.name == "" { e.id.clone() } else { e.name.clone() } }
+
+priv fn field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, help: str, send: |move ui.FieldChange| -> ConfMsg) {
+    let t = theme()
+    v.col(key, ui.Box { gap: 5.0, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+        v.text("label", label, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+        let st = field_style(mut v, "typed", f.value == "")
+        v.text_field("typed", label, f, .{ style: st }, { move c => .Conf(send(move c)) })
+        if help != "" { v.text_box("help", help, .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)) }
+    }
+}
+
+/// Two fields side by side.
+priv fn pair(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.grid(key, ui.Box { gap: 14.0 }, [ui.GridTrack.Fr(1.0), .Fr(1.0)]) { mut v => body(mut v) }
+}
+
+priv fn edit_form(c: Conf, e: Entry, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.row("title", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        v.text("id", e.id, ink(mut v, 15.0, ui.FACE_SEMIBOLD, t.text))
+        if e.engine != "" { ui.kit.badge(mut v, "engine", e.engine, .Neutral, DARK) }
+    }
+    field(mut v, "name", "Shown as", c.name_field, "", { move x => .EditName(move x) })
+    field(mut v, "aliases", "Also answers to", c.aliases_field, "Other names clients can ask for, with commas between them.", { move x => .EditAliases(move x) })
+    if e.engine == "llama.cpp" {
+        pair(mut v, "engine_options") { mut v =>
+            field(mut v, "context", "Context length", c.context_field, if e.context == "" { "Not set, so llama.cpp decides." } else { "In tokens." }, { move x => .EditContext(move x) })
+            field(mut v, "layers", "GPU layers", c.layers_field, if e.layers == "" { "Not set, so llama.cpp decides." } else { "How much of it runs on the card. 99 means all." }, { move x => .EditLayers(move x) })
+        }
+    }
+    v.text("stay_label", "Unload after no requests for", ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+    v.row("stay", ui.Box { gap: 14.0, align: .Center, h: .Fixed(36.0) }) { mut v =>
+        let usual = if c.usual == 0 { "Usual (never)" } else { "Usual (${stay_text(c.usual)})" }
+        choices(mut v, "which", [usual, "Keep loaded", "A time"], c.stay, { n => .Conf(.Stay(n)) })
+        if c.stay == 2 {
+            let st = field_style(mut v, "time", c.stay_field.value == "")
+            v.text_field("time", "Time, such as 10 min", c.stay_field, .{ w: .Fixed(120.0), style: st }, { move x => .Conf(.EditStay(move x)) })
+        }
+    }
+    v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        let edited = c.is_edited()
+        ui.kit.button(mut v, "review", "Review changes", ui.kit.ButtonStyle { disabled: !edited }, DARK, .Conf(.Review))
+        if edited { ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Discard)) }
+        v.space()
+        ui.kit.button(mut v, "remove", "Remove model", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Remove))
+    }
+}
+
+priv fn new_form(c: Conf, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.row("title", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => v.text("words", "Add a model", ink(mut v, 15.0, ui.FACE_SEMIBOLD, t.text)) }
+    field(mut v, "path", "Model file", c.path_field, "The full path of a .gguf file. It will run on llama.cpp.", { move x => .EditPath(move x) })
+    field(mut v, "vision", "Vision file", c.vision_field, "Only for a model that can see pictures. Its name often starts with mmproj.", { move x => .EditVision(move x) })
+    pair(mut v, "names") { mut v =>
+        field(mut v, "id", "Name for clients", c.id_field, "What apps ask for, such as my-model.", { move x => .EditId(move x) })
+        field(mut v, "name", "Shown as", c.name_field, "May stay empty.", { move x => .EditName(move x) })
+    }
+    pair(mut v, "engine_options") { mut v =>
+        field(mut v, "context", "Context length", c.context_field, "Empty lets llama.cpp decide.", { move x => .EditContext(move x) })
+        field(mut v, "layers", "GPU layers", c.layers_field, "Empty lets llama.cpp decide.", { move x => .EditLayers(move x) })
+    }
+    v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+        ui.kit.button(mut v, "review", "Review", ui.kit.ButtonStyle {}, DARK, .Conf(.Review))
+        ui.kit.button(mut v, "stop", "Cancel", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.StopAdding))
+    }
+}
+
+/// The lines that would change, over everything else until a yes or a no.
+pub fn conf_review(r: Review, mut v: ui.View<Msg>) {
+    let t = theme()
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56)) })
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(20.0)
+    })
+    v.col("conf_review", ui.Box { w: .Fill, h: .Fill, style: scrim, align: .Center, justify: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(760.0), h: .Hug, gap: 12.0, style: st }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Conf(.No))
+            v.text("title", r.title, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+            let well = v.style(ui.Style { bg: .Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
+            let tall = std.num.min(r.lines.len(), 14).to_f32() * 18.0 + 16.0
+            v.scroll("lines", ui.Box { h: .Fixed(tall), style: well }) { mut v =>
+                for i in 0..r.lines.len() {
+                    let l = r.lines[i]
+                    let color = if l.added { green() } else { rose() }
+                    v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                        let mono = ink(mut v, 11.5, ui.FACE_MONO, color)
+                        v.text_box("at", "${l.at}", .Fixed(34.0), .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                        v.text_box("sign", if l.added { "+" } else { "-" }, .Fixed(10.0), .Fixed(18.0), mono)
+                        cell(mut v, "text", l.text, .Fill, mono)
+                    }
+                }
+            }
+            for i in 0..r.notes.len() {
+                v.row_at("note", i, ui.Box { }) { mut v => v.text_box("words", r.notes[i], .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)) }
+            }
+            v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, DARK, .Conf(.No))
+                ui.kit.button(mut v, "yes", r.verb, ui.kit.ButtonStyle { kind: .Danger }, DARK, .Conf(.Yes))
+            }
+        }
+    }
+}

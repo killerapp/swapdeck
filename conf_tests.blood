@@ -1,0 +1,178 @@
+namespace swapdeck
+
+/// A config with the things people do in theirs: macros, comments everywhere, anchors, both kinds of list.
+priv const CONF: str = r#"# My models. Keep this comment.
+globalTTL: 3600   # an hour
+
+macros:
+  engine: 'C:/llama/llama-server.exe'
+  dir: 'D:/models'
+
+models:
+  "small":
+    name: "Small one"   # shown to people
+    # tested: 32K fits
+    cmd: |
+      ${engine}
+      --host 127.0.0.1 --port ${PORT}
+      # -c 1024 was too little
+      -m ${dir}/small.gguf
+      --jinja -ngl 99 -c 32768 -np 1
+    ttl: 600
+    metadata:
+      family: tiny
+      context_length: 32768   # clients read this
+    aliases:
+      # the old name
+      - "little"
+      - tiny           # used by a script
+    filters:
+      setParamsByID:
+        "${MODEL_ID}": &calm
+          temperature: 0.2
+        "little": *calm
+        "${MODEL_ID}:hot":
+          temperature: 1.5
+
+
+  # The big one needs the whole card.
+  big:
+    cmd: llama-server --port ${PORT} -m "D:/my models/big.gguf"
+    aliases: [large, "huge"]
+
+  other:
+    cmd: |
+      python -m vllm.entrypoints.openai.api_server --port ${PORT} -c 5
+
+hooks:
+  on_startup:
+    preload: [big]
+"#
+
+priv fn refused(why: str, part: str) -> bool { why.contains(part) }
+
+/// Every comment of `before` that is no longer in `after`.
+priv fn lost_notes(before: str, after: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in before.split("\n") {
+        let at = l.find("#") catch { _ => continue }
+        let note = l[at..l.len()].trim()
+        if !after.contains(note) { out.push(note.clone()) }
+    }
+    out
+}
+
+test "reads the models of a config" {
+    let e = entries_of(CONF)?
+    assert e.map({ m => m.id.clone() }) == ["small", "big", "other"]
+    assert e[0] == Entry {
+        id: "small", name: "Small one", aliases: ["little", "tiny"], also: ["small:hot"], ttl: .Some(600)
+        engine: "llama.cpp", context: "32768", layers: "99"
+    }
+    assert e[1].aliases == ["large", "huge"] && e[1].ttl == .None && e[1].context == ""
+    // Only llama.cpp's options are read as llama.cpp's.
+    assert e[2].engine == "vLLM" && e[2].context == ""
+    assert default_ttl(CONF) == 3600
+}
+
+test "a new context size also reaches the clients' number" {
+    let now = with_option(CONF, "small", .Context, "65536")?
+    assert now == CONF.replace("-c 32768", "-c 65536").replace("context_length: 32768", "context_length: 65536")
+    // Setting it back gives the same file, byte for byte.
+    assert with_option(now, "small", .Context, "32768")? == CONF
+}
+
+test "an option that isn't there goes after the command" {
+    let now = with_option(CONF, "big", .Layers, "40")?
+    assert now == CONF.replace("big.gguf\"\n", "big.gguf\" -ngl 40\n")
+    let quoted_cmd = "models:\n  a:\n    cmd: \"llama-server -m a.gguf\" # note\n"
+    assert with_option(quoted_cmd, "a", .Context, "8192")? == "models:\n  a:\n    cmd: \"llama-server -m a.gguf -c 8192\" # note\n"
+}
+
+test "names and times change in place" {
+    let now = with_name(CONF, "small", "The \"small\" one")?
+    assert now == CONF.replace("\"Small one\"", r#""The \"small\" one""#)
+    assert entries_of(now)?[0].name == "The \"small\" one"
+    assert with_name(CONF, "big", "Big")? == CONF.replace("  big:\n", "  big:\n    name: \"Big\"\n")
+    assert with_ttl(CONF, "small", .Some(0))? == CONF.replace("ttl: 600", "ttl: 0")
+    assert with_ttl(CONF, "small", .None)? == CONF.replace("    ttl: 600\n", "")
+    assert with_ttl(CONF, "big", .Some(60))? == CONF.replace("big.gguf\"\n", "big.gguf\"\n    ttl: 60\n")
+}
+
+test "aliases come and go around the comments" {
+    let now = with_aliases(CONF, "small", ["tiny", "wee"])?
+    assert now == CONF.replace("      - \"little\"\n", "").replace("# used by a script\n", "# used by a script\n      - \"wee\"\n")
+    let none = with_aliases(CONF, "small", [])?
+    assert entries_of(none)?[0].aliases.is_empty() && none.contains("# the old name")
+    assert entries_of(with_aliases(none, "small", ["x"])?)?[0].aliases == ["x"]
+    assert with_aliases(CONF, "big", ["large"])? == CONF.replace("[large, \"huge\"]", "[\"large\"]")
+    assert entries_of(with_aliases(CONF, "other", ["o"])?)?[2].aliases == ["o"]
+}
+
+test "a removed model takes only its own lines" {
+    let now = without_model(CONF, "small")?
+    assert entries_of(now)?.len() == 2
+    assert now.contains("# My models.") && now.contains("# The big one needs the whole card.") && !now.contains("tested")
+    let last = without_model("models:\n  a:\n    cmd: x\n\n  b:\n    cmd: y\n", "b")?
+    assert last == "models:\n  a:\n    cmd: x\n"
+}
+
+test "a model something else needs isn't removed" {
+    let why = try { let _ = without_model(CONF, "big")?; "" } catch { CantEdit { why } => why }
+    assert refused(why, "named under hooks")
+    let shared = "models:\n  a:\n    cmd: x\n    env: &e [A=1]\n  b:\n    cmd: y\n    env: *e\n"
+    let also = try { let _ = without_model(shared, "a")?; "" } catch { CantEdit { why } => why }
+    assert also != ""
+}
+
+test "an added model starts with the same program" {
+    let now = with_model(CONF, NewModel { id: "new", name: "New", path: r"D:\my models\new.gguf", vision: "/m/eyes.gguf", context: "8192" }, "")?
+    assert now.contains("  \"new\":\n    name: \"New\"\n    cmd: |\n      \u{24}{engine}\n      --host 127.0.0.1 --port \u{24}{PORT}\n      -m \"D:/my models/new.gguf\"\n      --mmproj /m/eyes.gguf\n      -c 8192\n\nhooks:")
+    let e = entries_of(now)?
+    assert e.len() == 4 && e[3].engine == "llama.cpp" && e[3].context == "8192"
+    assert lost_notes(CONF, now).is_empty()
+    assert without_model(now, "new")? == CONF
+    for start in ["", "models:\n", "logLevel: info", "logLevel: info\n"] {
+        assert entries_of(with_model(start, NewModel { id: "a", path: "a.gguf" }, "")?)?.len() == 1
+    }
+}
+
+test "Windows line ends stay" {
+    let dos = CONF.replace("\n", "\r\n")
+    let now = with_option(dos, "small", .Context, "4096")?
+    now = with_aliases(now, "small", ["tiny", "wee"])?
+    now = with_name(now, "big", "Big")?
+    now = with_ttl(now, "big", .Some(5))?
+    now = with_option(now, "big", .Layers, "7")?
+    now = with_model(now, NewModel { id: "new", path: "n.gguf" }, "")?
+    assert now.split("\n").len() == now.split("\r\n").len()
+    assert lost_notes(CONF, now).is_empty()
+    let e = entries_of(now)?
+    assert e[0].context == "4096" && e[1].name == "Big" && e[1].ttl == .Some(5) && e[1].layers == "7" && e.len() == 4
+}
+
+test "what can't be edited safely is refused" {
+    // The command comes from somewhere else in the file.
+    let shared = "models:\n  a:\n    cmd: &c llama-server -m a.gguf\n  b:\n    cmd: *c\n"
+    let why = try { let _ = with_option(shared, "b", .Context, "1")?; "" } catch { CantEdit { why } => why }
+    assert refused(why, "by hand")
+    let flow = "models: {a: {cmd: llama-server, name: x}}\n"
+    let also = try { let _ = with_name(flow, "a", "y")?; "" } catch { CantEdit { why } => why }
+    assert refused(also, "by hand")
+    let broken = try { let _ = entries_of("models:\n  a: [\n")?; "" } catch { CantEdit { why } => why }
+    assert broken.starts_with("line ")
+}
+
+test "names that would clash are caught" {
+    assert clash(entries_of(CONF)?) == ""
+    assert refused(clash(entries_of(with_aliases(CONF, "big", ["small"])?)?), "there is a model called small")
+    assert refused(clash(entries_of(with_aliases(CONF, "big", ["small:hot"])?)?), "already belongs to small")
+    assert clash([Entry { id: "a", aliases: ["b", "b"] }]) == "b is listed twice"
+}
+
+test "a diff shows the lines that differ" {
+    assert diff("a\nb\nc\nd", "a\nB\nc\nd\ne") == [
+        DiffLine { at: 2, added: false, text: "b" }, DiffLine { at: 2, added: true, text: "B" }, DiffLine { at: 5, added: true, text: "e" }
+    ]
+    assert diff("a\nb", "a\nb").is_empty()
+}

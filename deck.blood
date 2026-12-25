@@ -3,7 +3,7 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Models, Analytics, Activity, Logs, Settings }
 
 pub enum Link {
     Connecting
@@ -54,6 +54,8 @@ pub enum Msg {
     Forget
     /// Turn the overlay on or off.
     Overlay
+    /// Something on the page where models are set up.
+    Conf(ConfMsg)
 }
 
 pub struct Deck {
@@ -127,6 +129,8 @@ pub struct Deck {
     pub torn: bool = false
     pub keep_changed: bool = false
     pub forget: bool = false
+    /// llama-swap's config file, and the edits to it.
+    pub conf: Conf = Conf {}
     /// Jobs for `main` to send.
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
@@ -204,7 +208,12 @@ pub fn tidy_url(typed: str) -> str {
 
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
-        .Open(p) => d.page = p
+        .Open(p) => {
+            // The file may have changed since it was last looked at.
+            if p == .Models && d.conf.file != "" { d.conf.wish = .Read }
+            d.page = p
+        }
+        .Conf(m) => on_conf(mut d, move m)
         .Load(id) => d.send(.Load(id))
         .Unload(id) => {
             let n = d.flying(id)
@@ -322,6 +331,8 @@ pub fn hear(mut d: Deck, move news: News) {
     match move news {
         .Up => {
             d.link = .Live
+            // It has started since the file was saved.
+            if d.conf.applied == .Waiting { d.conf.applied = .Done }
             d.send(.FetchCards)
             d.send(.FetchRows)
             d.send(.FetchGauges(0))
@@ -363,7 +374,7 @@ pub fn hear(mut d: Deck, move news: News) {
             .Flights(f) => hear_flights(mut d, f)
             .Finished => { d.send(.FetchRows); d.usage_stale = true }
             .Log(l) => {
-                if l.source == "proxy" { for line in l.data.lines() { note_pause(mut d, plain(line)) } }
+                if l.source == "proxy" { for line in l.data.lines() { note_pause(mut d, plain(line)); note_config(mut d, plain(line)) } }
                 if d.hold {
                     add_log(mut d.held, l)
                     trim_logs(mut d.held)

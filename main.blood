@@ -16,7 +16,7 @@ when there is no key file.
 """
 
 @derive(std.Json)
-pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false }
+pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub config_file: str = "" }
 
 priv struct BadUse { why: str }
 
@@ -91,7 +91,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }
 
-priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep } }
+priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, config_file: d.conf.file.clone() } }
 
 /// The key to send (Windows editors can put a byte order mark in front), and why there isn't one if the file can't be read.
 pub fn read_key(file: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
@@ -171,6 +171,12 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             changed = true
         }
         write_history(mut d, dir)
+        turn_file(mut d)
+        if d.conf.file_changed {
+            d.conf.file_changed = false
+            let why = save_settings(dir, settings_of(d))
+            if why != "" { d.fault = why }
+        }
         if d.overlay_flip {
             d.overlay_flip = false
             let done = if Strip.alive() != 0 { Strip.stop() } else { Strip.start() }
@@ -206,6 +212,7 @@ pub fn main() -> u8 {
         Strip.hush()
         let d = Deck.start(s.url, s.key_file)
         d.keep = s.keep_history
+        d.conf.start(s.config_file)
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0
         // It was left on, so bring it back.
