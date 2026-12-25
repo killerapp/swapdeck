@@ -8,7 +8,7 @@ namespace swapdeck.gpu
 @std.Json(deny_unknown_fields: true)
 pub struct Card { pub id: str, pub name: str = "", pub memory: u64
     /// Memory that jobs sharing the card leave alone, for the desktop and for estimates that are a bit off.
-    pub spare: u64 = 1024
+    pub spare: u64 = 2048
 }
 
 /// What a kind of job usually needs. A job can say otherwise for itself.
@@ -32,6 +32,28 @@ pub struct Kind { pub name: str
     pub quiet: i64 = 0
 }
 
+/// What a llama-swap model needs while it's loaded.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct SwapModel { pub name: str
+    /// MiB. 0 means unknown, so nothing else runs while it's loaded.
+    pub memory: u64 = 0
+    /// How busy it keeps the card while it answers.
+    pub load: u64 = 100
+}
+
+/// The llama-swap that uses the card too.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Swap { pub url: str, pub key_file: str = "", pub models: Vec<SwapModel> = []
+    /// The card it uses. "" is the first.
+    pub card: str = ""
+    /// Seconds without a request after which a model is reported as idle.
+    pub idle: i64 = 60
+    /// Seconds a loaded model is expected to stay, for working out when others may start.
+    pub stays: i64 = 600
+}
+
 @derive(std.Json, std.Eq)
 @std.Json(deny_unknown_fields: true)
 pub struct Rules { pub cards: Vec<Card>, pub kinds: Vec<Kind> = []
@@ -43,6 +65,9 @@ pub struct Rules { pub cards: Vec<Card>, pub kinds: Vec<Kind> = []
     pub notice: i64 = 300
     /// Events kept for later reading.
     pub keep_events: u64 = 5000
+    pub llama_swap: Option<Swap> = .None
+    /// A folder that other programs create to take the whole card and remove to give it back. "" is none.
+    pub turn_folder: str = ""
 }
 
 /// A job that holds the card, waits for it, or has booked it. Times are unix seconds.
@@ -66,9 +91,14 @@ pub struct Turn {
     pub told_next: bool = false
     /// The waiting turn it was asked to make room for, or 0.
     pub pause_for: u64 = 0
+    /// llama-swap loaded more than fits beside it.
+    pub crowded: bool = false
 }
 
 pub fn Turn.holds(t: Turn) -> bool { t.since >= 0 }
+
+/// Whether it should stop at its next pause point.
+pub fn Turn.should_pause(t: Turn) -> bool { t.pause_for != 0 || t.crowded && t.gives_way }
 
 pub fn Turn.name(t: Turn) -> str { if t.job == "" { t.project.clone() } else { "${t.project}: ${t.job}" } }
 
@@ -76,8 +106,8 @@ pub fn Turn.name(t: Turn) -> str { if t.job == "" { t.project.clone() } else { "
 @derive(std.Json, std.Eq)
 pub struct Event {
     pub number: u64, pub at: i64
-    /// `asked`, `next`, `granted`, `quiet`, `alive`, `overrunning`, `pause`, `finished`, `failed`, `cancelled`,
-    /// `expired`, or whatever a program announced for itself.
+    /// `asked`, `next`, `granted`, `quiet`, `alive`, `overrunning`, `pause`, `crowded`, `finished`, `failed`,
+    /// `cancelled`, `expired`, those of gpu_outside.blood, or whatever a program announced for itself.
     pub what: str
     pub card: str = "", pub turn: u64 = 0, pub project: str = "", pub job: str = "", pub kind: str = "", pub text: str = ""
 }
@@ -93,6 +123,7 @@ pub struct Book {
     /// The events file in use and how much of it counts. Anything after that is from a command that
     /// was cut off before it could save the rest.
     pub events_file: u64 = 0, pub events_size: u64 = 0, pub events_kept: u64 = 0
+    pub outside: Outside = Outside {}
 }
 
 /// When a waiting turn should start. `at` is -1 if it never fits the card.
@@ -128,6 +159,12 @@ pub fn Rules.fault(r: Rules) -> str {
         if k.load > 100 || k.expected <= 0 || k.longest < 0 || k.quiet < 0 { return "kind ${k.name} has a load over 100 or a time that can't be" }
         seen.push(k.name.clone())
     }
+    if r.llama_swap is .Some(w) {
+        if !w.url.starts_with("http://") { return "llama_swap needs a url that starts with http://" }
+        if w.card != "" && r.card_of(w.card) is .None { return "llama_swap names a card that isn't there" }
+        if w.idle <= 0 || w.stays <= 0 { return "llama_swap's idle and stays must be above 0" }
+        for m in w.models { if m.load > 100 { return "llama_swap's model ${m.name} has a load over 100" } }
+    }
     ""
 }
 
@@ -144,7 +181,7 @@ pub fn admit(r: Rules, mut t: Turn) fails { Refused } {
 
 /// A stretch of time in which part of a card is taken.
 @derive(Copy)
-priv struct Taken { from: i64, to: i64, memory: u64, load: u64, alone: bool }
+pub struct Taken { pub from: i64, pub to: i64, pub memory: u64, pub load: u64, pub alone: bool }
 
 /// Whether `t` fits beside `taken` at every moment from `at` on.
 priv fn fits(c: Card, t: Turn, taken: Vec<Taken>, at: i64) -> bool {
@@ -188,8 +225,8 @@ pub fn waiting(b: Book, card: str) -> Vec<Turn> {
 
 /// When each waiting turn should start, in the order they are served. Each takes the earliest time
 /// that leaves alone everyone before it, so a small job slips into a gap but never puts off a big one.
-pub fn plan(c: Card, b: Book, now: i64) -> Vec<Start> {
-    let taken: Vec<Taken> = []
+pub fn plan(r: Rules, c: Card, b: Book, now: i64) -> Vec<Start> {
+    let taken = taken_outside(r, c, b, now)
     for t in b.turns { if t.card == c.id && t.holds() { taken.push(taken_by(t, now)) } }
     let out: Vec<Start> = []
     for t in waiting(b, c.id) {
@@ -238,7 +275,7 @@ pub fn settle(r: Rules, mut b: Book, now: i64) -> Vec<Event> {
 }
 
 priv fn hand_out(r: Rules, c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
-    let starts = plan(c, b, now)
+    let starts = plan(r, c, b, now)
     let next = -1i64
     for s in starts { if s.at > now && (next < 0 || s.at < next) { next = s.at } }
     for s in starts {
@@ -253,11 +290,27 @@ priv fn hand_out(r: Rules, c: Card, mut b: Book, now: i64, mut news: Vec<Event>)
             note(mut news, now, "next", b.turns[i], "expected in ${span_text(s.at - now)}")
         }
     }
-    make_room(c, mut b, now, mut news)
+    make_room(r, c, mut b, now, mut news)
+    note_crowding(r, c, mut b, now, mut news)
+}
+
+/// Tells the jobs on the card when llama-swap has loaded more than fits beside them.
+priv fn note_crowding(r: Rules, c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
+    let memory: u64 = 0
+    let alone = false
+    let others = taken_outside(r, c, b, now)
+    for x in others { memory += x.memory; alone = alone || x.alone }
+    for t in b.turns { if t.card == c.id && t.holds() { memory += t.memory; alone = alone || t.alone } }
+    let tight = !others.is_empty() && (alone || memory > c.memory - c.spare)
+    for t in mut b.turns {
+        if t.card != c.id || !t.holds() { continue }
+        if tight && !t.crowded { note(mut news, now, "crowded", t, "${b.outside.text()} is on the card too") }
+        t.crowded = tight
+    }
 }
 
 /// Asks jobs that give way to stop at their next pause point, if that lets a more important one start.
-priv fn make_room(c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
+priv fn make_room(r: Rules, c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
     // The one it was for may have left.
     for i in 0..b.turns.len() {
         let who = b.turns[i].pause_for
@@ -268,7 +321,7 @@ priv fn make_room(c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
     let line = waiting(b, c.id)
     let .Some(first) = line.get_cloned(0) else { return }
     if first.start_at > now { return }
-    let staying: Vec<Taken> = []
+    let staying = taken_outside(r, c, b, now)
     let leaving: Vec<u64> = []
     for i in 0..b.turns.len() {
         let t = b.turns[i]

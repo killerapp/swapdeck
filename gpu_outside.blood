@@ -1,0 +1,185 @@
+/// What uses the card without asking here: llama-swap's models, and programs that take turns by
+/// creating a folder. Commands look at both when they look at the book.
+namespace swapdeck.gpu
+
+/// A model llama-swap has on the card.
+@derive(std.Json, std.Eq)
+pub struct Loaded { pub name: str, pub ready: bool = false, pub busy: bool = false, pub used_at: i64 = 0, pub told_idle: bool = false }
+
+/// What was last seen.
+@derive(std.Json, std.Eq)
+pub struct Outside { pub models: Vec<Loaded> = []
+    /// Someone paused llama-swap, which is how some programs take the card.
+    pub paused: bool = false
+    /// Why llama-swap can't be asked, although it answers. What it has loaded is unknown then.
+    pub trouble: str = ""
+    /// When llama-swap was last asked.
+    pub asked_at: i64 = 0
+    /// The other programs' folder was made by swapdeck, for the jobs that hold the card.
+    pub folder_ours: bool = false
+    /// Who else has that folder, or "".
+    pub folder_theirs: str = ""
+}
+
+/// llama-swap's own account of itself at one moment.
+@derive(std.Eq)
+pub struct Seen { pub at: i64, pub models: Vec<Loaded> = [], pub paused: bool = false, pub trouble: str = "" }
+
+pub fn Outside.text(o: Outside) -> str {
+    if o.folder_theirs != "" { return o.folder_theirs.clone() }
+    if o.trouble != "" { return "llama-swap (${o.trouble})" }
+    if o.paused { return "whoever paused llama-swap" }
+    std.text.join(o.models.map({ m => m.name.clone() }), ", ")
+}
+
+/// What others have of card `c`, as far as is known.
+pub fn taken_outside(r: Rules, c: Card, b: Book, now: i64) -> Vec<Taken> {
+    let out: Vec<Taken> = []
+    let o = b.outside
+    // Nobody says for how long.
+    if o.folder_theirs != "" { out.push(Taken { from: now, to: now + r.notice + 60, memory: 0, load: 0, alone: true }) }
+    let .Some(w) = r.llama_swap else { return out }
+    if w.card != "" && w.card != c.id || w.card == "" && r.cards[0].id != c.id { return out }
+    let to = now + w.stays
+    if o.paused || o.trouble != "" { out.push(Taken { from: now, to, memory: 0, load: 0, alone: true }) }
+    for m in o.models {
+        let memory: u64 = 0
+        let load: u64 = 100
+        for k in w.models { if k.name == m.name { memory = k.memory; load = k.load } }
+        // An idle model takes memory but leaves the card's time to others.
+        out.push(Taken { from: now, to, memory, load: if m.busy { load } else { 0 }, alone: memory == 0 })
+    }
+    out
+}
+
+priv fn tell_of(mut news: Vec<Event>, now: i64, what: str, name: str) { news.push(Event { number: 0, at: now, what: what.clone(), job: name.clone(), project: "llama-swap" }) }
+
+/// Takes in what llama-swap said, unless something newer is known, and tells what changed.
+pub fn take_in(w: Swap, mut b: Book, s: Seen, now: i64, mut news: Vec<Event>) {
+    if s.at < b.outside.asked_at { return }
+    b.outside.asked_at = s.at
+    if s.trouble != b.outside.trouble && s.trouble != "" { tell_of(mut news, now, "llama-swap-trouble", s.trouble) }
+    b.outside.trouble = s.trouble.clone()
+    // What it had before is the best guess until it answers again.
+    if s.trouble != "" { return }
+    if s.paused != b.outside.paused { tell_of(mut news, now, if s.paused { "llama-swap-paused" } else { "llama-swap-resumed" }, "") }
+    b.outside.paused = s.paused
+    let old = std.mem.replace(mut b.outside.models, [])
+    for m in s.models {
+        let n = m.clone()
+        n.used_at = now
+        let before = old.find_index({ x => x.name == m.name })
+        if before is .Some(i) {
+            if !m.busy && !old[i].busy && m.ready == old[i].ready { n.used_at = old[i].used_at; n.told_idle = old[i].told_idle }
+            if m.ready && !old[i].ready { tell_of(mut news, now, "model-loaded", m.name) }
+        } else { tell_of(mut news, now, if m.ready { "model-loaded" } else { "model-loading" }, m.name) }
+        if n.ready && !n.busy && !n.told_idle && now - n.used_at >= w.idle { n.told_idle = true; tell_of(mut news, now, "model-idle", m.name) }
+        b.outside.models.push(n)
+    }
+    for x in old { if !s.models.any({ m => m.name == x.name }) { tell_of(mut news, now, "model-unloaded", x.name) } }
+}
+
+/// Puts together what the first messages of llama-swap's event stream say.
+pub fn seen_in(at: i64, models: Vec<swapdeck.Model>, flights: Vec<swapdeck.Flight>, paused: bool) -> Seen {
+    let s = Seen { at, paused }
+    for m in models {
+        // A model on another server has no state.
+        if m.state == "" || m.state == "stopped" || m.state == "shutdown" { continue }
+        s.models.push(Loaded { name: m.id.clone(), ready: m.state == "ready", busy: flights.any({ f => f.model == m.id }) })
+    }
+    s
+}
+
+/// Asks llama-swap what it has loaded, which requests run and whether it's paused. It says all three when
+/// its event stream opens. One that isn't running has nothing loaded.
+pub fn look_at_swap(w: Swap, at: i64) -> Seen needs { std.sys.Fs, std.sys.Env, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    let (key, why) = swapdeck.read_key(w.key_file)
+    if why != "" { return Seen { at, trouble: why } }
+    try {
+        let req = http.ClientRequest.new(.Get, "${w.url}/api/events").with_timeout(http.ClientTimeout { connect_ms: 1_000, headers_ms: 2_000, total_ms: 4_000, idle_ms: 2_000 })
+        if key != "" { req = req.with_bearer(key) catch { _ => return Seen { at, trouble: "the API key has characters that can't be sent" } } }
+        let s = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+        defer http.HttpStream.close(move s)
+        if !s.is_ok() { return Seen { at, trouble: "it answered ${s.status()}" } }
+        let parser = http.SseParser.new()
+        let models: Option<Vec<swapdeck.Model>> = .None
+        let paused: Option<bool> = .None
+        let flights: Option<Vec<swapdeck.Flight>> = .None
+        while models is .None || paused is .None || flights is .None {
+            let .Some(ev) = s.next_sse(mut parser)? else { return Seen { at, trouble: "it closed the connection" } }
+            match swapdeck.parse_event(ev.data)? {
+                .Models(m) => models = .Some(m)
+                .Paused(p) => paused = .Some(p.all)
+                // Without running requests the list is left out.
+                .Flights(f) => if f.operation == "snapshot" { flights = .Some(f.requests ?? []) }
+                _ => {}
+            }
+        }
+        seen_in(at, models ?? [], flights ?? [], paused ?? false)
+    } catch {
+        std.json.Bad { .. } => Seen { at, trouble: "its answer didn't make sense" }
+        e => {
+            let said = swapdeck.explain(e)
+            if e is .Request { kind: .Connect { .. }, .. } { Seen { at } } else { Seen { at, trouble: said } }
+        }
+    }
+}
+
+/// The file swapdeck puts in the shared folder, for people and programs that look inside.
+priv const NOTE: str = "swapdeck-gpu.txt"
+
+/// Who has the shared folder. `ours` if swapdeck made it for the turns kept in `dir`, also when that
+/// command was cut off before it could write so in the book.
+pub fn look_at_folder(folder: str, dir: str, mut o: Outside) needs { std.sys.Fs } {
+    o.folder_theirs = ""
+    let there = std.sys.Fs.exists(folder) catch { std.sys.IoError { .. } => { o.folder_theirs = "nobody can tell who, as $folder can't be read"; return } }
+    if !there { o.folder_ours = false; return }
+    let note = std.sys.Fs.read_text(std.path.join(folder, NOTE)) catch { _ => "" }
+    o.folder_ours = note.contains("turns in $dir\n")
+    if !o.folder_ours { o.folder_theirs = "whoever made ${folder}${said_in(folder)}" }
+}
+
+/// The first line of the first file in the folder, which is where programs say who they are.
+priv fn said_in(folder: str) -> str needs { std.sys.Fs } {
+    let list = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return "" }
+    for f in list {
+        let text = std.sys.Fs.read_text(std.path.join(folder, f.name)) catch { _ => continue }
+        for line in text.lines() {
+            let said = line.trim()
+            if said != "" { return " (${said[..said.floor_char_boundary(std.num.min(said.len(), 120))]})" }
+        }
+    }
+    ""
+}
+
+/// Makes the shared folder. Only one program can, so whoever does has the card.
+priv fn take_folder(folder: str, dir: str, who: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.create_dir_mode(folder, 0o777) catch { std.sys.IoError { .. } => return false }
+    std.sys.write_text(std.path.join(folder, NOTE), "$who, through swapdeck gpu\nturns in $dir\n") catch {
+        // Without the note it would look like someone else's for ever.
+        std.sys.IoError { .. } => { let _ = try std.sys.Fs.remove_tree(folder); return false }
+    }
+    true
+}
+
+/// Settles the book, with the shared folder made before the first job gets the card and removed after the last.
+pub fn settle_with_folder(r: Rules, dir: str, mut b: Book, now: i64) -> Vec<Event> needs { std.sys.Fs } {
+    if r.turn_folder == "" { return settle(r, mut b, now) }
+    look_at_folder(r.turn_folder, dir, mut b.outside)
+    let before = b.clone()
+    let news = settle(r, mut b, now)
+    let first = b.turns.find_index({ t => t.holds() })
+    if first is .Some(i) && !b.outside.folder_ours && b.outside.folder_theirs == "" {
+        if take_folder(r.turn_folder, dir, b.turns[i].name()) { b.outside.folder_ours = true; return news }
+        // Someone was faster, or the folder can't be made: nobody gets the card this time.
+        b = before
+        look_at_folder(r.turn_folder, dir, mut b.outside)
+        if b.outside.folder_theirs == "" { b.outside.folder_theirs = "nobody, but ${r.turn_folder} can't be made" }
+        return settle(r, mut b, now)
+    }
+    if first is .None && b.outside.folder_ours {
+        std.sys.Fs.remove_tree(r.turn_folder) catch { std.sys.IoError { .. } => return news }
+        b.outside.folder_ours = false
+    }
+    news
+}

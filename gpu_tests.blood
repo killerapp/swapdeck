@@ -28,7 +28,7 @@ priv fn has(b: Book, id: u64) -> bool {
 }
 
 priv fn start_of(b: Book, id: u64, now: i64) -> i64 {
-    for s in plan(rules().cards[0], b, now) { if s.id == id { return s.at } }
+    for s in plan(rules(), rules().cards[0], b, now) { if s.id == id { return s.at } }
     -2
 }
 
@@ -231,7 +231,7 @@ test "every order of jobs keeps within the card" {
             for x in b.turns { if x.holds() { memory += x.memory; load += x.load; count += 1; alone = alone || x.alone } }
             assert (alone && count == 1) || (!alone && memory <= 23_000 && load <= 100)
             // Nobody waits for ever.
-            for s in plan(rules().cards[0], b, now) { assert s.at > now }
+            for s in plan(rules(), rules().cards[0], b, now) { assert s.at > now }
         }
     }
 }
@@ -264,7 +264,112 @@ test "settings that can't work are refused" {
     assert Rules { cards: [Card { id: "0", memory: 5_000 }], kinds: [Kind { name: "a", load: 101 }] }.fault() != ""
     // A misspelled setting is an error, not a default.
     assert try { std.json.decode<Rules>(r#"{"cards":[{"id":"0","memory":5000,"sparee":1}]}"#)?; false } catch { _ => true }
-    assert try { std.json.decode<Rules>(r#"{"cards":[{"id":"0","memory":5000}]}"#)?.cards[0].spare } catch { _ => 0 } == 1_024
+    assert try { std.json.decode<Rules>(r#"{"cards":[{"id":"0","memory":5000}]}"#)?.cards[0].spare } catch { _ => 0 } == 2_048
+}
+
+/// Rules with a llama-swap whose model "chat" needs 12000 MiB. What "odd" needs isn't known.
+priv fn shared() -> Rules {
+    let r = rules()
+    r.llama_swap = .Some(Swap { url: "http://swap.test", models: [SwapModel { name: "chat", memory: 12_000 }] })
+    r
+}
+
+priv fn saw(mut b: Book, now: i64, models: Vec<Loaded>, paused: bool) -> Vec<Event> {
+    let news: Vec<Event> = []
+    let .Some(w) = shared().llama_swap else { return news }
+    take_in(w, mut b, Seen { at: now, models: models.clone(), paused }, now, mut news)
+    for e in settle(shared(), mut b, now) { news.push(e.clone()) }
+    news
+}
+
+test "llama-swap's models take their part of the card" {
+    let b = Book {}
+    assert words(saw(mut b, 0, [Loaded { name: "chat" }], false)) == "model-loading 0"
+    let big = add_shared(mut b, job("big", 12_000, 40, 100), 1)
+    let small = add_shared(mut b, job("small", 9_000, 50, 100), 1)
+    let alone = add_shared(mut b, job("alone", 0, 0, 100), 1)
+    assert has(b, small) && !has(b, big) && !has(b, alone)
+    assert words(saw(mut b, 2, [Loaded { name: "chat", ready: true, busy: true }], false)) == "model-loaded 0"
+    // While it answers, the card is busy.
+    assert !has(b, add_shared(mut b, job("more", 100, 10, 10), 3))
+    assert saw(mut b, 4, [Loaded { name: "chat", ready: true }], false).any({ e => e.what == "granted" })
+    assert words(saw(mut b, 63, [Loaded { name: "chat", ready: true }], false)) == ""
+    assert words(saw(mut b, 64, [Loaded { name: "chat", ready: true }], false)) == "model-idle 0"
+    assert words(saw(mut b, 65, [Loaded { name: "chat", ready: true }], false)) == ""
+    // Older news than what is known changes nothing.
+    assert words(saw(mut b, 60, [], false)) == "" && b.outside.models.len() == 1
+    assert words(saw(mut b, 70, [], false)) == "model-unloaded 0, granted $big, next $alone"
+}
+
+priv fn add_shared(mut b: Book, move t: Turn, now: i64) -> u64 {
+    let news: Vec<Event> = []
+    t.asked_at = now
+    t.seen_at = now
+    let id = ask(shared(), mut b, move t, mut news) catch { Refused { .. } => 0 }
+    settle(shared(), mut b, now)
+    id
+}
+
+test "a model nobody knows, a pause and a silent llama-swap keep the card from others" {
+    let b = Book {}
+    saw(mut b, 0, [Loaded { name: "odd", ready: true }], false)
+    let a = add_shared(mut b, job("a", 100, 10, 100), 0)
+    assert !has(b, a) && b.outside.text() == "odd"
+    assert words(saw(mut b, 5, [], true)) == "llama-swap-paused 0, model-unloaded 0" && !has(b, a)
+    let .Some(w) = shared().llama_swap else { assert false; return }
+    let news: Vec<Event> = []
+    take_in(w, mut b, Seen { at: 6, trouble: "it answered 401" }, 6, mut news)
+    settle(shared(), mut b, 6)
+    assert words(news) == "llama-swap-trouble 0" && !has(b, a)
+    assert words(saw(mut b, 7, [], false)) == "llama-swap-resumed 0, granted $a"
+}
+
+test "jobs hear when llama-swap loads more than fits beside them" {
+    let b = Book {}
+    let film = job("film", 12_000, 50, 1_000)
+    film.gives_way = true
+    let a = add_shared(mut b, move film, 0)
+    assert words(saw(mut b, 5, [Loaded { name: "chat" }], false)) == "model-loading 0, crowded $a"
+    assert b.turns[0].should_pause() && words(saw(mut b, 6, [Loaded { name: "chat" }], false)) == ""
+    saw(mut b, 7, [], false)
+    assert !b.turns[0].should_pause()
+}
+
+test "takes the folder other programs use for turns, and leaves theirs alone" {
+    provide { std.sys.Host } {
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let r = rules()
+            r.turn_folder = "$root/turn"
+            let b = Book {}
+            std.sys.Fs.make_dir_all(r.turn_folder)?
+            std.sys.write_text("$root/turn/owner.txt", "\n film studio, until 6\nmore")?
+            let news: Vec<Event> = []
+            let id = ask(r, mut b, job("a", 9_000, 50, 100), mut news)?
+            let next = ask(r, mut b, job("b", 9_000, 50, 100), mut news)?
+            settle_with_folder(r, root, mut b, 1)
+            assert !has(b, id) && b.outside.text().contains("(film studio, until 6)")
+            assert std.sys.Fs.read_text("$root/turn/owner.txt")?.contains("film studio")
+            std.sys.Fs.remove_tree(r.turn_folder)?
+            settle_with_folder(r, root, mut b, 2)
+            assert has(b, id) && has(b, next) && b.outside.folder_ours && std.sys.Fs.exists(r.turn_folder)?
+            // A command that was cut off right after making the folder still knows it as its own.
+            b.outside.folder_ours = false
+            settle_with_folder(r, root, mut b, 3)
+            assert b.outside.folder_ours && b.outside.folder_theirs == ""
+            give_back(mut b, id, 4, false, "", mut news)
+            settle_with_folder(r, root, mut b, 4)
+            assert std.sys.Fs.exists(r.turn_folder)?
+            give_back(mut b, next, 5, false, "", mut news)
+            settle_with_folder(r, root, mut b, 5)
+            assert !std.sys.Fs.exists(r.turn_folder)? && !b.outside.folder_ours
+            // Where the folder can't be made, nobody starts.
+            r.turn_folder = "$root/not/there"
+            let last = ask(r, mut b, job("c", 9_000, 50, 100), mut news)?
+            settle_with_folder(r, root, mut b, 6)
+            assert !has(b, last)
+        })?; true } catch { _ => false }
+        assert fine
+    }
 }
 
 /// Puts one event of its own in the folder.
