@@ -10,7 +10,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let b = d.builds
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
-        heading(mut v, "Engines")
+        models_views(d, mut v)
         v.space()
         button(mut v, "look", "Look again", .Ghost, false, .Builds(.Look))
     }

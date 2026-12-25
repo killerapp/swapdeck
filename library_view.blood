@@ -3,9 +3,8 @@ namespace swapdeck
 
 priv fn library_page(d: Deck, mut v: ui.View<Msg>) {
     let l = d.library
-    v.row("top", ui.Box { gap: 14.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
-        heading(mut v, "Library")
-        choices(mut v, "view", ["On this computer", "Find models"], if l.finding { 1 } else { 0 }, { n => .Library(.Finding(n == 1)) })
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        models_views(d, mut v)
         v.space()
         if !l.finding && l.root != "" { button(mut v, "scan", if l.scanning { "Looking" } else { "Look again" }, .Ghost, l.scanning, .Library(.Scan)) }
     }

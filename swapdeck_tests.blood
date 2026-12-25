@@ -115,10 +115,21 @@ test "command line wins over saved settings" {
     assert bad
 }
 
+test "Models opens where it was left" {
+    let d = live()
+    on(mut d, .View(1))
+    assert d.page == .Library && d.library.finding
+    on(mut d, .View(3))
+    on(mut d, .Open(.Live))
+    assert d.models_page == .Engines
+    on(mut d, .View(0))
+    assert d.page == .Library && !d.library.finding
+}
+
 /// Draws every page in every connection state without a window.
 test "every page draws" {
     for state in 0..3 {
-        for page in [Page.Live, .Models, .Analytics, .Activity, .Library, .Logs, .Settings] {
+        for page in [Page.Live, .Library, .Models, .Engines, .Analytics, .Activity, .Logs, .Settings] {
             let d = live()
             d.page = page
             d.gauges = Gauges { name: "card", now: 9_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 8_000, value: 2.0 }] }

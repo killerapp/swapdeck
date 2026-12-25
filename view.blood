@@ -171,12 +171,10 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         // out of here, such as one model's settings, is opened from another page.
         let pages: [(str, Page)] = [
             ("Live", .Live)
-            ("Models", .Models)
+            ("Models", if d.page.is_models() { d.page } else { d.models_page })
             ("Analytics", .Analytics)
             ("Activity", .Activity)
-            ("Library", .Library)
             ("Logs", .Logs)
-            ("Engines", .Engines)
             ("Settings", .Settings)
         ]
         for i in 0..pages.len {
@@ -246,6 +244,14 @@ priv fn notices(d: Deck, mut v: ui.View<Msg>) {
 priv fn heading(mut v: ui.View<Msg>, text: str) {
     let st = ink(mut v, 20.0, ui.FACE_SEMIBOLD, theme().text)
     v.text("heading", text, st)
+}
+
+/// The heading of the pages under Models, with the way from one to the next.
+priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
+    heading(mut v, "Models")
+    v.spacer("gap", .Fixed(6.0), .Fill)
+    let at = match d.page { .Models => 2, .Engines => 3, _ => if d.library.finding { 1 } else { 0 } }
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", "Engines"], at, { n => .View(n) })
 }
 
 priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {

@@ -3,7 +3,10 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Models, Analytics, Activity, Library, Logs, Engines, Settings }
+pub enum Page { Live, Library, Models, Engines, Analytics, Activity, Logs, Settings }
+
+/// The pages that share "Models" in the sidebar.
+pub fn Page.is_models(p: Page) -> bool { p == .Library || p == .Models || p == .Engines }
 
 pub enum Link {
     Connecting
@@ -27,6 +30,8 @@ pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order) }
 /// What the person did.
 pub enum Msg {
     Open(Page)
+    /// Show one of the views of Models: files here, finding more, setting up, engines.
+    View(u64)
     Load(str)
     Unload(str)
     Cancel(str)
@@ -63,6 +68,8 @@ pub enum Msg {
 
 pub struct Deck {
     pub page: Page = .Live
+    /// The page of Models that was open last.
+    pub models_page: Page = .Library
     pub link: Link = .Connecting
     pub url: str = ""
     pub key_file: str = ""
@@ -226,10 +233,15 @@ pub fn tidy_url(typed: str) -> str {
 
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
+        .View(n) => {
+            if n < 2 { d.library.finding = n == 1 }
+            on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else { .Engines }))
+        }
         .Open(p) => {
             // The file may have changed since it was last looked at.
             if (p == .Models || p == .Library || p == .Engines) && d.conf.file != "" { d.conf.wish = .Read }
             if p == .Engines { d.builds.look = true }
+            if d.page.is_models() { d.models_page = d.page }
             d.page = p
             if p == .Library { d.scan_library() }
         }

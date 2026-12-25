@@ -485,6 +485,8 @@ pub fn fetch_file(site: Site, url: str, place: str, size: u64, sha: str, tell: |
     if size_at(part) != size { return .Failed("${site.name} sent a file of the wrong size. Delete it and download it again") }
     if sha != "" {
         let hash = hash_of(part, size, tell) ?? return .Stopped
+        // A virus scanner can hold a new file for a moment. That is no reason to throw it away.
+        if hash == "" { return .Failed("Can't read the finished download to check it. What is here is kept") }
         if hash != std.text.lower(sha) {
             // Going on from here would never make it right.
             std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => {} }
