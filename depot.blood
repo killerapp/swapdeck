@@ -1,5 +1,5 @@
 /// Fetches a llama.cpp build from its releases on GitHub into a folder of its own. It touches no build
-/// that is already there and changes no model: the person switches those one at a time afterwards.
+/// that is already there and changes no model: the person moves those afterwards.
 namespace swapdeck
 
 /// A build to fetch: where it goes and the files that make it up.
@@ -58,7 +58,7 @@ pub fn Order.question(o: Order) -> Question {
     let list = std.text.join(o.files.map { f => "${f.name} (${size_text(f.size)})" }, " and ")
     Question {
         title: "Download llama.cpp b${o.number}?"
-        body: "$list from github.com/ggml-org/llama.cpp. swapdeck checks what arrives against GitHub's SHA-256 and unpacks it into a new folder, ${o.dir}. No model changes until you switch it."
+        body: "$list from github.com/ggml-org/llama.cpp. swapdeck checks what arrives against GitHub's SHA-256 and unpacks it into a new folder, ${o.dir}. No model changes until you move it."
         verb: "Download"
         step: .Fetch(o.clone())
     }
@@ -94,7 +94,8 @@ pub fn hear_depot(mut b: Builds, news: DepotNews) {
         .Moving(h) => b.haul = .Some(h.clone())
         .Ended { number, whole, fault } => {
             b.haul = .None
-            b.told = if whole { "b$number is here. No model uses it until you switch one above." } else { fault.clone() }
+            b.told = if whole { "b$number is here. No model uses it until you move it." } else { fault.clone() }
+            b.arrived = if whole { number } else { 0 }
             b.look = true
         }
     }
