@@ -85,12 +85,12 @@ priv struct RunningPage { running: Option<Vec<RunningWire>> = .None }
 
 /// What a running model runs on.
 @derive(std.Eq)
-pub struct Engine { pub model: str, pub name: str }
+pub struct Engine { pub model: str, pub name: str, pub cmd: str = "" }
 
 pub fn parse_engines(text: str) -> Vec<Engine> fails { std.json.Bad } {
     let out: Vec<Engine> = []
     for r in std.json.decode<RunningPage>(text)?.running ?? [] {
-        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd) })
+        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd), cmd: r.cmd.clone() })
     }
     out
 }

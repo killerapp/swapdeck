@@ -3,7 +3,7 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Analytics, Activity, Library, Logs, Settings }
 
 pub enum Link {
     Connecting
@@ -22,7 +22,7 @@ pub enum Measure { Written, Read, Requests, Speed }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget }
+pub enum Step { Ask(Job), Forget, Library(HubJob) }
 
 /// What the person did.
 pub enum Msg {
@@ -54,6 +54,7 @@ pub enum Msg {
     Forget
     /// Turn the overlay on or off.
     Overlay
+    Library(LibraryMsg)
 }
 
 pub struct Deck {
@@ -127,6 +128,7 @@ pub struct Deck {
     pub torn: bool = false
     pub keep_changed: bool = false
     pub forget: bool = false
+    pub library: Library = Library {}
     /// Jobs for `main` to send.
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
@@ -204,7 +206,10 @@ pub fn tidy_url(typed: str) -> str {
 
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
-        .Open(p) => d.page = p
+        .Open(p) => {
+            d.page = p
+            if p == .Library { d.scan_library() }
+        }
         .Load(id) => d.send(.Load(id))
         .Unload(id) => {
             let n = d.flying(id)
@@ -277,6 +282,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 match q.step {
                     .Ask(job) => d.send(job.clone())
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
+                    .Library(job) => d.library.out.push(job.clone())
                 }
             }
         }
@@ -300,6 +306,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.usage_stale = true
         }
         .Overlay => d.overlay_flip = true
+        .Library(m) => on_library(mut d, move m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."
