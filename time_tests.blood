@@ -1,0 +1,129 @@
+/// The analytics' time view.
+namespace swapdeck
+
+priv fn timed(id: u64, at: str, model: str, took: u64, read: i64, write: i64) -> Row {
+    Row {
+        id, timestamp: at.clone(), model: model.clone(), resp_status_code: 200, duration_ms: took
+        tokens: Tokens { input_tokens: 10, output_tokens: 20, prompt_ms: read, decode_ms: write, draft_tokens: 40, draft_acc_tokens: 10 }
+    }
+}
+
+test "splits a request's time" {
+    // What a test llama-swap said of a request that had to load its model first.
+    let page = parse_rows(r#"{"data":[{"id":1,"timestamp":"2026-12-24T12:00:00Z","model":"a","resp_status_code":200,"duration_ms":8263,"tokens":{"input_tokens":5000,"output_tokens":150,"cache_tokens":1000,"prompt_ms":2000,"decode_ms":2000,"draft_tokens":200,"draft_acc_tokens":90}}]}"#) catch { _ => { assert false; return } }
+    let .Some(s) = saved_of(page[0]).spent() else { assert false; return }
+    assert s.wait_ms == 4_263.0 && s.read_ms == 2_000.0 && s.write_ms == 2_000.0
+    assert s.wait_text() == "52%" && s.draft_text() == "45%" && took_text(s.slow_ms) == "8.2 s"
+}
+
+test "leaves out requests whose time says nothing" {
+    let at = "2026-12-24T12:00:00Z"
+    let old = saved_of(timed(1, at, "a", 0, 100, 500))
+    assert old.spent() is .None
+    let failed = timed(2, at, "a", 900, 100, 500)
+    failed.resp_status_code = 503
+    assert saved_of(failed).spent() is .None
+    // No speeds at all: both parts would be the whole time.
+    assert saved_of(timed(3, at, "a", 900, -1, -1)).spent() is .None
+    // An answer read whole from the cache, with no writing speed: the whole time would count as writing.
+    let cached = timed(6, at, "a", 900, -1, -1)
+    cached.tokens.cache_tokens = 10
+    assert saved_of(cached).spent() is .None
+    let cut = Row { id: 4, timestamp: at.clone(), resp_status_code: 200, duration_ms: 900 }
+    assert saved_of(cut).spent() is .None
+    let blank = timed(5, at, "a", 700, 100, 500)
+    blank.tokens.draft_tokens = -1; blank.tokens.draft_acc_tokens = -1
+    let .Some(s) = saved_of(blank).spent() else { assert false; return }
+    assert s.drafted == 0 && s.draft_text() == "–"
+}
+
+test "finds the typical and the slow answer" {
+    let s = Spent {}
+    let each: Vec<i64> = []
+    for i in 0..100 { each.push(100 - i.to_i64()) }
+    s.rank(each)
+    assert s.typical_ms == 50 && s.slow_ms == 95
+    let one = Spent {}
+    one.rank([7])
+    assert one.typical_ms == 7 && one.slow_ms == 7
+}
+
+priv fn asked(d: Deck) -> bool { d.out.any { j => j is .FetchHistory { .. } } }
+
+test "reads the times itself when no history is kept, and lets go of them" {
+    let d = live()
+    d.wall = seconds_of("2026-12-24T12:30:00Z")
+    on(mut d, .Chart(.Time))
+    assert asked(d) && d.usage is .None
+    // A late answer about the totals isn't what is on show.
+    hear(mut d, .Usage { span: d.span, model: "", usage: Usage {} })
+    assert d.usage is .None
+    hear(mut d, .History([timed(2, "2026-12-24T12:10:00Z", "b", 1_000, 100, 500), timed(1, "2026-12-24T12:00:00Z", "a", 600, 100, 500)]))
+    let .Some(u) = d.usage else { assert false; return }
+    assert u.spent.requests == 2 && u.spent.wait_ms == 400.0 && u.spent.slow_ms == 1_000 && u.models.len() == 2
+    // Nothing goes to the disk.
+    assert d.unsaved.is_empty() && !d.has_saved
+    d.out = []
+    hear(mut d, .Rows([timed(3, "2026-12-24T12:20:00Z", "a", 700, 100, 500)]))
+    let .Some(w) = d.usage else { assert false; return }
+    assert w.spent.requests == 3 && !asked(d)
+    // A shorter span is already here. A longer one isn't.
+    on(mut d, .Look(.Hour))
+    assert !asked(d) && d.usage is .Some(_)
+    on(mut d, .Look(.Week))
+    assert asked(d) && d.usage is .None
+    on(mut d, .Chart(.Written))
+    assert d.saved.is_empty() && d.out.any { j => j is .FetchUsage { .. } }
+    hear(mut d, .History([timed(1, "2026-12-24T12:00:00Z", "a", 600, 100, 500)]))
+    assert d.saved.is_empty()
+}
+
+test "asks again after a failed read" {
+    let d = live()
+    d.wall = seconds_of("2026-12-24T12:30:00Z")
+    on(mut d, .Chart(.Time))
+    hear(mut d, .Done { job: .FetchHistory { since: 0 }, fault: .Some("x") })
+    d.out = []
+    d.usage_stale = true
+    tick(mut d)
+    assert asked(d)
+}
+
+test "turning history on after the time view still keeps those requests" {
+    let d = live()
+    d.wall = seconds_of("2026-12-24T12:30:00Z")
+    on(mut d, .Chart(.Time))
+    let r = timed(1, "2026-12-24T12:00:00Z", "a", 600, 100, 500)
+    hear(mut d, .History([r.clone()]))
+    on(mut d, .Keep)
+    hear(mut d, .History([r.clone()]))
+    assert d.unsaved.len() == 1 && d.unsaved[0].took == 600 && d.unsaved[0].accepted == 10
+    let .Some(u) = d.usage else { assert false; return }
+    assert u.spent.requests == 1
+}
+
+test "history kept by older versions still counts, outside the split" {
+    let d = live()
+    d.load_saved("{\"id\":1,\"at\":1798113600,\"model\":\"a\",\"status\":200,\"input\":10,\"output\":20,\"cached\":0,\"read_ms\":100.0,\"write_ms\":500.0}\n")
+    assert d.saved.len() == 1
+    d.saved.push(saved_of(timed(2, "2026-12-24T12:10:00Z", "a", 700, 100, 500)))
+    let u = usage_of(d.saved, .Day, "", seconds_of("2026-12-24T12:30:00Z"), 0)
+    let all = total(u.buckets)
+    assert all.requests == 2 && all.output_tokens == 40 && all.write_speed() == 40.0
+    assert u.spent.requests == 1 && u.spent.all_ms() == 700.0 && all.spent.wait_ms == 100.0
+}
+
+test "the time view draws" {
+    for some in [true, false] {
+        let d = live()
+        d.page = .Analytics
+        d.measure = .Time
+        let s = if some { Spent { requests: 1, wait_ms: 90.0, read_ms: 5.0, write_ms: 5.0, typical_ms: 100, slow_ms: 100 } } else { Spent {} }
+        d.usage = .Some(Usage { buckets: [Use { requests: 2, spent: s }, Use {}], models: [Use { model: "a", requests: 2, spent: s }], spent: s })
+        let w = ui.Scene.open<Msg>(256, 1040.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+        assert w.node_count() > 8
+        w.close()
+    }
+}

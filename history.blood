@@ -16,6 +16,10 @@ pub struct Saved {
     pub cached: i64 = 0
     pub read_ms: f64 = 0.0
     pub write_ms: f64 = 0.0
+    /// Milliseconds from asking to the end of the answer. 0 in lines from before 0.9.
+    pub took: i64 = 0
+    pub drafted: i64 = 0
+    pub accepted: i64 = 0
 }
 
 /// llama-swap counts from 1 again after a restart, so an id alone doesn't tell requests apart.
@@ -44,7 +48,12 @@ pub fn saved_of(r: Row) -> Saved {
         else if t.decode_ms > 0 { t.decode_ms.to_f64() }
         else if t.tokens_per_second > 0.0 { 1_000.0 * output.to_f64() / t.tokens_per_second }
         else { whole }
-    Saved { id: r.id, at: seconds_of(r.timestamp), model: r.model.clone(), status: r.resp_status_code, input, output, cached, read_ms, write_ms }
+    // Counts that don't fit each other count as none, as in llama-swap.
+    let fits = t.draft_acc_tokens >= 0 && t.draft_acc_tokens <= t.draft_tokens
+    Saved {
+        id: r.id, at: seconds_of(r.timestamp), model: r.model.clone(), status: r.resp_status_code, input, output, cached, read_ms, write_ms
+        took: r.duration_ms.to_i64(), drafted: if fits { t.draft_tokens } else { 0 }, accepted: if fits { t.draft_acc_tokens } else { 0 }
+    }
 }
 
 /// Adds the rows it doesn't have yet, and says how many that was.
@@ -54,11 +63,11 @@ pub fn Deck.remember(mut d: Deck, rows: Vec<Row>) -> u64 {
     for back in 0..rows.len() {
         let s = saved_of(rows[rows.len() - 1 - back])
         if s.at == 0 || !d.seen.insert(s.key()) { continue }
-        d.unsaved.push(s.clone())
+        if d.keep { d.unsaved.push(s.clone()) }
         d.saved.push(s)
         n += 1
     }
-    if n > 0 { d.has_saved = true }
+    if n > 0 && d.keep { d.has_saved = true }
     n
 }
 
@@ -118,19 +127,20 @@ pub fn usage_of(all: Vec<Saved>, span: Span, only: str, wall: i64, zone: i64) ->
     let u = Usage { bucket_seconds: step }
     let at = first
     while at <= wall { u.buckets.push(Use { start: at }); at += step }
+    let took: Vec<i64> = []
+    // One list of times for each of `u.models`.
+    let took_by: Vec<Vec<i64>> = []
     for s in all {
         if s.at < start || s.at > wall || only != "" && s.model != only { continue }
         add_use(mut u.buckets[((s.at - first) / step).to_u64()], s)
-        let found = false
-        for i in 0..u.models.len() {
-            if u.models[i].model == s.model { add_use(mut u.models[i], s); found = true; break }
-        }
-        if !found {
-            let m = Use { model: s.model.clone() }
-            add_use(mut m, s)
-            u.models.push(m)
-        }
+        let at = u.models.len()
+        for i in 0..u.models.len() { if u.models[i].model == s.model { at = i; break } }
+        if at == u.models.len() { u.models.push(Use { model: s.model.clone() }); took_by.push([]) }
+        add_use(mut u.models[at], s)
+        if s.spent() is .Some(x) { u.spent.add(x); took.push(s.took); took_by[at].push(s.took) }
     }
+    u.spent.rank(took)
+    for i in 0..u.models.len() { u.models[i].spent.rank(took_by[i].clone()) }
     u
 }
 
@@ -144,4 +154,5 @@ priv fn add_use(mut u: Use, s: Saved) {
     if s.write_ms > 0.0 { u.timed_output_tokens += s.output }
     u.prompt_ms += s.read_ms
     u.decode_ms += s.write_ms
+    if s.spent() is .Some(x) { u.spent.add(x) }
 }

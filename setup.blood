@@ -21,6 +21,8 @@ pub enum ConfMsg {
     Add
     /// Start a new model from files on this computer. `vision` may be empty.
     AddFile { path: str, vision: str, id: str, name: str }
+    /// Start `model` with the llama-server at `path`. `whole_macro` also moves the models that share its macro.
+    UseEngine { model: str, path: str, whole_macro: bool }
     EditId(ui.FieldChange)
     EditPath(ui.FieldChange)
     EditVision(ui.FieldChange)
@@ -45,7 +47,7 @@ pub struct Backup { pub path: str, pub when: str }
 
 /// Whether llama-swap uses the file as it was last saved here.
 @derive(Copy, std.Eq)
-pub enum Applied { Unasked, Waiting, Done }
+pub enum Applied { Unasked, Waiting, Refused, Done }
 
 /// What `main` should do with the file.
 pub enum Wish { Nothing, Read, ReadBackup, Write(str) }
@@ -244,6 +246,12 @@ priv fn notes_on(d: Deck, after: str) -> Vec<str> {
             if was > 0 && is_now > was { out.push("${e.id}: a longer context takes more of the card's memory. swapdeck can't tell whether it fits.") }
         }
     }
+    let moved: Vec<str> = []
+    for e in old {
+        let now = engine_path(after, e.id)
+        if now != "" && now != engine_path(c.text, e.id) { moved.push(e.id.clone()) }
+    }
+    if moved.len() > 1 { out.push("This changes the engine of ${std.text.join(moved, ", ")}, because they share it.") }
     let up = d.models.filter { m => m.is_up() }.len()
     let cut = if d.flights.is_empty() { "" } else { " and cut off ${plural(d.flights.len(), "running request", "running requests")}" }
     if c.watched { if up > 0 { out.push("llama-swap reloads as soon as this is saved. That will unload every model$cut.") } }
@@ -313,6 +321,15 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             d.page = .Models
             if d.conf.keep() { d.conf.begin(id, name, path, vision) }
         }
+        .UseEngine { model, path, whole_macro } => {
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            d.conf.picked = model.clone()
+            d.conf.fill()
+            let text = with_engine(d.conf.draft, model, path, whole_macro) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Change the engine of $model?", "Save", text)
+        }
         .EditId(x) => { let _ = d.conf.id_field.apply_change(x) }
         .EditPath(x) => { let _ = d.conf.path_field.apply_change(x) }
         .EditVision(x) => { let _ = d.conf.vision_field.apply_change(x) }
@@ -354,9 +371,13 @@ pub fn Conf.is_edited(c: Conf) -> bool {
 /// Notices in llama-swap's log what became of a changed file.
 pub fn note_config(mut d: Deck, line: str) {
     if line.contains("watching configuration for changes") { d.conf.watched = true }
-    if d.conf.applied != .Waiting { return }
-    if line.trim_end().ends_with("configuration reloaded") { d.conf.applied = .Done }
+    if d.conf.applied != .Waiting && d.conf.applied != .Refused { return }
+    if line.trim_end().ends_with("configuration reloaded") {
+        if d.conf.applied == .Refused { d.fault = "" }
+        d.conf.applied = .Done
+    }
     let at = line.find("failed to reload config: ") catch { _ => return }
+    d.conf.applied = .Refused
     d.fault = "llama-swap didn't take the new file and goes on with the old one: ${line[at + 25..line.len()].trim()}"
 }
 
@@ -432,7 +453,8 @@ priv fn write_file(mut d: Deck, text: str) needs { std.sys.Fs } {
     let copy = "${d.conf.file}.bak-${stamp(at)}$MARK"
     try {
         while std.sys.Fs.exists(copy)? { at += 1; copy = "${d.conf.file}.bak-${stamp(at)}$MARK" }
-        std.sys.write_text(copy, now)?
+        // The file can hold keys, so its copy stays as private as it is.
+        let _ = std.sys.Fs.copy_file_with(std.sys.Fs.resolve(d.conf.file)?, copy, std.sys.CopyOptions {})?
     } catch { _ => { d.conf.wrong = "Nothing was saved: can't make a copy of the file next to it."; return } }
     // Written through a link, so the link stays.
     let failed = try { std.sys.write_text(std.sys.Fs.resolve(d.conf.file)?, text)?; false } catch { _ => true }
