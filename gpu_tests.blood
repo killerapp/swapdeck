@@ -248,6 +248,8 @@ test "reads what is typed" {
     assert t.project == "video" && t.wait && t.program == ["python", "--project", "x"]
     let turn = try { turn_of(rules(), t, 50)? } catch { _ => { assert false; return } }
     assert turn.memory == 2_048 && turn.load == 100 && turn.expected == 2_700 && turn.gives_way && turn.quiet == 60 && turn.asked_at == 50
+    let split = try { read_typed(["--what", "granted", "finished", "--turn", "3"])? } catch { _ => Typed {} }
+    assert split.what == "granted,finished" && split.turn == "3"
     assert try { read_typed(["--projct", "x"])?; false } catch { Refused { .. } => true }
     assert try { read_typed(["--project"])?; false } catch { Refused { .. } => true }
     assert try { turn_of(rules(), Typed { project: "x", kind: "nope" }, 0)?; false } catch { Refused { .. } => true }

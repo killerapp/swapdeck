@@ -5,7 +5,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 $Exe = (Resolve-Path $Exe).Path
 $env:SWAPDECK_GPU = Join-Path ([IO.Path]::GetTempPath()) "swapdeck-gpu-$PID"
 function Gpu { & $Exe gpu @args }
-function Need($ok, $what) { if (!$ok) { Gpu status; Gpu events; throw "failed: $what" }; "ok: $what" }
+$script:bad = 0
+function Need($ok, $what) { if ($ok) { "ok: $what" } else { $script:bad++; "FAILED: $what"; Gpu status; Gpu events } }
 function Start-Gpu([string]$line) { Start-Process $Exe "gpu $line" -PassThru -NoNewWindow }
 $ping = 'ping -n'
 try {
@@ -47,4 +48,5 @@ try {
     $first = @(Gpu events --json --reader me | ConvertFrom-Json)
     $again = @(Gpu events --json --reader me | ConvertFrom-Json)
     Need ($first[-1].what -eq 'restart-planned' -and $again.Count -eq 0) 'a reader gets each event once'
+    if ($script:bad) { throw "$script:bad checks failed" }
 } finally { Remove-Item $env:SWAPDECK_GPU -Recurse -Force -ErrorAction SilentlyContinue }

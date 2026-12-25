@@ -60,6 +60,7 @@ pub struct Typed {
 pub fn read_typed(args: Vec<str>) -> Typed fails { Refused } {
     let t = Typed {}
     let i: u64 = 0
+    let list = false
     while i < args.len() {
         let a = args[i].clone()
         i += 1
@@ -70,6 +71,9 @@ pub fn read_typed(args: Vec<str>) -> Typed fails { Refused } {
         if a == "--follow" { t.follow = true; continue }
         if a == "--failed" { t.failed = true; continue }
         if a == "--json" { t.json = true; continue }
+        // PowerShell makes separate words of granted,finished.
+        if list && !a.starts_with("--") { t.what.push(",$a"); continue }
+        list = a == "--what"
         if !a.starts_with("--") {
             if t.turn != "" { fail Refused { why: "\"$a\" is one word too many. A program to run goes after --" } }
             t.turn = a
