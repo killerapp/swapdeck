@@ -25,7 +25,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order), Drop(Build) }
+pub enum Step { Ask(Job), Forget, Move(u64), Library(HubJob), Leave, Fetch(Order), Drop(Build) }
 
 /// What the person did.
 pub enum Msg {
@@ -49,6 +49,12 @@ pub enum Msg {
     Pick(u64)
     Yes
     No
+    /// Go to the server at this place in the list.
+    UseServer(u64)
+    /// Keep a server at this place in the list, or add it when that is just past the end.
+    SaveServer { index: u64, server: Server }
+    /// Take a server off the list.
+    DropServer(u64)
     HideFault
     LogsFrom(u64)
     HoldLogs
@@ -75,6 +81,14 @@ pub struct Deck {
     /// The page of Models that was open last.
     pub models_page: Page = .Library
     pub link: Link = .Connecting
+    /// Every server, and which one is in use. That one's entry is out of date: see `Deck.current`.
+    pub servers: Vec<Server> = [Server {}]
+    pub server: u64 = 0
+    /// The list changed, so the settings need saving.
+    pub servers_changed: bool = false
+    /// How to get to llama-swap's computer over SSH, or "", and how that is going.
+    pub ssh: str = ""
+    pub reach: Reach = .Direct
     pub url: str = ""
     pub key_file: str = ""
     /// This computer's name, and whether llama-swap runs on it. Only then are its files here.
@@ -189,6 +203,7 @@ pub fn Deck.start(url: str, key_file: str) -> Deck {
 /// Forgets everything heard from the last connection.
 pub fn Deck.reset(mut d: Deck) {
     d.link = .Connecting
+    d.reach = if d.ssh == "" { .Direct } else { .Opening }
     d.saved = []; d.seen = Set.new(); d.unsaved = []
     d.timed_from = 0; d.timed = false
     d.engines = []; d.models = []; d.hidden = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
@@ -357,6 +372,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if std.mem.replace(mut d.ask, .None) is .Some(q) {
                 match q.step {
                     .Ask(job) => d.send(job.clone())
+                    .Move(at) => d.move_to(at)
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
@@ -366,6 +382,9 @@ pub fn on(mut d: Deck, move msg: Msg) {
             }
         }
         .No => d.ask = .None
+        .UseServer(at) => d.use_server(at)
+        .SaveServer { index, server } => d.save_server(index, move server)
+        .DropServer(at) => d.drop_server(at)
         .HideFault => d.fault = ""
         .LogsFrom(n) => d.logs_from = n
         .ShowHidden => d.show_hidden = !d.show_hidden
@@ -399,10 +418,12 @@ pub fn on(mut d: Deck, move msg: Msg) {
         })
         .Save => {
             let url = tidy_url(d.url_field.value)
+            let why = server_fault(d.ssh, url)
+            if why != "" { d.fault = why; return }
             if url != d.url {
                 // The file belongs to the llama-swap at the old address.
                 d.conf = Conf {}
-                d.here = is_here(url, d.computer)
+                d.here = d.ssh == "" && is_here(url, d.computer)
             }
             d.url = url
             // Explorer's "Copy as path" adds quotes.
@@ -484,6 +505,10 @@ pub fn hear(mut d: Deck, move news: News) {
                 }
             }
             .Other => {}
+        }
+        .Reach(r) => {
+            if r is .Failed(why) && !(d.link is .Down { .. }) { d.link = .Down { why: "The SSH connection didn't open", denied: false } }
+            d.reach = r
         }
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)

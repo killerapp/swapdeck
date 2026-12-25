@@ -18,13 +18,28 @@ when there is no key file.
 """
 
 @derive(std.Json)
-pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = ""
-    /// The llama-swap that file belongs to, and whether the person chose it.
-    pub config_url: str = "", pub config_by_hand: bool = false
-    /// An address the person says is this computer's.
-    pub here_url: str = ""
+pub struct Settings {
+    pub servers: Vec<Server> = []
+    /// The one in use.
+    pub server: u64 = 0
+    pub keep_history: bool = false
     /// Ask GitHub about newer builds by itself.
     pub check_builds: bool = false
+}
+
+/// The settings from before 0.14, when there was one server.
+@derive(std.Json)
+priv struct OldSettings { url: str = "http://127.0.0.1:8080", key_file: str = "", models_folder: str = "", config_file: str = "", config_url: str = "", config_by_hand: bool = false, here_url: str = "" }
+
+/// The server in use.
+pub fn Settings.now(s: Settings) -> Server { if s.server < s.servers.len() { s.servers[s.server].clone() } else { Server {} } }
+
+/// The list the old settings' one server starts. This computer is always on it.
+priv fn OldSettings.servers(o: OldSettings) -> Vec<Server> {
+    let mine = o.config_url == "" || o.config_url == o.url
+    let s = Server { url: o.url.clone(), key_file: o.key_file.clone(), models_folder: o.models_folder.clone(), here: o.here_url != "" && o.here_url == o.url }
+    if mine { s.config_file = o.config_file.clone(); s.config_by_hand = o.config_by_hand }
+    if s.here || is_local(s.url) { [move s] } else { [move s, Server {}] }
 }
 
 priv struct BadUse { why: str }
@@ -38,8 +53,19 @@ priv fn settings_dir() -> str needs { std.sys.Env } {
 }
 
 pub fn load_settings(dir: str) -> Settings needs { std.sys.Fs } {
-    if dir == "" { return Settings {} }
-    try { std.json.decode<Settings>(std.sys.Fs.read_text(std.path.join(dir, "settings.json"))?)? } catch { _ => Settings {} }
+    if dir == "" { return Settings { servers: [Server {}] } }
+    let text = std.sys.Fs.read_text(std.path.join(dir, "settings.json")) catch { _ => "" }
+    read_settings_text(text)
+}
+
+pub fn read_settings_text(text: str) -> Settings {
+    let s = std.json.decode<Settings>(text) catch { _ => Settings {} }
+    if s.servers.is_empty() {
+        let old = std.json.decode<OldSettings>(text) catch { _ => OldSettings {} }
+        s.servers = old.servers()
+    }
+    if s.server >= s.servers.len() { s.server = 0 }
+    s
 }
 
 /// Why it couldn't save, or nothing.
@@ -54,7 +80,7 @@ priv fn save_settings(dir: str, s: Settings) -> str needs { std.sys.Fs } {
 
 /// Loads the kept history when it's on, and notes whether there is any.
 priv fn open_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
-    let file = std.path.join(dir, history_name(d.url))
+    let file = std.path.join(dir, history_name(place_name(d.ssh, d.url)))
     d.has_saved = std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }
     if !d.keep || !d.has_saved { return }
     d.torn = true
@@ -76,7 +102,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
         open_history(mut d, dir)
         if d.keep && d.is_live() { d.catch_up() }
     }
-    let file = std.path.join(dir, history_name(d.url))
+    let file = std.path.join(dir, history_name(place_name(d.ssh, d.url)))
     if d.forget {
         d.forget = false
         std.sys.Fs.remove(file) catch { std.sys.IoError { .. } => { d.fault = "Can't delete $file"; d.has_saved = true } }
@@ -100,12 +126,19 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }
 
-priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone(), config_url: d.url.clone(), config_by_hand: d.conf.by_hand && d.conf.file != "", here_url: if d.here && !is_here(d.url, d.computer) { d.url.clone() } else { "" }, check_builds: d.builds.auto } }
+priv fn settings_of(d: Deck) -> Settings { Settings { servers: d.all_servers(), server: d.server, keep_history: d.keep, check_builds: d.builds.auto } }
 
 /// The key to send (Windows editors can put a byte order mark in front), and why there isn't one if the file can't be read.
 pub fn read_key(file: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
     if file == "" { return (std.sys.Env.var("LLAMA_SWAP_API_KEY") ?? "", "") }
     try { (std.sys.Fs.read_text(file)?.replace("\u{feff}", "").trim().clone(), "") } catch { _ => ("", "Can't read the key file $file") }
+}
+
+/// Turns to the server at `url`, reached directly. It joins the list when it isn't there.
+priv fn Settings.use_url(mut s: Settings, url: str) {
+    for i in 0..s.servers.len() { if s.servers[i].ssh == "" && s.servers[i].url == url { s.server = i; return } }
+    s.server = s.servers.len()
+    s.servers.push(Server { url: url.clone() })
 }
 
 /// Applies the command line over what was saved. Nothing means there is only text to print.
@@ -116,7 +149,7 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
         if a == "--help" || a == "-h" || a == "--version" { return .None }
         if a != "--url" && a != "--key-file" { fail BadUse { why: "unknown option $a" } }
         if i + 1 >= args.len() { fail BadUse { why: "$a needs a value" } }
-        if a == "--url" { s.url = tidy_url(args[i + 1]) } else { s.key_file = args[i + 1].clone() }
+        if a == "--url" { s.use_url(tidy_url(args[i + 1])) } else if s.server < s.servers.len() { s.servers[s.server].key_file = args[i + 1].clone() }
         i += 2
     }
     .Some(s)
@@ -183,7 +216,8 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         if d.find_conf() { changed = true }
         if turn_file(mut d) { changed = true }
         if (d.page == .Library || d.page == .Engines) && d.suggest_folder() { changed = true }
-        if d.conf.file_changed || d.here_changed {
+        if d.conf.file_changed || d.here_changed || d.servers_changed {
+            d.servers_changed = false
             d.conf.file_changed = false
             d.here_changed = false
             let why = save_settings(dir, settings_of(d))
@@ -250,12 +284,12 @@ pub fn main() -> u8 {
         }
         let .Some(s) = picked else { let _ = try std.sys.Stdio.write_out(USAGE); return 0 }
         Strip.hush()
-        let d = Deck.start(s.url, s.key_file)
+        let d = Deck {}
         d.keep = s.keep_history
         d.computer = std.sys.Env.var("COMPUTERNAME") ?? ""
-        d.here = is_here(s.url, d.computer) || s.here_url != "" && s.here_url == s.url
-        if s.config_url == "" || s.config_url == s.url { d.conf.start(s.config_file); d.conf.by_hand = s.config_by_hand }
-        d.library.use_folder(s.models_folder)
+        d.servers = s.servers.clone()
+        d.take_up(s.server)
+        d.redial = false
         d.builds.auto = s.check_builds
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0

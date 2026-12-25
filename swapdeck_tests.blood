@@ -114,9 +114,9 @@ test "writes times and text" {
 }
 
 test "command line wins over saved settings" {
-    let s = read_args(Settings { url: "http://old", key_file: "k" }, ["--url", "new:1/"]) catch { _ => { assert false; return } }
+    let s = read_args(Settings { servers: [Server { url: "http://old", key_file: "k" }] }, ["--url", "new:1/", "--key-file", "k"]) catch { _ => { assert false; return } }
     let .Some(x) = s else { assert false; return }
-    assert x.url == "http://new:1" && x.key_file == "k"
+    assert x.now() == Server { url: "http://new:1", key_file: "k" } && x.servers.len() == 2
     let bad = try { let _ = read_args(Settings {}, ["--url"])?; false } catch { BadUse { .. } => true }
     assert bad
 }

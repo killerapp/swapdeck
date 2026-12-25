@@ -45,6 +45,8 @@ pub enum News {
     Up
     /// The event stream ended or couldn't open. `denied` means the key was refused.
     Down { why: str, denied: bool }
+    /// How the SSH connection is doing.
+    Reach(Reach)
     Told(Event)
     Cards(Vec<Card>)
     Rows(Vec<Row>)

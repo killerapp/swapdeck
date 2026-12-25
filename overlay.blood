@@ -50,7 +50,7 @@ priv const PICKED: i32 = 4
 priv const CLOSED: i32 = 5
 
 /// Whether the overlay is wanted, and where. `x` is its right edge when `right` is 1. A `size` of -1
-/// means it hasn't been placed yet. `until` is when the pause of everything at `url` should end, in
+/// means it hasn't been placed yet. `until` is when the pause of everything at the server called `url` should end, in
 /// unix seconds, or 0.
 @derive(std.Json, std.Eq)
 pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "" }
@@ -269,7 +269,7 @@ pub fn run_overlay(dir: str) -> u8
     p.on = true
     save_place(dir, p)
     loop {
-        let s = load_settings(dir)
+        let s = load_settings(dir).now()
         let (key, _) = read_key(s.key_file)
         if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path() }, mut p, dir) { break }
     }
@@ -279,7 +279,7 @@ pub fn run_overlay(dir: str) -> u8
 }
 
 /// True means Settings changed and to connect again.
-priv fn overlay_session(s: Settings, to: Target, mut p: Place, dir: str) -> bool
+priv fn overlay_session(s: Server, to: Target, mut p: Place, dir: str) -> bool
     needs { Strip, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
@@ -300,7 +300,7 @@ priv fn overlay_session(s: Settings, to: Target, mut p: Place, dir: str) -> bool
     again
 }
 
-priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, mut p: Place, dir: str) -> bool
+priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, mut p: Place, dir: str) -> bool
     needs { Strip, std.sys.Fs, std.sys.Clock }
 {
     let d = Deck.start(s.url, s.key_file)
@@ -310,7 +310,7 @@ priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Ch
     d.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     let side = Side {}
     // The overlay closed, or lost sight of llama-swap, before a pause ended.
-    if p.url == s.url { side.hold.until = p.until }
+    if p.url == s.place() { side.hold.until = p.until }
     let place: [i32; 5] = [0, 0, 0, 0, 0]
     let lines: Vec<(str, Pick)> = []
     let said = ""
@@ -363,7 +363,7 @@ priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Ch
         if d.leave { return false }
         if side.hold.step(mut d) {
             p.until = side.hold.until
-            p.url = s.url.clone()
+            p.url = s.place()
             save_place(dir, p)
         }
         if d.ask is .Some(q) {
@@ -392,8 +392,8 @@ priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Ch
         }
         if d.now - checked >= CHECK_NS {
             checked = d.now
-            let now = load_settings(dir)
-            if now.url != s.url || now.key_file != s.key_file {
+            let now = load_settings(dir).now()
+            if now.place() != s.place() || now.key_file != s.key_file {
                 if asking { Strip.unask() }
                 return true
             }
