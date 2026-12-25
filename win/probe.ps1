@@ -33,10 +33,6 @@ function run($name, $url, $argv, $c, $w, $kill) {
 }
 $a = '-q','--silent','--show-error','--include','--no-buffer','--globoff','--proto','=https','--noproxy','*','--connect-timeout','5','--user-agent','swapdeck','--request','GET','--config','-','--max-time','3','--url','https://localhost:9943/api/events'
 "header = `"Authorization: Bearer $k`"`n" | & $curl @a | Select-Object -First 8; "same call by hand: curl says $LASTEXITCODE"
-run 'overlay http' 'http://localhost:9980' '--overlay' $cls ([NullString]::Value) $false
-run 'overlay https' 'https://localhost:9943' '--overlay' $cls ([NullString]::Value) $false
-run 'overlay https, killed' 'https://localhost:9943' '--overlay' $cls ([NullString]::Value) $true
-Remove-Item "$dir\*" -Recurse
-run 'window https' 'https://localhost:9943' '--url https://localhost:9943' ([NullString]::Value) 'swapdeck' $false
-Get-Content "$t\e1", "$t\o1" -Tail 30
+$env:PROBE_URL = 'https://localhost:9943'; $env:PROBE_OUT = "$t\probe.txt"
+blood test 'swapdeck.probe curl'; Get-Content "$t\probe.txt"
 exit 0
