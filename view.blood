@@ -91,9 +91,10 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
             let main = v.style(ui.Style { pad: ui.Insets.xy(24.0, 20.0) })
             v.col("main", ui.Box { h: .Fill, gap: 14.0, style: main }) { mut v =>
                 notices(d, mut v)
-                if d.page.is_models() && !d.here { away_page(d, mut v); return }
+                if d.page.is_models() && !d.manages() { away_page(d, mut v); return }
                 match d.page {
                     .Live => live_page(d, mut v)
+                    .Server => server_page(d, mut v)
                     .Models => conf_page(d, mut v)
                     .Analytics => analytics_page(d, mut v)
                     .Activity => activity_page(d, mut v)
@@ -106,7 +107,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
             }
         }
         if d.conf.review is .Some(r) { conf_review(r, mut v) }
-        if d.ask is .Some(q) { confirm(q, mut v) } else if d.connect.open { connect_panel(d, mut v) }
+        if d.ask is .Some(q) { confirm(q, mut v) } else if d.form.open { server_form(d, mut v) } else if d.connect.open { connect_panel(d, mut v) }
     }
 }
 
@@ -159,16 +160,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
             logo(mut v)
             v.text("name", "swapdeck", name)
         }
-        let (color, word) = match d.link {
-            .Connecting => (amber(), "Connecting")
-            .Live => if d.pause.all { (amber(), "Paused") } else { (green(), "Connected") }
-            .Down { .. } => (rose(), "Not connected")
-        }
-        v.row("link", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { bottom: 12.0 } }) { mut v =>
-            dot(mut v, "dot", color)
-            let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
-            v.text("word", word, small)
-        }
+        v.row("link_row", ui.Box { pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v => link_button(d, mut v) }
         // One line for each page, top to bottom. Ctrl and a digit opens them in this order. A page left
         // out of here, such as one model's settings, is opened from another page.
         let pages: [(str, Page)] = [
@@ -186,7 +178,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         v.spacer("push", .Fill, .Fill)
         // The overlay and pausing are one click away from every page.
         if d.overlay_can { overlay_switch(d, mut v) }
-        if d.is_live() && d.page != .Live { pause_button(d, mut v, .Md) }
+        if d.is_live() && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
     }
 }
 
@@ -237,9 +229,13 @@ priv fn banner(mut v: ui.View<Msg>, key: str, color: ui.Color, text: str, verb: 
 priv fn notices(d: Deck, mut v: ui.View<Msg>) {
     if d.fault != "" { banner(mut v, "fault", rose(), d.fault, "Dismiss", false, .HideFault) }
     if d.link is .Down { why, denied } {
-        let next = if denied { "Set the key file in Settings." } else { "Trying ${d.url} again every 2 seconds." }
-        if d.page == .Settings { banner(mut v, "down", rose(), "$why.", "", false, .HideFault) }
-        else { banner(mut v, "down", rose(), "$why. $next", "Settings", false, .Open(.Settings)) }
+        // The page about the server says why SSH didn't open.
+        if d.reach is .Failed(told) { if d.page != .Server { banner(mut v, "down", rose(), told, "Look", false, .Open(.Server)) }; return }
+        let name = d.current().title()
+        let next = if denied { "Set the key file for $name." } else { "Trying $name again every 2 seconds." }
+        if denied { banner(mut v, "down", rose(), "$why. $next", "Edit", false, .Form(.Edit { index: d.server, over_ssh: false })) }
+        else if d.page == .Server { banner(mut v, "down", rose(), "$why. $next", "", false, .HideFault) }
+        else { banner(mut v, "down", rose(), "$why. $next", "Look", false, .Open(.Server)) }
     }
 }
 
@@ -252,21 +248,40 @@ priv fn heading(mut v: ui.View<Msg>, text: str) {
 priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     heading(mut v, "Models")
     v.spacer("gap", .Fixed(6.0), .Fill)
-    let at = match d.page { .Models => 2, .Engines => 3, .Queue => 4, _ => if d.library.finding { 1 } else { 0 } }
     let newer = d.builds.newer(d.overlay_can)
-    choices(mut v, "view", ["On this computer", "Find more", "Set up", if newer == 0 { "Engines" } else { "Engines · b$newer" }, "Queue"], at, { n => .View(n) })
+    let engines = if newer == 0 { "Engines" } else { "Engines · b$newer" }
+    if d.ssh != "" {
+        // Downloads only go to this computer.
+        let at = match d.page { .Models => 1, .Engines => 2, .Queue => 3, _ => 0 }
+        choices(mut v, "view", ["On ${d.current().title()}", "Set up", engines, "Queue"], at, { n => .View(if n == 0 { 0 } else { n + 1 }) })
+        return
+    }
+    let at = match d.page { .Models => 2, .Engines => 3, .Queue => 4, _ => if d.library.finding { 1 } else { 0 } }
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", engines, "Queue"], at, { n => .View(n) })
 }
 
-/// Instead of the pages under Models when llama-swap runs on another computer. What they show and change is
-/// on that computer's disk, and this one's files would pass for them.
+/// Instead of the pages under Models when llama-swap's files are out of reach. What they show and change is
+/// on its computer's disk, and this one's files would pass for them.
 priv fn away_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => heading(mut v, "Models") }
+    let s = d.current()
     let st = panel(mut v)
+    let soft = ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)
+    if s.ssh != "" {
+        v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
+            subheading(mut v, "title", if d.reach is .Opening { "Opening the SSH connection" } else { "Not connected over SSH" })
+            v.text_box("why", "Its models and settings show here once ${s.title()} is connected.", .Fill, .Hug, soft)
+        }
+        return
+    }
     v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
         subheading(mut v, "title", "llama-swap runs on another computer")
-        v.text_box("why", "Model files and engines are on the disk of ${host_of(d.url)}. To manage them or change settings, open swapdeck there. From here you can look at its settings, and Live, Analytics, Activity and Logs work as usual.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-        v.row("act", ui.Box { }) { mut v => button(mut v, "here", "It's this computer", .Secondary, false, .Here) }
+        v.text_box("why", "Model files and engines are on the disk of ${host_of(d.url)}, and this address doesn't reach them. You can look at its settings here. To change them, use its SSH address or open swapdeck there. Live, Analytics, Activity and Logs work as usual.", .Fill, .Hug, soft)
+        v.row("act", ui.Box { gap: 8.0 }) { mut v =>
+            button(mut v, "ssh", "Use SSH", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: true }))
+            button(mut v, "here", "It's this computer", .Ghost, false, .Here)
+        }
     }
     remote_settings(d, mut v)
     downloads(d, mut v)
@@ -890,18 +905,12 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
     v.col("form", ui.Box { max_w: 520.0, gap: 6.0 }) { mut v =>
         let label = ink(mut v, 12.5, ui.FACE_MEDIUM, t.text)
         let help = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle), pad: ui.Insets { bottom: 14.0 } })
-        v.text("url_label", "llama-swap address", label)
-        let url_st = field_style(mut v, "url", d.url_field.value == "")
-        v.text_field("url", "llama-swap address", d.url_field, .{ style: url_st }, { move c => .EditUrl(move c) })
-        v.text_box("url_help", "For example http://127.0.0.1:8080", .Fill, .Hug, help)
-        v.text("key_label", "API key file", label)
-        let key_st = field_style(mut v, "key", d.key_field.value == "")
-        v.text_field("key", "API key file", d.key_field, .{ style: key_st }, { move c => .EditKeyFile(move c) })
-        v.text_box("key_help", "A text file holding only the key. swapdeck remembers where the file is, not the key. Leave it empty if llama-swap has no key.", .Fill, .Hug, help)
-        v.row("save", ui.Box { }) { mut v =>
-            ui.kit.button(mut v, "go", "Save and connect", ui.kit.ButtonStyle {}, DARK, .Save)
+        v.row("server", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text("server_label", "Connected to ${d.current().title()}", label)
+            v.space()
+            button(mut v, "servers", "Change", .Secondary, false, .Open(.Server))
         }
-        v.row("rule_row", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
+        v.text_box("server_help", "llama-swap's address, its API key and other servers are on that page.", .Fill, .Hug, help)
         toggle(mut v, "history", "Keep usage history", d.keep, .Keep)
         let told = if d.keep {
             "${plural(d.saved.len(), "request", "requests")} kept. Analytics come from here, so they last when llama-swap restarts. Requests that finish while swapdeck is closed are added next time, unless llama-swap restarted in between. To delete what is kept, turn this off first."

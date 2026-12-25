@@ -13,6 +13,7 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
         }
     }
     conf_state(d, mut v)
+    if c.reading && c.text == "" && c.trouble == "" { v.text("reading", "Reading ${c.file}", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)); return }
     if !c.is_open() { choose_file(c, mut v); return }
     v.row("both", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         model_list(c, mut v)
@@ -129,7 +130,7 @@ priv fn edit_form(c: Conf, e: Entry, mut v: ui.View<Msg>) {
     field(mut v, "at_once", "Requests at once", c.at_once_field, "Waiting ones count too. Empty is the usual 10, and more are refused.", { move x => .EditAtOnce(move x) })
     v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
         let edited = c.is_edited()
-        ui.kit.button(mut v, "review", "Review changes", ui.kit.ButtonStyle { disabled: !edited }, DARK, .Conf(.Review))
+        ui.kit.button(mut v, "review", if c.saving { "Saving" } else { "Review changes" }, ui.kit.ButtonStyle { disabled: !edited || c.saving }, DARK, .Conf(.Review))
         if edited { ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Discard)) }
         v.space()
         ui.kit.button(mut v, "remove", "Remove model", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Remove))

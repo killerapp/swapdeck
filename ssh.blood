@@ -1,0 +1,146 @@
+/// Reaching a llama-swap through SSH. One `ssh` does everything: it carries llama-swap's port here, and speaks
+/// SFTP for the files there (`Wire`). It is the system's own ssh with the person's own config, keys and known
+/// computers. swapdeck never sees a password or a key, and never answers for the person whether to trust a computer.
+namespace swapdeck
+
+/// The way to a llama-swap on another computer.
+pub struct Tunnel {
+    /// What goes after `ssh`.
+    pub to: str
+    /// llama-swap's host and port over there.
+    pub swap: str
+    pub tool: str = "ssh"
+}
+
+pub fn Server.tunnel(s: Server, tool: str) -> Tunnel {
+    let (host, port) = place_of(s.url)
+    Tunnel { to: s.ssh.clone(), swap: "$host:${if port == "" { "80" } else { port }}", tool: tool.clone() }
+}
+
+/// Windows brings its own ssh, which knows the person's keys there.
+pub fn ssh_path() -> str needs { std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return "ssh" }
+    let own = "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\OpenSSH\\ssh.exe"
+    if std.sys.Fs.exists(own) catch { std.sys.IoError { .. } => false } { own } else { "ssh" }
+}
+
+/// ssh's options. Nobody is there to answer it, so it may ask nothing. What the person's config says for a
+/// terminal, such as a command to start there or a connection to share, would get in the way.
+pub fn Tunnel.args(t: Tunnel, port: u16) -> Vec<str> {
+    let out: Vec<str> = ["-T", "-a", "-x"]
+    for o in ["BatchMode=yes", "ExitOnForwardFailure=yes", "ConnectTimeout=10", "ServerAliveInterval=10", "ServerAliveCountMax=3", "ControlMaster=no", "ControlPath=none", "PermitLocalCommand=no", "RemoteCommand=none"] {
+        out.push("-o"); out.push(o.clone())
+    }
+    for a in ["-L", "127.0.0.1:$port:${t.swap}", "-s", "--", t.to.clone(), "sftp"] { out.push(a.clone()) }
+    out
+}
+
+/// Why there is no connection, and whether trying again by itself makes sense. After a refused key it
+/// doesn't: many servers lock out whoever keeps trying.
+@derive(std.Eq)
+pub struct NoWay { pub why: str, pub again: bool }
+
+/// What ssh said, in words that tell what to do.
+pub fn ssh_fault(said: str, to: str) -> NoWay {
+    if said.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        return NoWay { why: "$to isn't the computer it was: its SSH key has changed. If nobody reinstalled it, someone may be posing as it. Find out before you connect. If the change is right, run ssh-keygen -R with its address in a terminal, then ssh $to once.", again: false }
+    }
+    if said.contains("Host key verification failed") || said.contains("No matching host key") || said.contains("host key is known") {
+        return NoWay { why: "This computer doesn't know $to yet. Run ssh $to once in a terminal, check the fingerprint it shows and say yes, then try again.", again: false }
+    }
+    if said.contains("Permission denied") || said.contains("Too many authentication failures") {
+        return NoWay { why: "$to refused your SSH key. swapdeck can't type a password, so ssh $to has to work in a terminal without asking for one. A key with a passphrase needs the SSH agent.", again: false }
+    }
+    if said.contains("Could not resolve hostname") { return NoWay { why: "Can't find a computer named $to. Check the SSH address, and that this computer is online.", again: true } }
+    if said.contains("subsystem request failed") { return NoWay { why: "$to lets you in, but its SSH server doesn't offer SFTP, which swapdeck needs for the files there. Turn on the sftp subsystem in its sshd_config.", again: false } }
+    if said.contains("Bad configuration option") || said.contains("Bad owner or permissions") || said.contains("bad permissions") {
+        return NoWay { why: "ssh can't use your SSH config or key. Run ssh $to in a terminal to see what is wrong.", again: false }
+    }
+    if said.contains("Connection refused") { return NoWay { why: "$to is there, but no SSH server answers on it. Check that it runs, and its port.", again: true } }
+    if said.contains("timed out") || said.contains("No route to host") || said.contains("unreachable") { return NoWay { why: "$to doesn't answer. Check that it is on and that this computer can reach it.", again: true } }
+    NoWay { why: "The SSH connection to $to broke off. Trying again soon.", again: true }
+}
+
+/// A port nothing here listens on.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+    let port: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(fd)
+    std.sys.Net.close_quiet(move fd)
+    port?
+}
+
+/// Starts ssh and waits until llama-swap's port is here. ssh takes the port before it lets SFTP talk, and gives
+/// up when it can't have it, so once SFTP answers, whoever connects to the port talks to ssh and nobody else.
+pub fn dial_ssh(t: Tunnel, port: u16) -> Result<Wire, NoWay> needs { std.sys.Process } {
+    let c = std.sys.command(t.tool)
+    for a in t.args(port) { std.sys.arg(mut c, a) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => return .Err(NoWay { why: "Can't start ssh. On Windows, add OpenSSH Client under Settings, Optional features.", again: false })
+    }
+    match move Wire.open(move child) {
+        .Ok(w) => .Ok(move w)
+        .Err(c) => {
+            if std.tasks.scope_cancelled() { c.abort(); return .Err(NoWay { why: "", again: false }) }
+            // It is over already, or says nothing and has to be ended.
+            let over = (c.wait_within(1_000_000_000) catch { std.sys.IoError { .. } => .None }) is .Some(_)
+            if !over { c.abort(); return .Err(ssh_fault("timed out", t.to)) }
+            let out = c.close() catch { std.sys.IoError { .. } => return .Err(ssh_fault("", t.to)) }
+            .Err(ssh_fault(out.stderr, t.to))
+        }
+    }
+}
+
+/// Keeps the connection up until the window goes elsewhere, and does the work on the files there. `door` holds the
+/// port llama-swap can be reached at while there is a connection, and 0 while there is none.
+pub fn keep_ssh(t: Tunnel, door: std.sync.Atomic<u64>, jobs: std.sync.Channel<FileJob>, news: std.sync.Channel<News>)
+    needs { std.sys.Process, std.sys.Net, std.tasks.Tasks }
+{
+    let wait: u64 = 2
+    while !std.tasks.scope_cancelled() {
+        let port = free_port() catch { std.sys.IoError { .. } => 0 }
+        let end = if port == 0 { NoWay { why: "This computer has no free network port.", again: true } } else {
+            match move dial_ssh(t, port) {
+                .Err(e) => e
+                .Ok(w) => {
+                    wait = 2
+                    door.store(port.to_u64(), .Release)
+                    let _ = news.send(.Files(.System { windows: w.is_windows() }))
+                    let _ = news.send(.Reach(.Open))
+                    let more = serve(move w, jobs, news)
+                    door.store(0, .Release)
+                    if !more { return }
+                    ssh_fault("", t.to)
+                }
+            }
+        }
+        if std.tasks.scope_cancelled() { return }
+        // Nobody will do what was still asked for.
+        while jobs.try_recv() is .Ok(j) { let _ = news.send(.Files(j.undone())) }
+        if news.send(.Reach(.Failed(end.why))) is .Err(_) || !end.again { return }
+        std.tasks.sleep(std.time.nanos(wait * 1_000_000_000)) catch { _ => return }
+        wait = std.num.min(wait * 2, 60)
+    }
+}
+
+/// Does jobs while the connection lasts. False when the window wants no more.
+priv fn serve(move w: Wire, jobs: std.sync.Channel<FileJob>, news: std.sync.Channel<News>) -> bool needs { std.sys.Process } {
+    let wire = std.sync.Shared.new_mutex(move w)
+    let more = true
+    loop {
+        if std.tasks.scope_cancelled() { more = false; break }
+        match jobs.recv_timeout(500_000_000) {
+            .Ok(j) => {
+                let done = provide { Distant(wire) } { do_files(j) }
+                // Half an answer from a broken connection would pass for a folder with less in it.
+                let lost = wire.with_mutex { mut w => w.is_broken() }
+                if news.send(.Files(if lost { j.undone() } else { move done })) is .Err(_) { more = false; break }
+            }
+            .Err(.Closed) => { more = false; break }
+            .Err(_) => {}
+        }
+        let over = wire.with_mutex { mut w => w.is_over() }
+        if over { break }
+    }
+    wire.release_mutex_with({ move w => w.into_child().abort() })
+    more
+}

@@ -1,0 +1,89 @@
+/// The list of llama-swaps and going from one to another.
+namespace swapdeck
+
+priv fn two_servers() -> Deck {
+    let d = Deck { computer: "" }
+    d.servers = [Server { config_file: "/c/a.yaml", models_folder: "/m" }, Server { name: "Box", ssh: "me@box" }]
+    d.take_up(0)
+    d.redial = false
+    d
+}
+
+test "each server keeps its own files" {
+    let d = two_servers()
+    assert d.here && d.manages() && d.reach == .Direct && d.conf.file == "/c/a.yaml"
+    on(mut d, .UseServer(1))
+    assert d.redial && d.ssh == "me@box" && d.reach == .Opening && d.conf.file == "" && d.library.root == ""
+    // The same address as here, but not this computer.
+    assert d.url == "http://127.0.0.1:8080" && !d.here && !d.manages()
+    d.conf.start("/etc/swap.yaml")
+    d.library.use_folder("/srv/models")
+    on(mut d, .UseServer(0))
+    assert d.here && d.conf.file == "/c/a.yaml" && d.library.root == "/m"
+    assert d.servers[1].config_file == "/etc/swap.yaml" && d.servers[1].models_folder == "/srv/models"
+}
+
+test "leaving asks when something would be lost" {
+    let d = two_servers()
+    d.paused_here = true
+    on(mut d, .UseServer(1))
+    assert d.ask is .Some(_) && d.server == 0
+    on(mut d, .Yes)
+    assert d.server == 1 && d.redial
+}
+
+test "a changed address forgets the files that went with it" {
+    let d = two_servers()
+    let s = d.current()
+    s.name = "Mine"
+    on(mut d, .SaveServer { index: 0, server: s.clone() })
+    assert !d.redial && d.servers_changed && d.current().name == "Mine" && d.conf.file == "/c/a.yaml"
+    s.url = "http://127.0.0.1:9000/v1/"
+    on(mut d, .SaveServer { index: 0, server: s })
+    assert d.redial && d.url == "http://127.0.0.1:9000" && d.conf.file == "" && d.current().name == "Mine"
+}
+
+test "servers are added and dropped" {
+    let d = two_servers()
+    on(mut d, .SaveServer { index: 2, server: Server { ssh: "gpu" } })
+    assert d.servers.len() == 3 && !d.redial
+    on(mut d, .SaveServer { index: 3, server: Server { ssh: "-oProxyCommand=x" } })
+    assert d.servers.len() == 3 && d.fault != ""
+    on(mut d, .UseServer(2))
+    on(mut d, .DropServer(0))
+    assert d.server == 1 && d.current().ssh == "gpu"
+    on(mut d, .DropServer(1))
+    assert d.server == 0 && d.ssh == "me@box"
+    on(mut d, .DropServer(0))
+    assert d.servers.len() == 1
+}
+
+test "only names and addresses reach ssh" {
+    for good in ["box", "me@box.lan", "ssh://me@box:2222", "me@[::1]", "a-b_c"] { assert server_fault(good, "http://127.0.0.1:8080") == "" }
+    for bad in ["-v", "box ls", "box;ls", "a\"b", "$(x)", "me@box/x", "a`b", "a'b", "a\nb"] { assert server_fault(bad, "http://127.0.0.1:8080") != "" }
+    assert server_fault("box", "https://127.0.0.1") != "" && server_fault("", "") != "" && server_fault("", "https://a.b") == ""
+}
+
+test "history and pauses of two servers don't mix" {
+    let a = Server {}
+    let b = Server { ssh: "box" }
+    assert a.place() != b.place() && history_name(a.place()) == "history-127.0.0.1-8080.jsonl" && history_name(b.place()) != history_name(a.place())
+}
+
+test "settings from one server become a list" {
+    let s = read_settings_text(r#"{"url":"http://box:1","key_file":"k","config_file":"c","config_url":"http://box:1","models_folder":"m","keep_history":true}"#)
+    assert s.keep_history && s.servers.len() == 2 && s.now() == Server { url: "http://box:1", key_file: "k", config_file: "c", models_folder: "m" }
+    assert s.servers[1] == Server {}
+    let other = read_settings_text(r#"{"url":"http://127.0.0.1:1","config_file":"c","config_url":"http://box:1"}"#)
+    assert other.servers == [Server { url: "http://127.0.0.1:1" }]
+    assert read_settings_text("junk").servers == [Server {}] && read_settings_text(std.json.encode(s)).servers == s.servers
+}
+
+test "an overlay from before 0.14 still finds the server in use" {
+    let d = Deck { servers: [Server { url: "http://box:1", key_file: "k" }, Server { ssh: "me@far", url: "http://127.0.0.1:2" }] }
+    d.take_up(0)
+    assert settings_of(d).url == "http://box:1" && settings_of(d).key_file == "k"
+    // It knows no SSH, and at that address here is something else.
+    d.take_up(1)
+    assert settings_of(d).url == Settings {}.url && settings_of(d).key_file == ""
+}

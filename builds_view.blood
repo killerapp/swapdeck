@@ -10,7 +10,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         models_views(d, mut v)
         v.space()
-        button(mut v, "look", "Look again", .Ghost, false, .Builds(.Look))
+        button(mut v, "look", if b.looking { "Looking" } else { "Look again" }, .Ghost, b.looking, .Builds(.Look))
     }
     if b.broken != "" { empty(mut v, "Can't read llama-swap's config", b.broken); return }
     if b.plans.is_empty() {
@@ -29,10 +29,10 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
         if !b.found.is_empty() {
             let st = panel(mut v)
             v.col("found", ui.Box { gap: 4.0, style: st }) { mut v =>
-                subheading(mut v, "title", "llama.cpp on this computer")
+                subheading(mut v, "title", "llama.cpp on ${disk_name(d)}")
                 for i in 0..b.found.len() { build_row(d, b.found[i], i, mut v) }
             }
-            newest(d, mut v)
+            if d.ssh == "" { newest(d, mut v) }
         }
         blama_panel(d, mut v)
         ninfer_panel(d, mut v)

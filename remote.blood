@@ -145,7 +145,7 @@ pub fn seen(e: Entry, cmd: str) -> Seen {
 
 /// Asks for the settings when a page under Models is on show and they are on another computer.
 pub fn Deck.look_away(mut d: Deck) {
-    if d.here || !d.page.is_models() || !d.is_live() || d.remote.asking { return }
+    if d.here || d.ssh != "" || !d.page.is_models() || !d.is_live() || d.remote.asking { return }
     d.remote.asking = true
     d.send(.FetchSettings)
 }

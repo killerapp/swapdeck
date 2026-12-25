@@ -16,6 +16,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ## What it does
 
+- **Connected** names the llama-swap this window talks to. Click it to see where its config file, models and engines are and to manage them, and to add other servers and switch between them. A server is on this computer, reached over SSH, or at a web address. Over SSH you can change its settings too. At a web address you can watch and pause it, but not change its files.
 - **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so. Requests that wait for another model are listed apart, in the order they will be served, with what each waits for.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
 - **Models, on this computer and find more** lists the GGUF files in your models folder with their size, quantisation, the llama-swap models that use them and an estimate of whether they fit your card. It finds and downloads more from Hugging Face, checks each file against its SHA-256, and deletes a model after asking.
@@ -27,6 +28,8 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
 - **`swapdeck gpu`** (early version) lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line and without a window. See [docs/gpu.md](docs/gpu.md).
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
+
+![The connected server and the other ones](docs/connected.png)
 
 ![The models on disk, and whether each fits the card](docs/models.png)
 
@@ -61,7 +64,7 @@ On an NVIDIA card the overlay's GPU number comes from the small library that shi
 
 **Linux:** [build it](#build-it). It has been tried with X11 only, and the overlay is missing.
 
-It looks for llama-swap at `http://127.0.0.1:8080`. For another address or an API key, open Settings, or start it like this:
+It looks for llama-swap at `http://127.0.0.1:8080`. For another address, a computer reached over SSH or an API key, click **Connected** at the top left, or start it like this:
 
 ```
 swapdeck --url http://127.0.0.1:9292 --key-file path/to/api-key.txt
@@ -72,6 +75,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 ## Good to know
 
 - It was written against llama-swap v286. Older versions may lack some of what it reads.
+- SSH goes through this computer's own `ssh`, with your keys and known computers. swapdeck stores no password, so `ssh` has to get in without asking for one. It doesn't download models or engines onto another computer yet.
 - With an `https://` address, swapdeck connects through the system's `curl` and checks the certificate. With `http://`, your key and everything else travel unencrypted, so use that on your own machine or a network you trust.
 - llama-swap v286 doesn't report its queue. swapdeck works it out from which models are loaded, and the order from the config file, so for a llama-swap on another computer the waiting requests have no order numbers.
 - llama-swap tells what engine a model runs on only while it runs, so a model has no label until swapdeck has seen it loaded.
@@ -81,7 +85,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
 - The overlay's "GB in RAM" is what an engine keeps in the computer's memory once the card is full. It can't see engines that run as `python`.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
-- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, Models shows its settings to look at only: open swapdeck on that computer to change them. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
+- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, add its SSH address to change its settings and models from here. Without SSH, Models shows its settings to look at only. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
 - Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds, unless you turn on "Check when I open Models". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.
@@ -109,7 +113,10 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `wire.blood` | the shapes llama-swap sends |
 | `link.blood` | the network tasks |
 | `secure.blood` | `https://` addresses, through curl |
-| `remote.blood`, `remote_view.blood` | the settings of a llama-swap on another computer |
+| `remote.blood`, `remote_view.blood` | the settings of a llama-swap on another computer without SSH |
+| `server.blood` | the list of servers, and going from one to another |
+| `server_form.blood`, `server_view.blood` | the page behind Connected, and the form that adds a server |
+| `ssh.blood`, `sftp.blood`, `away.blood` | the SSH connection, the files at its other end, and the work on them |
 | `deck.blood` | the app's state, and what each click and each piece of news does to it |
 | `engine.blood` | telling which engine a model runs on |
 | `apps.blood` | telling which app sent a request |

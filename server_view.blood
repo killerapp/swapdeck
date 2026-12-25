@@ -1,0 +1,244 @@
+/// The page behind "Connected": which llama-swap this window talks to, what can be managed there, and
+/// the other ones it knows.
+namespace swapdeck
+
+/// What the connection is doing: the colour of its light, and a word.
+pub fn link_state(d: Deck) -> (ui.Color, str) {
+    match d.reach {
+        .Opening => return (amber(), "Opening SSH")
+        .Failed(_) => return (rose(), "Not connected")
+        _ => {}
+    }
+    match d.link {
+        .Connecting => (amber(), "Connecting")
+        .Live => (if d.pause.all { amber() } else { green() }, "Connected")
+        .Down { .. } => (rose(), "Not connected")
+    }
+}
+
+/// What to call the computer the files on show are on.
+pub fn disk_name(d: Deck) -> str { if d.ssh == "" { "this computer" } else { d.current().title() } }
+
+/// How a server is reached, and so what can be done there.
+priv fn way_text(s: Server) -> str {
+    if s.ssh != "" { "Over SSH" } else if s.here || is_local(s.url) { "This computer" } else { "Can't change its files" }
+}
+
+priv fn where_text(s: Server) -> str { if s.ssh != "" { "${s.ssh}  ·  ${s.url} there" } else { s.url.clone() } }
+
+/// The part of the sidebar that says what is connected, and opens the page about it.
+pub fn link_button(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let (color, word) = link_state(d)
+    let here = d.page == .Server
+    let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
+    let name = d.current().title()
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) }), pressed_bg: .Some(t.border), radius: 6.0 })
+    v.stack("link", ui.Box { h: .Fixed(46.0) }) { mut v =>
+        v.button_box("open", "", .Fill, .Fill, st, .Open(.Server))
+        v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "$word: $name")
+        v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, .Open(.Server))
+        v.row("over", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            dot(mut v, "dot", color)
+            v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                cell(mut v, "word", if d.is_live() && d.pause.all { "$word, paused" } else { word }, .Fill, ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
+                cell(mut v, "name", name, .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            }
+        }
+    }
+}
+
+pub fn server_page(d: Deck, mut v: ui.View<Msg>) {
+    let (_, word) = link_state(d)
+    v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => heading(mut v, word) }
+    v.scroll("server", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        about(d, mut v)
+        if d.is_live() { manage(d, mut v) }
+        server_list(d, mut v)
+    }
+}
+
+priv fn about(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let s = d.current()
+    let (color, _) = link_state(d)
+    let st = panel(mut v)
+    v.row("about", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
+        dot(mut v, "dot", color)
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("title", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text("name", s.title(), ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
+                if way_text(s) != s.title() { ui.kit.badge(mut v, "way", way_text(s), .Neutral, DARK) }
+            }
+            v.text_box("where", if d.version == "" { where_text(s) } else { "${where_text(s)}  ·  llama-swap ${d.version}" }, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+            if d.reach is .Failed(why) { v.text_box("why", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+        }
+        if d.reach is .Failed(_) || d.link is .Down { .. } { button(mut v, "again", "Try again", .Secondary, false, .Reconnect) }
+        button(mut v, "edit", "Edit", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: false }))
+    }
+}
+
+/// One thing that can be managed: what it is, how it stands, and the way to it.
+priv fn manage_row(mut v: ui.View<Msg>, key: str, label: str, now: str, more: str, verb: str, move msg: Msg) {
+    let t = theme()
+    v.row(key, ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
+        cell(mut v, "label", label, .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+            cell(mut v, "now", now, .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
+            if more != "" { cell(mut v, "more", more, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)) }
+        }
+        button(mut v, "go", verb, .Secondary, false, move msg)
+    }
+}
+
+priv fn manage(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("manage", ui.Box { gap: 2.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Manage")
+        let up = d.models.filter({ m => m.is_up() }).len()
+        let state = if d.pause.all { "Paused" } else { "Taking requests" }
+        v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
+            cell(mut v, "label", "Requests", .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            cell(mut v, "now", "$state  ·  ${d.flights_text()}  ·  $up of ${plural(d.models.len(), "model", "models")} loaded", .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
+            pause_button(d, mut v, .Sm)
+        }
+        if d.manages() {
+            manage_row(mut v, "config", "Settings", config_text(d.conf), config_more(d.conf), "Set up models", .View(2))
+            manage_row(mut v, "files", "Models", root_text(d.library), files_text(d.library), "See models", .View(0))
+            manage_row(mut v, "engines", "Engines", if d.builds.looking && d.builds.plans.is_empty() { "Looking" } else { engines_text(d.builds) }, "", "See engines", .View(3))
+            manage_row(mut v, "queue", "Queue", queue_text(d.conf), "", "See the queue", .View(4))
+        } else if d.current().ssh == "" {
+            manage_row(mut v, "config", "Settings", "To look at only", "An http:// or https:// address doesn't reach the files there.", "Look at them", .View(2))
+            v.row("more", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("why", "With its SSH address, swapdeck can change its settings from here too.", .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                button(mut v, "here", "It's this computer", .Ghost, false, .Here)
+                button(mut v, "ssh", "Use SSH", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: true }))
+            }
+        }
+        manage_row(mut v, "apps", "Apps", "Settings to copy into Claude Code, Open WebUI or a script", "", "Connect an app", .Connect(.Show))
+    }
+}
+
+pub fn config_text(c: Conf) -> str { if c.file == "" { "No config file chosen" } else { c.file.clone() } }
+
+/// What there is to know about the file before changing it.
+pub fn config_more(c: Conf) -> str {
+    if c.saving { return "Saving" }
+    if c.reading { return "Reading" }
+    if c.file == "" { return "Say where llama-swap's config file is to change it from here." }
+    if c.trouble != "" { return "${c.trouble}." }
+    let n = plural(c.entries.len(), "model", "models")
+    if c.watched { "$n  ·  llama-swap reloads it by itself after a save" } else { "$n  ·  llama-swap needs a restart after a save" }
+}
+
+priv fn root_text(l: Library) -> str { if l.root == "" { "No models folder chosen" } else { l.root.clone() } }
+
+pub fn files_text(l: Library) -> str {
+    if l.root == "" { return "" }
+    if l.trouble != "" { return "${l.trouble}." }
+    if !l.scanned { return "Looking" }
+    if l.items.is_empty() { return "No models in it yet" }
+    let bytes: u64 = 0
+    for x in l.items { bytes += x.size }
+    "${plural(l.items.len(), "model", "models")}  ·  ${size_text(bytes)}"
+}
+
+/// Each engine the config uses once, such as `llama.cpp b13678, ninfer`.
+pub fn engines_text(b: Builds) -> str {
+    let out: Vec<str> = []
+    for p in b.plans {
+        let name = engine_text(engine_of(p.exe), build_number(p.exe))
+        if name != "" && !out.contains(name) { out.push(name) }
+    }
+    if out.is_empty() { "None known yet" } else { std.text.join(out, ", ") }
+}
+
+priv fn queue_text(c: Conf) -> str {
+    if !c.is_open() { return "Known once the config file is open" }
+    if c.scheduler != "fifo" { return "Its own scheduler, ${c.scheduler}" }
+    if c.ranks.is_empty() { "First come, first served" } else { "${plural(c.ranks.len(), "model has", "models have")} a priority" }
+}
+
+priv fn server_list(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("servers", ui.Box { gap: 2.0, style: st }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            subheading(mut v, "title", "Servers")
+            v.space()
+            button(mut v, "add", "Add a server", .Secondary, false, .Form(.Add))
+        }
+        let all = d.all_servers()
+        for i in 0..all.len() {
+            let s = all[i]
+            let on = i == d.server
+            v.row_at("server", i, ui.Box { gap: 12.0, h: .Fixed(40.0), align: .Center }) { mut v =>
+                let (color, _) = link_state(d)
+                dot(mut v, "dot", if on { color } else { t.border })
+                v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                    cell(mut v, "where", where_text(s), .Fill, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                }
+                cell(mut v, "way", if way_text(s) == s.title() { "" } else { way_text(s) }, .Fixed(140.0), ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                v.row("acts", ui.Box { w: .Fixed(210.0), gap: 12.0, align: .Center, justify: .End }) { mut v =>
+                    if on { return }
+                    // This computer always stays.
+                    if s.ssh != "" || !is_local(s.url) { button(mut v, "drop", "Remove", .Ghost, false, .DropServer(i)) }
+                    button(mut v, "edit", "Edit", .Ghost, false, .Form(.Edit { index: i, over_ssh: false }))
+                    button(mut v, "use", "Connect", .Secondary, false, .UseServer(i))
+                }
+            }
+        }
+    }
+}
+
+priv fn form_field(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, help: str, send: |move ui.FieldChange| -> FormMsg) {
+    let t = theme()
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        v.text("label", label, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+        let st = field_style(mut v, "typed", f.value == "")
+        v.text_field("typed", label, f, .{ style: st }, { move c => .Form(send(move c)) })
+        if help != "" { v.text_box("help", help, .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)) }
+    }
+}
+
+/// Drawn over the window while it is open.
+pub fn server_form(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let f = d.form
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56)), pad: ui.Insets { top: 12.0 } })
+    let box = v.style(ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(20.0)
+    })
+    v.col("form", ui.Box { w: .Fill, h: .Fill, style: scrim, align: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(520.0), h: .Hug, gap: 14.0, style: box }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Form(.Close))
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.text("title", if f.index >= d.servers.len() { "Add a server" } else { "Edit ${f.was.title()}" }, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+                v.space()
+                choices(mut v, "way", ["Directly", "Over SSH"], if f.over_ssh { 1 } else { 0 }, { n => .Form(.Way(n)) })
+            }
+            form_field(mut v, "name", "Name", f.name, "Optional", { move x => .EditName(move x) })
+            if f.over_ssh {
+                form_field(mut v, "ssh", "SSH address", f.ssh, "What you would type after ssh, such as you@gpu-box or a name from your SSH config. swapdeck uses this computer's own ssh and its keys, and stores no password.", { move x => .EditSsh(move x) })
+                form_field(mut v, "url", "llama-swap address, as seen on that computer", f.url, "Usually http://127.0.0.1:8080", { move x => .EditUrl(move x) })
+            } else {
+                form_field(mut v, "url", "llama-swap address", f.url, "For example http://127.0.0.1:8080. On another computer, its files can only be looked at this way. SSH can change them too.", { move x => .EditUrl(move x) })
+            }
+            form_field(mut v, "key", "API key file on this computer", f.key, "A text file holding only the key. swapdeck remembers where the file is, not the key. Leave it empty if llama-swap has no key.", { move x => .EditKey(move x) })
+            if f.wrong != "" { v.text_box("wrong", f.wrong, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+            v.row("end", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Form(.Close))
+                if f.index == d.server { ui.kit.button(mut v, "save", "Save and connect", ui.kit.ButtonStyle {}, DARK, .Form(.Save { connect: false })) }
+                else {
+                    ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Secondary }, DARK, .Form(.Save { connect: false }))
+                    ui.kit.button(mut v, "go", "Save and connect", ui.kit.ButtonStyle {}, DARK, .Form(.Save { connect: true }))
+                }
+            }
+        }
+    }
+}

@@ -46,6 +46,9 @@ pub struct Release {
 @derive(std.Eq)
 pub enum Newest { Unasked, Asking, Known(Vec<Release>), Failed(str) }
 
+/// Downloads go through this computer's curl, onto this computer's disk.
+pub const NOT_THERE: str = "swapdeck can't download onto another computer yet. Open it there for that."
+
 /// What the person did on the page about engines.
 pub enum BuildsMsg {
     /// Ask GitHub what is newest.
@@ -82,6 +85,8 @@ pub struct Builds {
     pub missing: Vec<str> = []
     /// For `main`: look at the folders again.
     pub look: bool = true
+    /// Another computer is looking.
+    pub looking: bool = false
     /// The model whose other builds are on show, or nothing.
     pub switching: str = ""
     pub newest: Newest = .Unasked
@@ -259,31 +264,56 @@ priv fn look_in(dir: str) -> Option<Build> needs { std.sys.Fs } {
     .None
 }
 
+/// What a look at the folders found. `whole` is false when it broke off.
+pub struct Looked { pub whole: bool = true, pub found: Vec<Build> = [], pub blamas: Vec<Build> = [], pub ninfers: Vec<Build> = [], pub ninfer_files: Vec<NinferFile> = [], pub missing: Vec<str> = [] }
+
+/// Lists the engines `plans` point at and those beside them. `models` is the models folder.
+pub fn look_around_for(plans: Vec<Plan>, models: str) -> Looked needs { std.sys.Fs } {
+    let l = Looked { found: find_builds(plans), blamas: find_blamas(plans), ninfers: find_ninfers(plans) }
+    if !l.ninfers.is_empty() { l.ninfer_files = find_ninfer_files(models) }
+    for p in plans {
+        if !is_full_path(p.exe) || l.missing.contains(p.exe) { continue }
+        let there = std.sys.Fs.exists(p.exe) catch { std.sys.IoError { .. } => true }
+        if !there { l.missing.push(p.exe.clone()) }
+    }
+    l
+}
+
+pub fn Builds.take_in(mut b: Builds, move l: Looked) {
+    if !l.whole { b.look = true; return }
+    b.found = l.found
+    b.blamas = l.blamas
+    b.ninfers = l.ninfers
+    b.ninfer_files = l.ninfer_files
+    b.missing = l.missing
+}
+
+/// Brings the plans in line with the config's text.
+pub fn Builds.read(mut b: Builds, text: str) {
+    if b.text == text { return }
+    b.text = text.clone()
+    b.broken = ""
+    b.plans = read_plans(text) catch { CantEdit { why } => { b.broken = why; [] } }
+    b.look = true
+}
+
+/// The folder of the build to delete, once, unless the config names it by now.
+pub fn Builds.dropping(mut b: Builds) -> Option<str> {
+    let x = std.mem.take(mut b.drop)?
+    b.look = true
+    if b.broken != "" { b.told = "Nothing was removed: swapdeck can't read llama-swap's config"; return .None }
+    if !b.users(x).is_empty() || b.names(x.dir) { b.told = "Nothing was removed: llama-swap's config names it now"; return .None }
+    .Some(x.dir.clone())
+}
+
 /// Brings the page's facts in line with the config's text, and lists the folders when asked to or
 /// when the config points somewhere new. True means there may be news to draw.
 pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
-    if b.text != text {
-        b.text = text.clone()
-        b.broken = ""
-        b.plans = read_plans(text) catch { CantEdit { why } => { b.broken = why; [] } }
-        b.look = true
-    }
-    if std.mem.take(mut b.drop) is .Some(x) {
-        b.told = if b.broken != "" { "Nothing was removed: swapdeck can't read llama-swap's config" } else if b.users(x).is_empty() && !b.names(x.dir) { remove_build(x.dir) } else { "Nothing was removed: llama-swap's config names it now" }
-        b.look = true
-    }
+    b.read(text)
+    if b.dropping() is .Some(dir) { b.told = remove_build(dir) }
     if !b.look { return false }
     b.look = false
-    b.found = find_builds(b.plans)
-    b.blamas = find_blamas(b.plans)
-    b.ninfers = find_ninfers(b.plans)
-    b.ninfer_files = if b.ninfers.is_empty() { [] } else { find_ninfer_files(b.models) }
-    b.missing = []
-    for p in b.plans {
-        if !is_full_path(p.exe) || b.missing.contains(p.exe) { continue }
-        let there = std.sys.Fs.exists(p.exe) catch { std.sys.IoError { .. } => true }
-        if !there { b.missing.push(p.exe.clone()) }
-    }
+    b.take_in(look_around_for(b.plans, b.models))
     true
 }
 
@@ -339,6 +369,7 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
         .StopGet => d.builds.stop = true
         .Get(on) => {
             if d.builds.haul is .Some(_) { return }
+            if d.ssh != "" { d.builds.told = NOT_THERE; return }
             let .Known(list) = d.builds.newest else { return }
             let .Some(b) = newest_for(list, on, d.overlay_can) else { return }
             d.builds.told = ""

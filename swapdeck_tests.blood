@@ -114,9 +114,9 @@ test "writes times and text" {
 }
 
 test "command line wins over saved settings" {
-    let s = read_args(Settings { url: "http://old", key_file: "k" }, ["--url", "new:1/"]) catch { _ => { assert false; return } }
+    let s = read_args(Settings { servers: [Server { url: "http://old", key_file: "k" }] }, ["--url", "new:1/", "--key-file", "k"]) catch { _ => { assert false; return } }
     let .Some(x) = s else { assert false; return }
-    assert x.url == "http://new:1" && x.key_file == "k"
+    assert x.now() == Server { url: "http://new:1", key_file: "k" } && x.servers.len() == 2
     let bad = try { let _ = read_args(Settings {}, ["--url"])?; false } catch { BadUse { .. } => true }
     assert bad
 }
@@ -135,7 +135,7 @@ test "Models opens where it was left" {
 /// Draws every page in every connection state without a window.
 test "every page draws" {
     for state in 0..3 {
-        for page in [Page.Live, .Library, .Models, .Engines, .Analytics, .Activity, .Logs, .Settings] {
+        for page in [Page.Live, .Server, .Library, .Models, .Engines, .Analytics, .Activity, .Logs, .Settings] {
             let d = live()
             d.page = page
             d.gauges = Gauges { name: "card", now: 9_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 8_000, value: 2.0 }] }

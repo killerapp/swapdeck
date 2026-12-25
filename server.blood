@@ -1,0 +1,155 @@
+/// The llama-swaps swapdeck knows, and going from one to another. One is in use at a time: `Deck` holds
+/// what is true of it, and `servers` what to start the others with.
+namespace swapdeck
+
+/// One llama-swap and what belongs to it.
+@derive(std.Json, std.Eq)
+pub struct Server {
+    /// What the person calls it. May be empty.
+    pub name: str = ""
+    /// What to type after `ssh` to get to its computer. Empty when `url` is reached directly.
+    pub ssh: str = ""
+    /// llama-swap's address. With `ssh`, the address it has on that computer.
+    pub url: str = "http://127.0.0.1:8080"
+    pub key_file: str = ""
+    /// llama-swap's config file, and whether the person chose it.
+    pub config_file: str = ""
+    pub config_by_hand: bool = false
+    pub models_folder: str = ""
+    /// The person says `url` is this computer's, although it doesn't look like it.
+    pub here: bool = false
+}
+
+/// How the files on the server's computer are reached.
+@derive(std.Eq)
+pub enum Reach {
+    /// Without SSH.
+    Direct
+    Opening
+    Open
+    /// A whole sentence, for the person.
+    Failed(str)
+}
+
+/// What tells this llama-swap from others. Two can have the same address, each on its own computer.
+pub fn place_name(ssh: str, url: str) -> str { if ssh == "" { url.clone() } else { "$ssh $url" } }
+
+pub fn Server.place(s: Server) -> str { place_name(s.ssh, s.url) }
+
+/// Its name, or else what tells the most about where it is.
+pub fn Server.title(s: Server) -> str {
+    if s.name != "" { s.name.clone() } else if s.ssh != "" { s.ssh.clone() } else if s.here || is_local(s.url) { "This computer" } else { host_of(s.url) }
+}
+
+/// Why this can't be a server, or "". `ssh` goes on ssh's command line and may end up in one of the
+/// person's own `ProxyCommand`s, so only what names and addresses are made of gets through.
+pub fn server_fault(ssh: str, url: str) -> str {
+    if url == "" || host_of(url) == "" { return "Type llama-swap's address, such as http://127.0.0.1:8080." }
+    if ssh == "" { return "" }
+    if ssh.starts_with("-") { return "An SSH address can't start with a dash." }
+    for i in 0..ssh.len() {
+        let b = ssh.byte(i)
+        let fine = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' || b == '@' || b == ':' || b == '[' || b == ']' || b == '/'
+        if !fine { return "Type the SSH address as user@computer, or a name from your SSH config. Options such as a port belong in that config, or write ssh://user@computer:2222." }
+    }
+    if ssh.contains("/") && !ssh.starts_with("ssh://") { return "Type the SSH address as user@computer, without a folder." }
+    if !url.starts_with("http://") { return "Over SSH, llama-swap's address starts with http://. SSH already encrypts what goes over the network." }
+    ""
+}
+
+/// The server in use as it is now.
+pub fn Deck.current(d: Deck) -> Server {
+    let s = if d.server < d.servers.len() { d.servers[d.server].clone() } else { Server {} }
+    s.ssh = d.ssh.clone()
+    s.url = d.url.clone()
+    s.key_file = d.key_file.clone()
+    s.config_file = d.conf.file.clone()
+    s.config_by_hand = d.conf.by_hand && d.conf.file != ""
+    s.models_folder = d.library.root.clone()
+    s.here = d.here && !is_here(d.url, d.computer)
+    s
+}
+
+/// Every server, the one in use as it is now.
+pub fn Deck.all_servers(d: Deck) -> Vec<Server> {
+    let out = d.servers.clone()
+    if d.server < out.len() { out[d.server] = d.current() } else { out.push(d.current()) }
+    out
+}
+
+/// swapdeck can read and change the files on llama-swap's computer.
+pub fn Deck.manages(d: Deck) -> bool { d.here || d.reach is .Open }
+
+/// Puts server `at` in place of the one in use. `main` connects to it next.
+pub fn Deck.take_up(mut d: Deck, at: u64) {
+    let s = d.servers[at].clone()
+    d.server = at
+    d.ssh = s.ssh.clone()
+    d.url = s.url.clone()
+    d.key_file = s.key_file.clone()
+    d.here = s.ssh == "" && (s.here || is_here(s.url, d.computer))
+    d.reach = if s.ssh == "" { .Direct } else { .Opening }
+    d.conf = Conf { by_hand: s.config_by_hand }
+    d.conf.start(s.config_file)
+    d.library.use_folder(s.models_folder)
+    d.library.hint = ""; d.library.hint_from = ""
+    d.library.out = []
+    d.library.windows = on_windows()
+    // What GitHub said and a download under way have nothing to do with the server.
+    let b = std.mem.replace(mut d.builds, Builds {})
+    d.builds.auto = b.auto
+    d.builds.newest = b.newest.clone()
+    d.builds.haul = b.haul.clone()
+    d.redial = true
+}
+
+/// Goes to another server, after asking when something would be lost.
+pub fn Deck.use_server(mut d: Deck, at: u64) {
+    if at >= d.servers.len() || at == d.server { return }
+    let lost: Vec<str> = []
+    if d.conf.file != "" && d.conf.is_edited() { lost.push("Your changes to its settings aren't saved and will be gone.") }
+    if d.paused_here { lost.push("You paused it from here, and it stays paused until someone resumes it.") }
+    if lost.is_empty() { d.move_to(at); return }
+    d.ask = .Some(Question { title: "Leave ${d.current().title()}?", body: std.text.join(lost, " "), verb: "Leave", step: .Move(at) })
+}
+
+/// Goes to another server without asking.
+pub fn Deck.move_to(mut d: Deck, at: u64) {
+    if at >= d.servers.len() { return }
+    d.servers = d.all_servers()
+    d.take_up(at)
+}
+
+/// Keeps `s` as server `at`, or as a new one when `at` is just past the end.
+pub fn Deck.save_server(mut d: Deck, at: u64, move s: Server) {
+    s.name = s.name.trim().clone()
+    s.ssh = s.ssh.trim().clone()
+    s.url = tidy_url(s.url)
+    // Explorer's "Copy as path" adds quotes.
+    s.key_file = s.key_file.trim().replace("\"", "")
+    let why = server_fault(s.ssh, s.url)
+    if why != "" { d.fault = why; return }
+    d.servers = d.all_servers()
+    if at > d.servers.len() { return }
+    d.servers_changed = true
+    if at == d.servers.len() { d.servers.push(move s); return }
+    let old = d.servers[at].clone()
+    if old.place() != s.place() {
+        // These belong to the llama-swap at the old address.
+        if s.config_file == old.config_file { s.config_file = ""; s.config_by_hand = false }
+        if s.models_folder == old.models_folder { s.models_folder = "" }
+        if s.here == old.here { s.here = false }
+    }
+    let same = old.place() == s.place() && old.key_file == s.key_file && old.config_file == s.config_file && old.models_folder == s.models_folder && old.here == s.here
+    d.servers[at] = move s
+    if at == d.server && !same { d.take_up(at) }
+}
+
+/// Takes a server off the list. The last one stays.
+pub fn Deck.drop_server(mut d: Deck, at: u64) {
+    if at >= d.servers.len() || d.servers.len() == 1 { return }
+    d.servers = d.all_servers()
+    let _ = d.servers.try_remove(at)
+    d.servers_changed = true
+    if at == d.server { d.take_up(0) } else if at < d.server { d.server -= 1 }
+}

@@ -3,7 +3,10 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Library, Models, Engines, Queue, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Server, Library, Models, Engines, Queue, Analytics, Activity, Logs, Settings }
+
+/// The pages that tell of files on llama-swap's computer.
+pub fn Page.shows_files(p: Page) -> bool { p == .Server || p.is_models() }
 
 /// The pages that share "Models" in the sidebar.
 pub fn Page.is_models(p: Page) -> bool { p == .Library || p == .Models || p == .Engines || p == .Queue }
@@ -25,7 +28,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order), Drop(Build) }
+pub enum Step { Ask(Job), Forget, Move(u64), Library(HubJob), Leave, Fetch(Order), Drop(Build) }
 
 /// What the person did.
 pub enum Msg {
@@ -49,14 +52,21 @@ pub enum Msg {
     Pick(u64)
     Yes
     No
+    /// Go to the server at this place in the list.
+    UseServer(u64)
+    /// Keep a server at this place in the list, or add it when that is just past the end.
+    SaveServer { index: u64, server: Server }
+    /// Take a server off the list.
+    DropServer(u64)
+    /// Connect again now.
+    Reconnect
+    /// Something in the form that adds or changes a server.
+    Form(FormMsg)
     HideFault
     LogsFrom(u64)
     HoldLogs
     /// Show the models the config leaves off its list, or put them away.
     ShowHidden
-    EditUrl(ui.FieldChange)
-    EditKeyFile(ui.FieldChange)
-    Save
     /// Turn keeping usage history on or off.
     Keep
     /// Delete the kept history.
@@ -75,6 +85,16 @@ pub struct Deck {
     /// The page of Models that was open last.
     pub models_page: Page = .Library
     pub link: Link = .Connecting
+    /// Every server, and which one is in use. That one's entry is out of date: see `Deck.current`.
+    pub servers: Vec<Server> = [Server {}]
+    pub server: u64 = 0
+    /// What is typed to add a server or change one.
+    pub form: Form = Form {}
+    /// The list changed, so the settings need saving.
+    pub servers_changed: bool = false
+    /// How to get to llama-swap's computer over SSH, or "", and how that is going.
+    pub ssh: str = ""
+    pub reach: Reach = .Direct
     pub url: str = ""
     pub key_file: str = ""
     /// This computer's name, and whether llama-swap runs on it. Only then are its files here.
@@ -127,8 +147,6 @@ pub struct Deck {
     pub fault: str = ""
     /// Loads and unloads this window asked for that haven't ended.
     pub busy: Vec<Job> = []
-    pub url_field: ui.TextField = ui.TextField {}
-    pub key_field: ui.TextField = ui.TextField {}
     /// Clock readings in ns: now, when the models were last described, and when the requests were.
     pub now: u64 = 0
     pub models_at: u64 = 0
@@ -181,14 +199,13 @@ pub const LOG_LINES: u64 = 500
 
 pub fn Deck.start(url: str, key_file: str) -> Deck {
     let d = Deck { url: url.clone(), key_file: key_file.clone(), here: is_here(url, "") }
-    d.url_field.set(url)
-    d.key_field.set(key_file)
     d
 }
 
 /// Forgets everything heard from the last connection.
 pub fn Deck.reset(mut d: Deck) {
     d.link = .Connecting
+    d.reach = if d.ssh == "" { .Direct } else { .Opening }
     d.saved = []; d.seen = Set.new(); d.unsaved = []
     d.timed_from = 0; d.timed = false
     d.engines = []; d.models = []; d.hidden = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
@@ -208,6 +225,10 @@ pub fn Deck.reset(mut d: Deck) {
     d.version = ""
     d.version_asked = false
     d.redial = false
+    // What was asked for went with the connection.
+    d.conf.give_up()
+    d.library.scanning = false
+    if d.builds.looking { d.builds.looking = false; d.builds.look = true }
 }
 
 pub fn Deck.is_live(d: Deck) -> bool { d.link is .Live }
@@ -250,9 +271,9 @@ pub fn tidy_url(typed: str) -> str {
     }
 }
 
-/// Asks llama-swap for its version when Settings, the only page that shows it, is open.
+/// Asks llama-swap for its version when a page that shows it is open.
 fn Deck.ask_version(mut d: Deck) {
-    if d.version_asked || d.page != .Settings || !d.is_live() { return }
+    if d.version_asked || d.page != .Settings && d.page != .Server || !d.is_live() { return }
     d.version_asked = true
     d.send(.FetchVersion)
 }
@@ -266,12 +287,12 @@ pub fn on(mut d: Deck, move msg: Msg) {
         }
         .Open(p) => {
             // The file may have changed since it was last looked at.
-            if p.is_models() && d.conf.file != "" { d.conf.wish = .Read }
-            if p == .Engines { d.builds.look = true }
+            if p.shows_files() && d.conf.file != "" { d.conf.wish = .Read }
+            if p == .Engines || p == .Server { d.builds.look = true }
             if d.page.is_models() { d.models_page = d.page }
             d.page = p
             d.ask_version()
-            if p == .Library { d.scan_library() }
+            if p == .Library || p == .Server && !d.library.scanned { d.scan_library() }
             d.look_away()
         }
         .Conf(m) => on_conf(mut d, move m)
@@ -357,6 +378,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if std.mem.replace(mut d.ask, .None) is .Some(q) {
                 match q.step {
                     .Ask(job) => d.send(job.clone())
+                    .Move(at) => d.move_to(at)
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
@@ -366,6 +388,11 @@ pub fn on(mut d: Deck, move msg: Msg) {
             }
         }
         .No => d.ask = .None
+        .UseServer(at) => d.use_server(at)
+        .SaveServer { index, server } => d.save_server(index, move server)
+        .DropServer(at) => d.drop_server(at)
+        .Reconnect => d.redial = true
+        .Form(m) => on_form(mut d, move m)
         .HideFault => d.fault = ""
         .LogsFrom(n) => d.logs_from = n
         .ShowHidden => d.show_hidden = !d.show_hidden
@@ -376,8 +403,6 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 trim_logs(mut d.logs)
             }
         }
-        .EditUrl(c) => { let _ = d.url_field.apply_change(c) }
-        .EditKeyFile(c) => { let _ = d.key_field.apply_change(c) }
         .Keep => {
             d.keep = !d.keep
             d.keep_changed = true
@@ -397,20 +422,6 @@ pub fn on(mut d: Deck, move msg: Msg) {
             verb: "Delete"
             step: .Forget
         })
-        .Save => {
-            let url = tidy_url(d.url_field.value)
-            if url != d.url {
-                // The file belongs to the llama-swap at the old address.
-                d.conf = Conf {}
-                d.here = is_here(url, d.computer)
-            }
-            d.url = url
-            // Explorer's "Copy as path" adds quotes.
-            d.key_file = d.key_field.value.trim().replace("\"", "")
-            d.url_field.set(d.url)
-            d.key_field.set(d.key_file)
-            d.redial = true
-        }
     }
 }
 
@@ -433,7 +444,9 @@ pub fn hear(mut d: Deck, move news: News) {
             d.ask_version()
         }
         .Down { why, denied } => {
-            d.link = .Down { why, denied }
+            // ssh hangs up when nothing listens over there, which looks like this from here.
+            let hung_up = d.reach is .Open && why == "The connection broke off"
+            d.link = .Down { why: if hung_up { "llama-swap isn't answering on ${d.ssh}" } else { why }, denied }
             // It may come back with other settings, or as another version.
             d.remote = Remote {}
             d.version = ""
@@ -485,6 +498,12 @@ pub fn hear(mut d: Deck, move news: News) {
             }
             .Other => {}
         }
+        .Reach(r) => {
+            if r is .Failed(why) && !(d.link is .Down { .. }) { d.link = .Down { why: "The SSH connection didn't open", denied: false } }
+            d.reach = r
+            if d.reach is .Open { d.look_again() }
+        }
+        .Files(n) => hear_files(mut d, move n)
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
         .Settings(r) => d.remote = r

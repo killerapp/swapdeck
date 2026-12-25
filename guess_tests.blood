@@ -44,8 +44,7 @@ test "opens the found config, and only for its own llama-swap" {
     d.conf.name_field.set("typed")
     assert !d.adopt_conf("/b.yaml")
     // Another address is another llama-swap, whose file this isn't.
-    d.url_field.set("http://192.168.1.5:8080")
-    on(mut d, .Save)
+    on(mut d, .SaveServer { index: 0, server: Server { url: "http://192.168.1.5:8080" } })
     assert d.conf.file == "" && d.conf.text == "" && !d.here
     on(mut d, .Here)
     assert d.here

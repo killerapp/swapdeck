@@ -96,7 +96,7 @@ pub fn lines_of(rows: Vec<Saved>) -> std.bytes.Bytes {
     out
 }
 
-/// The file for one llama-swap, so two servers don't mix.
+/// The file for one llama-swap, so two servers don't mix. `url` is what `place_name` calls it.
 pub fn history_name(url: str) -> str {
     let out = std.bytes.Bytes.new()
     let from: u64 = if url.starts_with("http://") { 7 } else { 0 }

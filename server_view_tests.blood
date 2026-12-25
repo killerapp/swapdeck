@@ -1,0 +1,98 @@
+/// The page behind "Connected", and the form for servers.
+namespace swapdeck
+
+priv fn three_ways() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.servers = [Server {}, Server { name: "GPU box", ssh: "demo@gpu-box" }, Server { url: "https://llm.example.com" }]
+    d
+}
+
+priv fn nodes_of(d: Deck) -> u64 {
+    let w = ui.Scene.open<Msg>(256, 1040.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+    let n = w.node_count()
+    w.close()
+    n
+}
+
+test "the form adds a server and goes to it" {
+    let d = three_ways()
+    on(mut d, .Form(.Add))
+    assert d.form.open && d.form.over_ssh && d.form.index == 3
+    on(mut d, .Form(.Save { connect: true }))
+    assert d.form.open && d.form.wrong != "" && d.servers.len() == 3
+    d.form.ssh.set("-oProxyCommand=x")
+    on(mut d, .Form(.Save { connect: true }))
+    assert d.form.open && d.form.wrong != "" && d.servers.len() == 3
+    d.form.ssh.set(" me@den ")
+    d.form.key.set("\"C:\\keys\\a.txt\"")
+    on(mut d, .Form(.Save { connect: true }))
+    assert !d.form.open && d.servers.len() == 4 && d.server == 3 && d.redial
+    assert d.ssh == "me@den" && d.key_file == "C:\\keys\\a.txt" && !d.here && !d.manages()
+}
+
+test "the form refuses an address that is on the list" {
+    let d = three_ways()
+    on(mut d, .Form(.Add))
+    d.form.ssh.set("demo@gpu-box")
+    on(mut d, .Form(.Save { connect: false }))
+    assert d.form.wrong.contains("GPU box") && d.servers.len() == 3
+    // The same address on this computer is another llama-swap.
+    d.form.ssh.set("demo@other")
+    on(mut d, .Form(.Save { connect: false }))
+    assert d.servers.len() == 4 && d.server == 0 && !d.redial
+}
+
+test "a web address can be turned into an SSH one" {
+    let d = three_ways()
+    on(mut d, .UseServer(2))
+    assert !d.manages()
+    on(mut d, .Form(.Edit { index: 2, over_ssh: true }))
+    assert d.form.ssh.value == "llm.example.com" && d.form.url.value == "http://127.0.0.1:8080"
+    // Going back to Directly drops the SSH address.
+    on(mut d, .Form(.Way(0)))
+    assert d.form.server().ssh == ""
+}
+
+test "the page says what is known of the files" {
+    assert config_text(Conf {}) == "No config file chosen" && files_text(Library {}) == ""
+    assert files_text(Library { root: "/m", scanned: true, items: [Item { key: "a.gguf", name: "a", size: 1_000_000_000 }] }) == "1 model  ·  1.0 GB"
+    assert config_more(Conf { file: "c", watched: true }).contains("by itself") && config_more(Conf { file: "c" }).contains("restart")
+    assert engines_text(Builds {}) == "None known yet"
+}
+
+test "the page draws for every way to a server" {
+    for at in 0..3 {
+        for reach in [Reach.Direct, .Opening, .Open, .Failed("ssh said no.")] {
+            for page in [Page.Server, .Library, .Models, .Engines, .Queue] {
+                let d = three_ways()
+                on(mut d, .UseServer(at))
+                d.reach = reach.clone()
+                hear(mut d, .Up)
+                d.page = page
+                assert nodes_of(d) > 8
+                on(mut d, .Form(.Edit { index: at, over_ssh: false }))
+                assert nodes_of(d) > 20
+            }
+        }
+    }
+}
+
+test "an SSH server never passes for this computer" {
+    let d = three_ways()
+    on(mut d, .UseServer(1))
+    assert disk_name(d) == "GPU box" && !d.manages()
+    assert std.text.join(connect_notes(d), " ").contains("GPU box")
+    d.reach = .Open
+    assert d.manages()
+}
+
+test "a model there isn't measured against this computer's card" {
+    let d = three_ways()
+    d.library.card = 24_000_000_000
+    assert d.card_bytes() == 24_000_000_000
+    on(mut d, .UseServer(1))
+    d.library.card = 24_000_000_000
+    assert d.card_bytes() == 0
+}
