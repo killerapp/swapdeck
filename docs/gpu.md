@@ -36,6 +36,8 @@ With `llama_swap` in the settings, its loaded models take their part of the card
 "llama_swap": {"url": "http://127.0.0.1:8080", "models": [{"name": "chat", "memory": 12000}]}
 ```
 
+If llama-swap wants an API key, add `"key_file": "C:\\path\\key.txt"`, a file that holds only the key. Without the right key, llama-swap counts as not answering, and nobody gets the card.
+
 With `turn_folder`, swapdeck joins programs that take turns by creating a folder: it creates that folder before its first job starts and removes it after the last. If someone else has made it, everyone here waits. It never removes a folder it didn't make.
 
 ## Events
