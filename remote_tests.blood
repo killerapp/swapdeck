@@ -70,7 +70,7 @@ test "a command's harmless parts show" {
 test "the settings llama-swap tells" {
     let r = read_settings(answer_of("globalTTL: 3600\nmodels:\n    a:\n        aliases:\n            - x\n            - y\n        cmd: llama-server -m /m/Q.gguf -c 8192\n        name: Big\n    b:\n        cmd: vllm serve z\n        ttl: 0"))?
     assert r.known && r.ttl == 3600 && r.models.len() == 2
-    assert facts_text(r.models[0], r.ttl) == "Q.gguf  ·  unloads after 1 h 0 min unused  ·  also called x, y"
+    assert facts_text(r.models[0], r.ttl) == "Q.gguf  ·  unloads after 1 h unused  ·  also called x, y"
     assert facts_text(r.models[1], r.ttl) == "stays loaded" && r.models[1].entry.engine == "vLLM"
     assert read_settings(answer_of("globalTTL: 0\nmodels: {}"))?.models.is_empty()
 }
@@ -117,5 +117,25 @@ test "a missing curl is said so" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
         let .Done { fault: .Some(why), .. } = perform(Target { url: "https://box.test", tool: "no-such-curl-here" }, .FetchCards) else { assert false; return }
         assert why.contains("curl")
+    }
+}
+
+test "a stream ends with the window, even while curl hears nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // It takes connections and never says a word.
+        let deaf = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move deaf)
+        let to = Target { url: "https://127.0.0.1:${std.sys.Net.local_port(deaf)?}", tool: curl_path() }
+        let news = std.sync.Channel.new<News>(0)
+        let asked = std.sys.Clock.now()
+        scope {
+            let t = fork { let _: Option<Option<(str, bool)>> = try listen_secure(to, "/api/events", true, news) }
+            std.sys.Clock.sleep(std.time.millis(500))
+            asked = std.sys.Clock.now()
+            t.cancel()
+        }
+        // Waiting for curl to give up by itself takes 5 seconds.
+        assert std.sys.Clock.now() - asked < 2_500_000_000
+        news.release()
     }
 }
