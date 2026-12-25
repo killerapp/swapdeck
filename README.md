@@ -16,11 +16,12 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ## What it does
 
-- **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so.
+- **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so. Requests that wait for another model are listed apart, in the order they will be served, with what each waits for.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
 - **Models, on this computer and find more** lists the GGUF files in your models folder with their size, quantisation, the llama-swap models that use them and an estimate of whether they fit your card. It finds and downloads more from Hugging Face, checks each file against its SHA-256, and deletes a model after asking.
-- **Models, set up** edits llama-swap's config file: context length, GPU layers, how long a model stays loaded, names, adding and removing. Comments and settings swapdeck doesn't know stay as they are. You see the exact lines before anything is saved, a copy is kept next to the file, and Undo goes back.
+- **Models, set up** edits llama-swap's config file: context length, GPU layers, how long a model stays loaded, how many requests it takes at once, names, adding and removing. Comments and settings swapdeck doesn't know stay as they are. You see the exact lines before anything is saved, a copy is kept next to the file, and Undo goes back.
 - **Models, engines** shows which llama.cpp build each model runs on, which builds are on disk, and whether GitHub has a newer one, when you press the button or, if you turn that on, when you open Models. It can download the newer one beside those you have: it is checked against GitHub's SHA-256, gets its own folder, and changes no model until you say so. Move all your models to a build in one go, or one at a time, and back the same way, after seeing the lines that change. A build that llama-swap's config doesn't name can be deleted after a question.
+- **Models, queue** explains how llama-swap picks the next request and sets a priority for each model, through the same review and copy as Set up.
 - **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one. **Time** shows how long requests waited, read and wrote, the typical and slow answer, and how many of a drafter's guesses were kept.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
@@ -71,6 +72,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 
 - It was written against llama-swap v286. Older versions may lack some of what it reads.
 - With an `https://` address, swapdeck connects through the system's `curl` and checks the certificate. With `http://`, your key and everything else travel unencrypted, so use that on your own machine or a network you trust.
+- llama-swap v286 doesn't report its queue. swapdeck works it out from which models are loaded, and the order from the config file, so for a llama-swap on another computer the waiting requests have no order numbers.
 - llama-swap tells what engine a model runs on only while it runs, so a model has no label until swapdeck has seen it loaded.
 - A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause that something else started or also asked for. It learns of a second ask from llama-swap's log, so not when `logLevel` is `warn` or `error`.
 - A timed pause ends by itself only while the overlay is open and llama-swap's log shows that nothing else asked for a pause. With `logLevel` at `warn` or `error` it never does.
@@ -118,6 +120,7 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `hub.blood` | Hugging Face and downloads, through curl |
 | `library_deck.blood`, `library_view.blood` | what the Library page knows, and how it looks |
 | `builds.blood`, `builds_view.blood` | the Engines page: llama.cpp builds in use, on disk and on GitHub |
+| `queue.blood`, `queue_view.blood` | which requests wait, and the priorities |
 | `guess.blood` | suggesting where the config file and the models are |
 | `depot.blood` | downloading a llama.cpp build |
 | `spent.blood` | where the time of finished requests went |
