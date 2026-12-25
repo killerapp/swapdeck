@@ -4,8 +4,6 @@ namespace swapdeck
 /// `llama.cpp b13678`, or just the name when the build isn't known.
 pub fn engine_text(name: str, build: u64) -> str { if build == 0 { name.clone() } else { "$name b$build" } }
 
-priv const BUILD_COLUMNS: [ui.GridTrack; 5] = [.Fixed(110.0), .Fixed(80.0), .Fixed(70.0), .Fr(1.0), .Fixed(200.0)]
-
 pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let b = d.builds
@@ -30,7 +28,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
         // Only llama.cpp's builds are known by number, and only its releases are looked up.
         if b.found.is_empty() { return }
         let st = panel(mut v)
-        v.col("found", ui.Box { gap: 10.0, style: st }) { mut v =>
+        v.col("found", ui.Box { gap: 4.0, style: st }) { mut v =>
             subheading(mut v, "title", "llama.cpp on this computer")
             for i in 0..b.found.len() { build_row(d, b.found[i], i, mut v) }
         }
@@ -75,17 +73,14 @@ priv fn build_name(x: Build) -> str { if x.number == 0 { last_part(x.dir) } else
 priv fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
     let t = theme()
     let users = d.builds.users(x)
-    v.grid("build$i", ui.Box { gap: 12.0 }, BUILD_COLUMNS) { mut v =>
-        cell(mut v, "name", build_name(x), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
-        cell(mut v, "on", x.on, .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
-        cell(mut v, "size", size_text(x.bytes), .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+    v.row("build$i", ui.Box { gap: 12.0, min_h: 26.0, align: .Center }) { mut v =>
+        cell(mut v, "name", build_name(x), .Fixed(110.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "on", x.on, .Fixed(80.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        cell(mut v, "size", size_text(x.bytes), .Fixed(70.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         let used = if users.is_empty() { "Not used by any model" } else { "Used by ${std.text.join(users, ", ")}" }
         v.text_box("used", used, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, if users.is_empty() { t.subtle } else { t.muted }))
-        v.row("do", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            v.space()
-            move_button(d.builds, x, mut v, .Ghost)
-            if d.can_drop(x) { button(mut v, "drop", "Remove", .Ghost, false, .Builds(.Drop(x.dir.clone()))) }
-        }
+        move_button(d.builds, x, mut v, .Ghost)
+        if d.can_drop(x) { button(mut v, "drop", "Remove", .Ghost, false, .Builds(.Drop(x.dir.clone()))) }
     }
 }
 
@@ -109,14 +104,6 @@ priv fn newest(d: Deck, mut v: ui.View<Msg>) {
             button(mut v, "check", if asking { "Asking GitHub" } else { "Check GitHub" }, .Secondary, asking, .Builds(.Check))
         }
         if b.newest is .Failed(why) { v.text_box("failed", "$why.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
-        let lines = b.news_lines(d.overlay_can)
-        for i in 0..lines.len() {
-            let line = lines[i]
-            v.row("line$i", ui.Box { gap: 10.0, h: .Fixed(26.0), align: .Center }) { mut v =>
-                cell(mut v, "text", line.text, .Fill, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
-                if line.get && !(b.haul is .Some(_)) { button(mut v, "get", "Download", .Secondary, false, .Builds(.Get(line.on.clone()))) }
-            }
-        }
         if b.haul is .Some(h) {
             v.row("haul", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.col("about", ui.Box { gap: 3.0 }) { mut v =>
@@ -130,7 +117,15 @@ priv fn newest(d: Deck, mut v: ui.View<Msg>) {
         if b.told != "" {
             v.row("told", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.text_box("text", b.told, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-                if b.arrived != 0 && b.found.find({ x => x.number == b.arrived }) is .Some(x) { move_button(b, x, mut v, .Primary) }
+                if b.arrived != 0 && b.found.find({ x => x.number == b.arrived }) is .Some(x) { move_button(b, x, mut v, .Secondary) }
+            }
+        }
+        let lines = b.news_lines(d.overlay_can)
+        for i in 0..lines.len() {
+            let line = lines[i]
+            v.row("line$i", ui.Box { gap: 10.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+                cell(mut v, "text", line.text, .Fill, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
+                if line.get && !(b.haul is .Some(_)) { button(mut v, "get", "Download", .Secondary, false, .Builds(.Get(line.on.clone()))) }
             }
         }
         toggle(mut v, "auto", "Check when I open Models", b.auto, .Builds(.Auto))

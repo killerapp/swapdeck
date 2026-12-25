@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.9.2"
+const VERSION: str = "0.9.3"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -16,7 +16,14 @@ when there is no key file.
 """
 
 @derive(std.Json)
-pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = "", pub check_builds: bool = false }
+pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = ""
+    /// The llama-swap that file belongs to, and whether the person chose it.
+    pub config_url: str = "", pub config_by_hand: bool = false
+    /// An address the person says is this computer's.
+    pub here_url: str = ""
+    /// Ask GitHub about newer builds by itself.
+    pub check_builds: bool = false
+}
 
 priv struct BadUse { why: str }
 
@@ -91,7 +98,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }
 
-priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone() } }
+priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone(), config_url: d.url.clone(), config_by_hand: d.conf.by_hand && d.conf.file != "", here_url: if d.here && !is_here(d.url, d.computer) { d.url.clone() } else { "" }, check_builds: d.builds.auto } }
 
 /// The key to send (Windows editors can put a byte order mark in front), and why there isn't one if the file can't be read.
 pub fn read_key(file: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
@@ -171,11 +178,12 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             changed = true
         }
         write_history(mut d, dir)
-        if d.suggest_config() { changed = true }
+        if d.find_conf() { changed = true }
         if turn_file(mut d) { changed = true }
         if d.page == .Library && d.suggest_folder() { changed = true }
-        if d.conf.file_changed {
+        if d.conf.file_changed || d.here_changed {
             d.conf.file_changed = false
+            d.here_changed = false
             let why = save_settings(dir, settings_of(d))
             if why != "" { d.fault = why }
         }
@@ -237,7 +245,9 @@ pub fn main() -> u8 {
         Strip.hush()
         let d = Deck.start(s.url, s.key_file)
         d.keep = s.keep_history
-        d.conf.start(s.config_file)
+        d.computer = std.sys.Env.var("COMPUTERNAME") ?? ""
+        d.here = is_here(s.url, d.computer) || s.here_url != "" && s.here_url == s.url
+        if s.config_url == "" || s.config_url == s.url { d.conf.start(s.config_file); d.conf.by_hand = s.config_by_hand }
         d.library.use_folder(s.models_folder)
         d.builds.auto = s.check_builds
         d.overlay_can = Strip.supported() != 0

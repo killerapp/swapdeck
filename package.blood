@@ -1,7 +1,7 @@
 /// `swapdeck`: a native desktop app for watching and steering a llama-swap server.
 Package {
     name: "swapdeck"
-    version: "0.9.2"
+    version: "0.9.3"
     entry: "swapdeck.main"
     ffi: Ffi {
         symbols: ["sd_overlay_*"]

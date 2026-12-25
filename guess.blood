@@ -1,5 +1,5 @@
 /// Working out where llama-swap's config file and the models are, so nobody has to go and look.
-/// llama-swap's address tells neither. What is found is only a suggestion until the person takes it.
+/// llama-swap's address tells neither. Finding and reading them needs no yes; changing anything does.
 namespace swapdeck
 
 /// The model files a command names by their whole path, with `/` between folders.
@@ -48,8 +48,8 @@ pub fn folder_in(cmds: Vec<str>) -> str {
     best
 }
 
-/// Puts the likely models folder in the empty field, once for each new thing learnt. What the person
-/// typed, or took out, stays.
+/// Opens the folder the config's models are in when there is none yet. A model that runs tells of its own
+/// folder only, so that one is just put in the field. What the person typed, or took out, stays.
 pub fn Deck.suggest_folder(mut d: Deck) -> bool {
     if d.library.root != "" { return false }
     let from = std.text.join(d.engines.map { e => e.cmd.clone() }, "\n")
@@ -64,8 +64,7 @@ pub fn Deck.suggest_folder(mut d: Deck) -> bool {
     if found == "" || (d.library.folder.value != "" && d.library.folder.value != d.library.hint) { return false }
     if std.path.host_flavor() is .Windows { found = found.replace("/", "\\") }
     d.library.hint = found.clone()
-    d.library.hint_config = config
-    d.library.folder.set(found)
+    if config { d.library.use_folder(found); d.library.changed = true; d.scan_library() } else { d.library.folder.set(found) }
     true
 }
 
@@ -89,10 +88,49 @@ pub fn config_places(exe: str, cmd: str, dir: str) -> Vec<str> {
     out
 }
 
-/// The config file of the llama-swap that runs on this computer, or "".
-pub fn find_config() -> str needs { Strip, std.sys.Fs } {
+/// The host in an address, in small letters and without its port.
+pub fn host_of(url: str) -> str {
+    let (host, _) = place_of(url)
+    host
+}
+
+/// The host and port in an address such as `http://a:8080/x`, or in `-listen`'s `:8080`.
+priv fn place_of(url: str) -> (str, str) {
+    let bare = url.split("://")
+    let place = std.text.lower(bare[bare.len() - 1].split("/")[0])
+    // The colons inside `[::1]` don't start a port.
+    let at = place.len()
+    for i in 0..place.len() { if place.byte(i) == ':' { at = i } else if place.byte(i) == ']' { at = place.len() } }
+    (place[0..at].clone(), if at == place.len() { "" } else { place[at + 1..place.len()].clone() })
+}
+
+/// Whether `url` leads to this computer, called `computer`, as far as the address tells.
+pub fn is_here(url: str, computer: str) -> bool {
+    let h = host_of(url)
+    let own = std.text.lower(computer)
+    is_local(url) || own != "" && (h == own || h == "$own.local")
+}
+
+/// Whether a llama-swap started with this command answers at `url`'s port.
+pub fn serves(cmd: str, url: str) -> bool {
+    let at = ":8080"
+    let words = words_of(cmd)
+    for i in 1..std.num.max(words.len(), 1) {
+        for flag in ["-listen", "--listen"] {
+            if words[i] == flag && i + 1 < words.len() { at = words[i + 1].clone() }
+            if words[i].starts_with("$flag=") { at = words[i][flag.len() + 1..words[i].len()].clone() }
+        }
+    }
+    let (_, port) = place_of(url)
+    let (_, own) = place_of(at)
+    own == if port == "" { "80" } else { port }
+}
+
+/// The config file of the llama-swap on this computer that answers at `url`, or "".
+priv fn find_config(url: str) -> str needs { Strip, std.sys.Fs } {
     for x in swaps_here() {
         let (exe, cmd, dir) = x
+        if !serves(cmd, url) { continue }
         for place in config_places(exe, cmd, dir) {
             if std.sys.Fs.exists(place) catch { std.sys.IoError { .. } => false } { return place.clone() }
         }
@@ -121,15 +159,19 @@ priv fn swaps_here() -> Vec<(str, str, str)> needs { Strip, std.sys.Fs } {
     out
 }
 
-/// Puts the running llama-swap's config file in the empty field on the first look at Models. Only for a
-/// llama-swap on this computer: another one's files aren't here.
-pub fn Deck.suggest_config(mut d: Deck) -> bool needs { Strip, std.sys.Fs } {
-    if d.conf.sought || d.conf.file != "" || !d.page.is_models() || !is_local(d.url) || !d.is_live() { return false }
+/// Opens the config file of the llama-swap this window is connected to, on the first look at Models after
+/// each connection: it may have been started with another file since. A file the person chose stays.
+pub fn Deck.find_conf(mut d: Deck) -> bool needs { Strip, std.sys.Fs } {
+    if d.conf.sought || d.conf.by_hand || !d.here || !d.page.is_models() || !d.is_live() { return false }
     d.conf.sought = true
-    if d.conf.file_field.value != "" { return false }
-    let found = find_config()
-    if found == "" { return false }
-    d.conf.hint = found.clone()
-    d.conf.file_field.set(found)
+    d.adopt_conf(find_config(d.url))
+}
+
+/// Opens `file`, unless it is open or edits to another one would be lost.
+pub fn Deck.adopt_conf(mut d: Deck, file: str) -> bool {
+    if file == "" || file == d.conf.file || d.conf.file != "" && d.conf.is_edited() { return false }
+    d.conf = Conf { watched: d.conf.watched, sought: true }
+    d.conf.start(file)
+    d.conf.file_changed = true
     true
 }
