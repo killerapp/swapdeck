@@ -177,13 +177,15 @@ priv fn fake_hub(top: str) -> Site needs { std.sys.Env } {
 
 /// Downloads `files` with the real curl, and says how it ended.
 priv fn fetch(top: str, files: Vec<Half>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
-    let site = fake_hub(top)
-    let root = std.path.join(top, "models")
+    fetch_from(fake_hub(top), std.path.join(top, "models"), files)
+}
+
+priv fn fetch_from(site: Site, root: str, files: Vec<Half>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let hub = Hub.new()
     let end = (false, "nothing came back")
     scope {
         let t = fork { fetch_work(site, hub.asks, hub.news) }
-        let _ = hub.asks.try_send(.Get { root, files: files.clone() })
+        let _ = hub.asks.try_send(.Get { root: root.clone(), files: files.clone() })
         loop {
             let n = hub.news.recv() catch { _ => break }
             if n is .Ended { whole, fault, .. } { end = (whole, fault.clone()); break }
@@ -233,6 +235,36 @@ test "downloads, carries on, and checks what arrived" {
             let (_, out) = fetch(top, [Half { repo: "o/M", path: "a.gguf", to: "../a.gguf", size: 1 }])
             assert out != ""
         })?
+    }
+}
+
+/// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
+test "talks to the real Hugging Face" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (std.sys.Env.var("SWAPDECK_ONLINE") ?? "") != "1" { return }
+        let site = Site { tool: curl_path(), base: HUB.clone(), name: "Hugging Face" }
+        let .Found { repos, fault, .. } = hub_do(site, .Find("tiny llama")) else { assert false; return }
+        assert fault == "" && repos.len() > 5
+        let .Found { repos: popular, .. } = hub_do(site, .Find("")) else { assert false; return }
+        assert popular.len() > 5
+        let .Opened { offers, shape, fault: odd, .. } = hub_do(site, .Open("ggml-org/models")) else { assert false; return }
+        assert odd == "" && shape is .Some(_)
+        let .Some(o) = offers.find { x => x.files.len() == 3 && x.quant == "Q8_0" } else { assert false; return }
+        assert o.missing == 0 && o.files[0].sha.len() == 64
+        std.r#test.with_temp_dir("swapdeck", |root| {
+            // The first megabyte is here already, so this also carries on in the middle.
+            let first = first_part(o)
+            let start = fetch_bytes(site, file_url(site.base, first), "0-999999", 2_000_000) catch { NoAnswer { .. } => { assert false; return } }
+            assert start.len() == 1_000_000
+            std.sys.Fs.make_dir_all(std.path.join(root, dir_of(first.to)))?
+            std.sys.write_text(std.path.join(root, "${first.to}.part.json"), std.json.encode(first))?
+            std.fs_ops.write_atomic(std.path.join(root, "${first.to}.part"), start.view_of())?
+            assert fetch_from(site, root, o.files) == (true, "")
+            let s = scan(root)
+            assert s.halves.is_empty() && s.items.len() == 1 && s.items[0].size == o.size && s.items[0].shape is .Some(_)
+        })?
+        let .Opened { fault: none, .. } = hub_do(site, .Open("ggml-org/no-such-model")) else { assert false; return }
+        assert none != ""
     }
 }
 
