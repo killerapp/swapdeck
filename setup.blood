@@ -255,6 +255,8 @@ priv fn propose(mut d: Deck, title: str, verb: str, text: str) {
     let lines = diff(d.conf.text, text)
     if lines.is_empty() { d.conf.wrong = "Nothing is different from the file."; return }
     let notes = notes_on(d, text)
+    // The last save is old news by now.
+    if d.conf.applied == .Done { d.conf.applied = .Unasked }
     d.conf.review = .Some(Review { title: title.clone(), verb: verb.clone(), text: text.clone(), lines, notes })
 }
 
@@ -389,22 +391,23 @@ priv fn last_backup(file: str) -> Option<Backup> needs { std.sys.Fs } {
     let month = std.num.parse_u64(s[4..6]) catch { _ => return .None }
     let day = std.num.parse_u64(s[6..8]) catch { _ => return .None }
     if month == 0 || month > 12 { return .None }
-    .Some(Backup { path: "$folder$best", when: "${s[9..11]}:${s[11..13]} on $day ${MONTHS[month - 1]}" })
+    .Some(Backup { path: "$folder$best", when: "${s[9..11]}:${s[11..13]}, $day ${MONTHS[month - 1]}" })
 }
 
-/// Reads or writes the config file when the page asked for it.
-pub fn turn_file(mut d: Deck) needs { std.sys.Fs } {
+/// Reads or writes the config file when the page asked for it. True when that may have changed the page.
+pub fn turn_file(mut d: Deck) -> bool needs { std.sys.Fs } {
     match std.mem.replace(mut d.conf.wish, .Nothing) {
-        .Nothing => {}
+        .Nothing => return false
         .Read => read_file(mut d.conf)
         .ReadBackup => {
             read_file(mut d.conf)
-            let .Some(b) = d.conf.backup else { return }
-            let text = std.sys.Fs.read_text(b.path) catch { _ => { d.conf.wrong = "Can't read ${b.path}"; return } }
-            propose(mut d, "Go back to the file from ${b.when}?", "Go back", text)
+            let .Some(b) = d.conf.backup else { return true }
+            let text = std.sys.Fs.read_text(b.path) catch { _ => { d.conf.wrong = "Can't read ${b.path}"; return true } }
+            propose(mut d, "Undo the save from ${b.when}?", "Undo", text)
         }
         .Write(text) => write_file(mut d, text)
     }
+    true
 }
 
 priv fn read_file(mut c: Conf) needs { std.sys.Fs } {

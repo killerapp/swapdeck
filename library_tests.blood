@@ -258,7 +258,7 @@ test "talks to the real Hugging Face" {
             assert start.len() == 1_000_000
             std.sys.Fs.make_dir_all(std.path.join(root, dir_of(first.to)))?
             std.sys.write_text(std.path.join(root, "${first.to}.part.json"), std.json.encode(first))?
-            std.fs_ops.write_atomic(std.path.join(root, "${first.to}.part"), start.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(root, "${first.to}.part"), start.view_of())?
             assert fetch_from(site, root, o.files) == (true, "")
             let s = scan(root)
             assert s.halves.is_empty() && s.items.len() == 1 && s.items[0].size == o.size && s.items[0].shape is .Some(_)

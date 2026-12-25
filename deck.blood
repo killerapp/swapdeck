@@ -57,6 +57,7 @@ pub enum Msg {
     Library(LibraryMsg)
     /// Something on the page where models are set up.
     Conf(ConfMsg)
+    Connect(ConnectMsg)
 }
 
 pub struct Deck {
@@ -133,6 +134,8 @@ pub struct Deck {
     pub library: Library = Library {}
     /// llama-swap's config file, and the edits to it.
     pub conf: Conf = Conf {}
+    /// The "Connect an app" panel.
+    pub connect: Connect = Connect {}
     /// Jobs for `main` to send.
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
@@ -314,6 +317,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         }
         .Overlay => d.overlay_flip = true
         .Library(m) => on_library(mut d, move m)
+        .Connect(m) => on_connect(mut d.connect, move m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."
