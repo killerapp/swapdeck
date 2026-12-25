@@ -1,0 +1,352 @@
+/// Turns on a graphics card that several programs share: who holds it, who waits, and who fits
+/// beside whom. Everything here is plain rules over plain values. Reading, writing and the clock are
+/// in gpu_book.blood, and the commands in gpu_command.blood.
+namespace swapdeck.gpu
+
+/// A card, in MiB as `nvidia-smi` counts.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Card { pub id: str, pub name: str = "", pub memory: u64
+    /// Memory that jobs sharing the card leave alone, for the desktop and for estimates that are a bit off.
+    pub spare: u64 = 1024
+}
+
+/// What a kind of job usually needs. A job can say otherwise for itself.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Kind { pub name: str
+    /// Peak memory in MiB. 0 means unknown, so such a job gets the card alone.
+    pub memory: u64 = 0
+    /// How busy it keeps the card, in percent. 0 means unknown, so such a job gets the card alone.
+    pub load: u64 = 0
+    pub alone: bool = false
+    /// Seconds.
+    pub expected: i64 = 600
+    /// Seconds after which it counts as overrunning. 0 means never.
+    pub longest: i64 = 0
+    /// Higher goes first.
+    pub priority: i64 = 0
+    /// It can stop at its next pause point when something with a higher priority waits.
+    pub gives_way: bool = false
+    /// Seconds it may go without a sign of life. 0 takes the general one.
+    pub quiet: i64 = 0
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Rules { pub cards: Vec<Card>, pub kinds: Vec<Kind> = []
+    /// Seconds without a sign of life before a warning.
+    pub quiet: i64 = 60
+    /// Seconds after that warning before the turn is taken back.
+    pub grace: i64 = 60
+    /// How many seconds ahead a waiting job hears that it is next.
+    pub notice: i64 = 300
+    /// Events kept for later reading.
+    pub keep_events: u64 = 5000
+}
+
+/// A job that holds the card, waits for it, or has booked it. Times are unix seconds.
+@derive(std.Json, std.Eq)
+pub struct Turn {
+    pub id: u64, pub card: str, pub project: str, pub job: str = "", pub kind: str = ""
+    pub memory: u64 = 0, pub load: u64 = 0, pub alone: bool = false
+    pub expected: i64 = 600, pub longest: i64 = 0, pub priority: i64 = 0, pub gives_way: bool = false, pub quiet: i64 = 60
+    pub asked_at: i64
+    /// Not before this time. 0 means as soon as possible.
+    pub start_at: i64 = 0
+    /// When it got the card; -1 while it waits.
+    pub since: i64 = -1
+    /// The last sign of life.
+    pub seen_at: i64
+    /// Something is polling for this turn, so silence means it's gone. Otherwise a waiting turn just waits.
+    pub watched: bool = false
+    /// When the silence was noticed, or 0.
+    pub warned_at: i64 = 0
+    pub overran: bool = false
+    pub told_next: bool = false
+    /// The waiting turn it was asked to make room for, or 0.
+    pub pause_for: u64 = 0
+}
+
+pub fn Turn.holds(t: Turn) -> bool { t.since >= 0 }
+
+pub fn Turn.name(t: Turn) -> str { if t.job == "" { t.project.clone() } else { "${t.project}: ${t.job}" } }
+
+/// What happened, to be read by anyone interested, now or later.
+@derive(std.Json, std.Eq)
+pub struct Event {
+    pub number: u64, pub at: i64
+    /// `asked`, `next`, `granted`, `quiet`, `alive`, `overrunning`, `pause`, `finished`, `failed`, `cancelled`,
+    /// `expired`, or whatever a program announced for itself.
+    pub what: str
+    pub card: str = "", pub turn: u64 = 0, pub project: str = "", pub job: str = "", pub kind: str = "", pub text: str = ""
+}
+
+/// A reader that asked for its place to be remembered.
+@derive(std.Json, std.Eq)
+pub struct Reader { pub name: str, pub read: u64 = 0 }
+
+/// Everything that is kept, apart from the events themselves.
+@derive(std.Json, std.Eq)
+pub struct Book {
+    pub last_turn: u64 = 0, pub last_event: u64 = 0, pub turns: Vec<Turn> = [], pub readers: Vec<Reader> = []
+    /// The events file in use and how much of it counts. Anything after that is from a command that
+    /// was cut off before it could save the rest.
+    pub events_file: u64 = 0, pub events_size: u64 = 0, pub events_kept: u64 = 0
+}
+
+/// When a waiting turn should start. `at` is -1 if it never fits the card.
+@derive(std.Eq, Copy)
+pub struct Start { pub id: u64, pub at: i64 }
+
+/// Why a request can't be taken.
+pub struct Refused { pub why: str }
+
+pub fn Rules.card_of(r: Rules, id: str) -> Option<Card> {
+    for c in r.cards { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+pub fn Rules.kind_of(r: Rules, name: str) -> Option<Kind> {
+    for k in r.kinds { if k.name == name { return .Some(k.clone()) } }
+    .None
+}
+
+/// What is wrong with the settings, or "".
+pub fn Rules.fault(r: Rules) -> str {
+    if r.cards.is_empty() { return "there is no card in it" }
+    if r.quiet <= 0 || r.grace <= 0 || r.notice < 0 || r.keep_events == 0 { return "quiet, grace and keep_events must be above 0" }
+    let seen: Vec<str> = []
+    for c in r.cards {
+        if c.id == "" || seen.contains(c.id) { return "each card needs an id of its own" }
+        if c.memory == 0 || c.spare >= c.memory { return "card ${c.id} needs more memory than it keeps spare" }
+        seen.push(c.id.clone())
+    }
+    seen.clear()
+    for k in r.kinds {
+        if k.name == "" || seen.contains(k.name) { return "each kind needs a name of its own" }
+        if k.load > 100 || k.expected <= 0 || k.longest < 0 || k.quiet < 0 { return "kind ${k.name} has a load over 100 or a time that can't be" }
+        seen.push(k.name.clone())
+    }
+    ""
+}
+
+/// Whether this job can ever run on its card. Turns that don't say what they need go alone.
+pub fn admit(r: Rules, mut t: Turn) fails { Refused } {
+    let .Some(c) = r.card_of(t.card) else { fail Refused { why: "there is no card \"${t.card}\" in the settings" } }
+    if t.load > 100 { fail Refused { why: "load is a percentage, at most 100" } }
+    if t.expected <= 0 { fail Refused { why: "the expected time must be above 0" } }
+    if t.longest != 0 && t.longest < t.expected { fail Refused { why: "the longest time is shorter than the expected time" } }
+    if t.memory == 0 || t.load == 0 { t.alone = true }
+    let room = if t.alone { c.memory } else { c.memory - c.spare }
+    if t.memory > room { fail Refused { why: "it needs ${t.memory} MiB and card ${c.id} has $room MiB to give" } }
+}
+
+/// A stretch of time in which part of a card is taken.
+@derive(Copy)
+priv struct Taken { from: i64, to: i64, memory: u64, load: u64, alone: bool }
+
+/// Whether `t` fits beside `taken` at every moment from `at` on.
+priv fn fits(c: Card, t: Turn, taken: Vec<Taken>, at: i64) -> bool {
+    let end = at + length(t)
+    // What is taken only grows where something starts.
+    let moments: Vec<i64> = [at]
+    for x in taken { if x.from > at && x.from < end { moments.push(x.from) } }
+    for m in moments {
+        let memory = t.memory
+        let load = t.load
+        for x in taken {
+            if x.from > m || x.to <= m { continue }
+            if x.alone || t.alone { return false }
+            memory += x.memory
+            load += x.load
+        }
+        if load > 100 || memory > (if t.alone { c.memory } else { c.memory - c.spare }) { return false }
+    }
+    true
+}
+
+/// How long a job past its expected time is taken to need still.
+priv const TAIL: i64 = 60
+
+/// How long `t` keeps its part of the card once it starts.
+priv fn length(t: Turn) -> i64 { std.num.max(t.expected, TAIL) }
+
+priv fn taken_by(t: Turn, now: i64) -> Taken {
+    Taken { from: std.num.min(t.since, now), to: std.num.max(t.since + t.expected, now + TAIL), memory: t.memory, load: t.load, alone: t.alone }
+}
+
+/// The waiting turns in the order they are served: by priority, then by who asked first. A booking
+/// has the same place as any other request; it only won't start before its time. One whose program went
+/// silent is passed over until it's heard from.
+pub fn waiting(b: Book, card: str) -> Vec<Turn> {
+    let line: Vec<Turn> = []
+    for t in b.turns { if t.card == card && !t.holds() && t.warned_at == 0 { line.push(t.clone()) } }
+    line.sort_by({ x, y => if x.priority != y.priority { y.priority.cmp(x.priority) } else if x.asked_at != y.asked_at { x.asked_at.cmp(y.asked_at) } else { x.id.cmp(y.id) } })
+    line
+}
+
+/// When each waiting turn should start, in the order they are served. Each takes the earliest time
+/// that leaves alone everyone before it, so a small job slips into a gap but never puts off a big one.
+pub fn plan(c: Card, b: Book, now: i64) -> Vec<Start> {
+    let taken: Vec<Taken> = []
+    for t in b.turns { if t.card == c.id && t.holds() { taken.push(taken_by(t, now)) } }
+    let out: Vec<Start> = []
+    for t in waiting(b, c.id) {
+        let first = std.num.max(now, t.start_at)
+        let tries: Vec<i64> = [first]
+        for x in taken { if x.to > first { tries.push(x.to) } }
+        tries.sort()
+        let at: i64 = -1
+        for x in tries { if fits(c, t, taken, x) { at = x; break } }
+        out.push(Start { id: t.id, at })
+        if at >= 0 { taken.push(Taken { from: at, to: at + length(t), memory: t.memory, load: t.load, alone: t.alone }) }
+    }
+    out
+}
+
+/// Notes that something happened to `t`.
+priv fn note(mut news: Vec<Event>, now: i64, what: str, t: Turn, text: str) {
+    news.push(Event { number: 0, at: now, what: what.clone(), card: t.card.clone(), turn: t.id, project: t.project.clone(), job: t.job.clone(), kind: t.kind.clone(), text: text.clone() })
+}
+
+priv fn index_of(b: Book, id: u64) -> Option<u64> { b.turns.find_index({ t => t.id == id }) }
+
+/// Brings the book up to `now`: notices silence and overruns, hands out the card, and asks jobs that
+/// give way to do so. There is no program that does this all the time; whichever command comes next does.
+pub fn settle(r: Rules, mut b: Book, now: i64) -> Vec<Event> {
+    let news: Vec<Event> = []
+    let gone: Vec<u64> = []
+    for t in mut b.turns {
+        if t.holds() && t.longest > 0 && !t.overran && now > t.since + t.longest {
+            t.overran = true
+            note(mut news, now, "overrunning", t, "running for ${span_text(now - t.since)}, longest was to be ${span_text(t.longest)}")
+        }
+        if !t.holds() && !t.watched { continue }
+        if t.warned_at == 0 {
+            // Taking the turn back takes a second look some time after this one. After the computer slept,
+            // everyone looks silent at first.
+            if now - t.seen_at > t.quiet { t.warned_at = now; note(mut news, now, "quiet", t, "no sign of life for ${span_text(now - t.seen_at)}") }
+        } else if now - t.warned_at > r.grace {
+            gone.push(t.id)
+            note(mut news, now, "expired", t, if t.holds() { "gave no sign of life, so its turn is over" } else { "nobody waits for it any more" })
+        }
+    }
+    b.turns.retain({ t => !gone.contains(t.id) })
+    for c in r.cards { hand_out(r, c, mut b, now, mut news) }
+    news
+}
+
+priv fn hand_out(r: Rules, c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
+    let starts = plan(c, b, now)
+    let next = -1i64
+    for s in starts { if s.at > now && (next < 0 || s.at < next) { next = s.at } }
+    for s in starts {
+        let .Some(i) = index_of(b, s.id) else { continue }
+        if s.at == now {
+            b.turns[i].since = now
+            b.turns[i].seen_at = now
+            b.turns[i].warned_at = 0
+            note(mut news, now, "granted", b.turns[i], "")
+        } else if s.at == next && s.at - now <= r.notice && !b.turns[i].told_next {
+            b.turns[i].told_next = true
+            note(mut news, now, "next", b.turns[i], "expected in ${span_text(s.at - now)}")
+        }
+    }
+    make_room(c, mut b, now, mut news)
+}
+
+/// Asks jobs that give way to stop at their next pause point, if that lets a more important one start.
+priv fn make_room(c: Card, mut b: Book, now: i64, mut news: Vec<Event>) {
+    // The one it was for may have left.
+    for i in 0..b.turns.len() {
+        let who = b.turns[i].pause_for
+        if who == 0 { continue }
+        let waits = index_of(b, who) is .Some(k) && !b.turns[k].holds() && b.turns[k].warned_at == 0
+        if !waits { b.turns[i].pause_for = 0 }
+    }
+    let line = waiting(b, c.id)
+    let .Some(first) = line.get_cloned(0) else { return }
+    if first.start_at > now { return }
+    let staying: Vec<Taken> = []
+    let leaving: Vec<u64> = []
+    for i in 0..b.turns.len() {
+        let t = b.turns[i]
+        if t.card != c.id || !t.holds() { continue }
+        if t.gives_way && t.priority < first.priority { leaving.push(i) } else { staying.push(taken_by(t, now)) }
+    }
+    if !fits(c, first, staying, now) { return }
+    for i in leaving {
+        if b.turns[i].pause_for != 0 { continue }
+        b.turns[i].pause_for = first.id
+        note(mut news, now, "pause", b.turns[i], "${first.name()} waits and goes first")
+    }
+}
+
+/// Takes in a request and gives it a number.
+pub fn ask(r: Rules, mut b: Book, move t: Turn, mut news: Vec<Event>) -> u64 fails { Refused } {
+    admit(r, mut t)?
+    b.last_turn += 1
+    t.id = b.last_turn
+    let needs = if t.alone { "the card alone" } else { "${t.memory} MiB, ${t.load}% busy" }
+    note(mut news, t.asked_at, "asked", t, "$needs for ${span_text(t.expected)}${if t.start_at > t.asked_at { ", booked for ${stamp(t.start_at)}" } else { "" }}")
+    b.turns.push(t)
+    b.last_turn
+}
+
+/// A sign of life. The turn as it stands, or nothing if it's over.
+pub fn beat(mut b: Book, id: u64, now: i64, mut news: Vec<Event>) -> Option<Turn> {
+    let .Some(i) = index_of(b, id) else { return .None }
+    if b.turns[i].warned_at != 0 { note(mut news, now, "alive", b.turns[i], "") }
+    b.turns[i].warned_at = 0
+    b.turns[i].seen_at = now
+    .Some(b.turns[i].clone())
+}
+
+/// Ends a turn, or withdraws a request. False if there is no such turn.
+pub fn give_back(mut b: Book, id: u64, now: i64, failed: bool, text: str, mut news: Vec<Event>) -> bool {
+    let .Some(i) = index_of(b, id) else { return false }
+    let t = b.turns[i].clone()
+    let what = if !t.holds() { "cancelled" } else if failed { "failed" } else { "finished" }
+    note(mut news, now, what, t, text)
+    b.turns.retain({ x => x.id != id })
+    true
+}
+
+/// Which events a reader wants. An empty field takes everything.
+@derive(std.Eq)
+pub struct Wants { pub project: str = "", pub job: str = "", pub card: str = "", pub turn: u64 = 0, pub what: Vec<str> = [] }
+
+pub fn Wants.takes(w: Wants, e: Event) -> bool {
+    (w.project == "" || w.project == e.project) && (w.job == "" || w.job == e.job) && (w.card == "" || w.card == e.card)
+        && (w.turn == 0 || w.turn == e.turn) && (w.what.is_empty() || w.what.contains(e.what))
+}
+
+/// "45 s", "12 min", "1 h 30 min".
+pub fn span_text(s: i64) -> str {
+    if s < 120 { return "$s s" }
+    let m = (s + 30) / 60
+    if m < 120 { "$m min" } else if m % 60 == 0 { "${m / 60} h" } else { "${m / 60} h ${m % 60} min" }
+}
+
+pub fn stamp(at: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 }) }
+
+/// Reads "90", "90s", "45m" or "2h" as seconds.
+pub fn seconds_in(s: str) -> i64 fails { Refused } {
+    let unit: i64 = if s.ends_with("h") { 3_600 } else if s.ends_with("m") { 60 } else { 1 }
+    let digits = if unit > 1 || s.ends_with("s") { s[..s.len() - 1].clone() } else { s.clone() }
+    let n = std.num.parse_i64(digits) catch { _ => -1 }
+    if n < 0 || n > 31_536_000 { fail Refused { why: "\"$s\" isn't a time like 90s, 45m or 2h" } }
+    n * unit
+}
+
+/// Reads "1600" as MiB and "17.3G" or "17.3GB" as GiB.
+pub fn mib_in(s: str) -> u64 fails { Refused } {
+    let big = s.ends_with("G") || s.ends_with("GB")
+    let digits = s.replace("GB", "").replace("G", "").replace("MB", "").replace("M", "")
+    let n = std.num.parse_f64(digits) catch { _ => -1.0 }
+    if !(n >= 0.0 && n < 10_000_000.0) { fail Refused { why: "\"$s\" isn't an amount of memory like 1600 or 17.3G" } }
+    let whole = if big { n * 1_024.0 } else { n }
+    let cut = whole.to_u64()
+    if cut.to_f64() < whole { cut + 1 } else { cut }
+}

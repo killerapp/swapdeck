@@ -1,0 +1,416 @@
+/// `swapdeck gpu`: the commands other programs use to share the card. None of them opens a window,
+/// and none keeps running once its own work is done.
+namespace swapdeck.gpu
+
+const USAGE: str = """
+Usage: swapdeck gpu COMMAND [OPTIONS]
+
+  init --memory 24G     write a first settings file, rules.json, to fill in
+  run ... -- PROGRAM    wait for a turn, run PROGRAM, and give the turn back however it ends
+  ask ...               ask for a turn; with --wait, return once it is yours
+  beat TURN             a sign of life, for turns that didn't come from run
+  give-back TURN        end a turn or withdraw a request [--failed] [--text WHY]
+  status                who has the card, who waits, and when each should start
+  events                what happened [--after NUMBER | --reader NAME] [--wait | --follow]
+  tell --what WORD      announce something of your own, such as restart-planned [--text WHAT]
+
+For run and ask:
+  --project NAME        whose job it is (needed)
+  --job NAME            what it is
+  --kind NAME           a kind from the settings, which fills in what isn't given here
+  --card ID             which card (the first in the settings)
+  --memory 17.3G        peak memory; a plain number is MiB
+  --load 50             how busy it keeps the card, in percent
+  --alone               nothing else at the same time; also when memory or load is unknown
+  --expected 45m        how long it should take
+  --longest 2h          past this it is reported as overrunning, never stopped
+  --priority 5          higher goes first
+  --gives-way           it can be asked to pause for a higher priority
+  --quiet 5m            how long it may go without a sign of life
+  --at 2h               a booking: not before two hours from now, or a time like 2026-12-25T18:00:00-06:00
+
+events shows only what matches --project, --job, --card, --turn and --what (several with commas).
+With --reader, swapdeck remembers how far NAME has read, so nothing is missed in between.
+
+For any command:
+  --folder DIR          where the turns are kept (or the environment variable SWAPDECK_GPU)
+  --json                answer in JSON
+
+run gives PROGRAM its turn's number in SWAPDECK_TURN, and ends with PROGRAM's exit code.
+beat ends with 0 to go on, 10 to pause at the next good point, 11 while it still waits and 3 when the
+turn is over. Otherwise 1 is trouble with the folder and 2 a mistake in the command.
+"""
+
+pub const OVER: u8 = 3
+pub const PAUSE: u8 = 10
+pub const WAITS: u8 = 11
+
+/// How often a waiting command looks.
+priv const LOOK_MS: i64 = 1_000
+
+/// What was typed. An empty field wasn't given.
+pub struct Typed {
+    pub project: str = "", pub job: str = "", pub kind: str = "", pub card: str = "", pub memory: str = "", pub load: str = ""
+    pub expected: str = "", pub longest: str = "", pub priority: str = "", pub quiet: str = "", pub at: str = ""
+    pub what: str = "", pub text: str = "", pub turn: str = "", pub after: str = "", pub reader: str = "", pub folder: str = "", pub name: str = ""
+    pub alone: bool = false, pub gives_way: bool = false, pub wait: bool = false, pub follow: bool = false, pub failed: bool = false, pub json: bool = false
+    pub program: Vec<str> = []
+}
+
+pub fn read_typed(args: Vec<str>) -> Typed fails { Refused } {
+    let t = Typed {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--" { t.program = args.slice(i, args.len()); return t }
+        if a == "--alone" { t.alone = true; continue }
+        if a == "--gives-way" { t.gives_way = true; continue }
+        if a == "--wait" { t.wait = true; continue }
+        if a == "--follow" { t.follow = true; continue }
+        if a == "--failed" { t.failed = true; continue }
+        if a == "--json" { t.json = true; continue }
+        if !a.starts_with("--") {
+            if t.turn != "" { fail Refused { why: "\"$a\" is one word too many. A program to run goes after --" } }
+            t.turn = a
+            continue
+        }
+        if i >= args.len() { fail Refused { why: "$a isn't an option, or needs a value" } }
+        let v = args[i].clone()
+        i += 1
+        if a == "--project" { t.project = v } else if a == "--job" { t.job = v } else if a == "--kind" { t.kind = v } else if a == "--card" { t.card = v }
+        else if a == "--memory" { t.memory = v } else if a == "--load" { t.load = v } else if a == "--expected" { t.expected = v } else if a == "--longest" { t.longest = v }
+        else if a == "--priority" { t.priority = v } else if a == "--quiet" { t.quiet = v } else if a == "--at" { t.at = v } else if a == "--what" { t.what = v }
+        else if a == "--text" { t.text = v } else if a == "--turn" { t.turn = v } else if a == "--after" { t.after = v } else if a == "--reader" { t.reader = v }
+        else if a == "--folder" { t.folder = v } else if a == "--name" { t.name = v }
+        else { fail Refused { why: "$a isn't an option" } }
+    }
+    t
+}
+
+priv fn number_in(name: str, s: str) -> u64 fails { Refused } {
+    std.num.parse_u64(s) catch { _ => fail Refused { why: "$name needs a number, not \"$s\"" } }
+}
+
+/// The request that was typed, with the rest taken from its kind.
+pub fn turn_of(r: Rules, t: Typed, now: i64) -> Turn fails { Refused } {
+    if t.project == "" { fail Refused { why: "--project is needed, so others can see whose turn it is" } }
+    let k = Kind { name: "" }
+    if t.kind != "" {
+        let .Some(known) = r.kind_of(t.kind) else { fail Refused { why: "there is no kind \"${t.kind}\" in the settings" } }
+        k = known
+    }
+    let quiet = if t.quiet != "" { seconds_in(t.quiet)? } else if k.quiet > 0 { k.quiet } else { r.quiet }
+    if quiet == 0 { fail Refused { why: "--quiet must be above 0" } }
+    let start_at: i64 = 0
+    if t.at != "" {
+        start_at = if t.at.contains("T") {
+            let when = std.time.parse_rfc3339(t.at) catch { std.Malformed { .. } => fail Refused { why: "\"${t.at}\" isn't a time like 2026-12-25T18:00:00-06:00" } }
+            when.ns / 1_000_000_000
+        } else { now + seconds_in(t.at)? }
+    }
+    Turn {
+        id: 0, card: if t.card != "" { t.card.clone() } else { r.cards[0].id.clone() }, project: t.project.clone(), job: t.job.clone(), kind: t.kind.clone()
+        memory: if t.memory != "" { mib_in(t.memory)? } else { k.memory }
+        load: if t.load != "" { number_in("--load", t.load)? } else { k.load }
+        alone: t.alone || k.alone
+        expected: if t.expected != "" { seconds_in(t.expected)? } else { k.expected }
+        longest: if t.longest != "" { seconds_in(t.longest)? } else { k.longest }
+        priority: if t.priority != "" { std.num.parse_i64(t.priority) catch { _ => fail Refused { why: "--priority needs a number, not \"${t.priority}\"" } } } else { k.priority }
+        gives_way: t.gives_way || k.gives_way, quiet, asked_at: now, start_at, seen_at: now
+    }
+}
+
+/// A first settings file. The kinds are examples to change.
+pub fn first_rules(memory: u64, name: str) -> Rules {
+    Rules {
+        cards: [Card { id: "0", name: name.clone(), memory }]
+        kinds: [
+            Kind { name: "small", memory: 2_048, load: 25, expected: 600 }
+            Kind { name: "render", memory: memory / 2, load: 50, expected: 1_800, longest: 5_400, gives_way: true }
+            Kind { name: "measure", alone: true, expected: 5_400, priority: 5 }
+        ]
+    }
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+priv fn complain(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("swapdeck gpu: $s") }
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Runs one command and gives its exit code. `home` is the folder used when none is named.
+pub fn command(args: Vec<str>, home: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "help" { say(USAGE); return if args.is_empty() { 2 } else { 0 } }
+    try {
+        let t = read_typed(args.slice(1, args.len()))?
+        let from_env = std.sys.Env.var("SWAPDECK_GPU") ?? ""
+        let dir = if t.folder != "" { t.folder.clone() } else if from_env != "" { from_env } else { home.clone() }
+        carry_out(args[0], t, dir)?
+    } catch {
+        Refused { why } => { complain(why); 2 }
+        Trouble { why } => { complain(why); 1 }
+    }
+}
+
+priv fn carry_out(verb: str, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused, Trouble } {
+    if verb == "init" { return init(t, dir)? }
+    let r = load_rules(dir)?
+    if verb == "run" { return run(r, t, dir)? }
+    if verb == "ask" { return ask_for(r, t, dir)? }
+    if verb == "status" { return status(r, t, dir)? }
+    if verb == "events" { return events(r, t, dir)? }
+    if verb == "beat" { return beat_once(r, t, dir)? }
+    if verb == "give-back" { return hand_back(r, t, dir)? }
+    if verb == "tell" { return tell(r, t, dir)? }
+    fail Refused { why: "\"$verb\" isn't a command. See swapdeck gpu --help" }
+}
+
+/// `with_book` with the book brought up to date first, and again after `act`, so that what `act` made
+/// room for is handed out at once.
+priv fn at_book<T>(r: Rules, dir: str, act: |mut Book, mut Vec<Event>, i64| -> T) -> T needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    with_book(dir, { mut b, mut news =>
+        // The clock is read under the lock, or two commands could run backwards.
+        let now = now_s()
+        for e in settle(r, mut b, now) { news.push(e.clone()) }
+        let out = act(mut b, mut news, now)
+        for e in settle(r, mut b, now) { news.push(e.clone()) }
+        out
+    })?
+}
+
+priv fn init(t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refused, Trouble } {
+    if t.memory == "" { fail Refused { why: "init needs the card's memory, such as --memory 24564 (nvidia-smi shows it)" } }
+    let r = first_rules(mib_in(t.memory)?, t.name)
+    let why = r.fault()
+    if why != "" { fail Refused { why } }
+    let file = rules_file(dir)
+    let there = std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => fail Trouble { why: "can't look at $file" } }
+    if there { fail Refused { why: "$file is there already. Change it with a text editor" } }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(file, "${std.json.format_pretty(std.json.encode(r))?}\n")?
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "can't write $file" }, std.json.Bad { .. } => fail Trouble { why: "can't write $file" } }
+    say("Wrote $file. Change the kinds in it to fit your jobs.")
+    0
+}
+
+/// Files the request, and gives the turn as it stands after that. It may have been granted already.
+priv fn file_request(r: Rules, t: Typed, dir: str, watched: bool) -> Turn needs { std.sys.Fs, std.sys.Clock } fails { Refused, Trouble } {
+    let why = ""
+    let id = at_book(r, dir, { mut b, mut news, now =>
+        try {
+            let turn = turn_of(r, t, now)?
+            turn.watched = watched
+            ask(r, mut b, move turn, mut news)?
+        } catch { Refused { why: w } => { why = w; 0 } }
+    })?
+    if id == 0 { fail Refused { why } }
+    let .Some(turn) = look(r, dir, id)? else { fail Trouble { why: "turn $id is gone already" } }
+    turn
+}
+
+/// A sign of life for `id`, and the turn as it stands, or nothing if it's over.
+priv fn look(r: Rules, dir: str, id: u64) -> Option<Turn> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let _ = at_book(r, dir, { mut b, mut news, now => beat(mut b, id, now, mut news) is .Some(_) })?
+    // Read after the card was handed out, which the sign of life itself may have allowed.
+    at_book(r, dir, { mut b, mut _news, _now => one(b, id) })?
+}
+
+priv fn one(b: Book, id: u64) -> Option<Turn> {
+    for t in b.turns { if t.id == id { return .Some(t.clone()) } }
+    .None
+}
+
+/// Waits until `turn` holds the card. Nothing if the request was withdrawn meanwhile.
+priv fn await_turn(r: Rules, dir: str, move turn: Turn) -> Option<Turn> needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    while !turn.holds() {
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+        let .Some(t) = look(r, dir, turn.id)? else { return .None }
+        turn = t
+    }
+    .Some(turn)
+}
+
+priv fn turn_text(t: Turn) -> str { if t.holds() { "Turn ${t.id} is yours" } else { "Turn ${t.id} waits. See swapdeck gpu status" } }
+
+priv fn ask_for(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused, Trouble } {
+    let turn = file_request(r, t, dir, t.wait)?
+    if t.wait {
+        let id = turn.id
+        let .Some(got) = await_turn(r, dir, move turn)? else { complain("turn $id was withdrawn"); return OVER }
+        turn = got
+        // From here on the program that asked has to give the signs of life.
+    }
+    say(if t.json { std.json.encode(turn) } else { turn_text(turn) })
+    0
+}
+
+priv fn turn_number(t: Typed) -> u64 fails { Refused } {
+    if t.turn == "" { fail Refused { why: "which turn? Give its number" } }
+    number_in("the turn", t.turn)?
+}
+
+priv fn beat_once(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused, Trouble } {
+    let id = turn_number(t)?
+    let (word, code): (str, u8) = match look(r, dir, id)? {
+        .None => ("over", OVER)
+        .Some(x) => if !x.holds() { ("waiting", WAITS) } else if x.pause_for != 0 { ("pause", PAUSE) } else { ("go on", 0) }
+    }
+    say(if t.json { "{\"turn\":$id,\"state\":\"$word\"}" } else { word })
+    code
+}
+
+priv fn hand_back(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused, Trouble } {
+    let id = turn_number(t)?
+    if at_book(r, dir, { mut b, mut news, now => give_back(mut b, id, now, t.failed, t.text, mut news) })? { return 0 }
+    complain("turn $id was over already")
+    OVER
+}
+
+priv fn tell(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock } fails { Refused, Trouble } {
+    if t.what == "" { fail Refused { why: "tell needs --what, a word such as restart-planned" } }
+    let turn = if t.turn == "" { 0u64 } else { number_in("--turn", t.turn)? }
+    at_book(r, dir, { mut _b, mut news, now =>
+        news.push(Event { number: 0, at: now, what: t.what.clone(), card: t.card.clone(), turn, project: t.project.clone(), job: t.job.clone(), kind: t.kind.clone(), text: t.text.clone() })
+    })?
+    0
+}
+
+/// Runs the program while its turn lasts. A lost turn or an overrun is reported, but never stops it.
+priv fn run(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } fails { Refused, Trouble } {
+    if t.program.is_empty() { fail Refused { why: "run needs a program after --" } }
+    let turn = file_request(r, t, dir, true)?
+    let id = turn.id
+    if !turn.holds() { complain(turn_text(turn)) }
+    let .Some(mine) = await_turn(r, dir, move turn)? else { complain("turn $id was withdrawn"); return OVER }
+    let c = std.sys.command(t.program[0])
+    for i in 1..t.program.len() { std.sys.arg(mut c, t.program[i]) }
+    let env = std.sys.Env.vars().filter({ x => x.0 != "SWAPDECK_TURN" }).map({ x => "${x.0}=${x.1}" })
+    env.push("SWAPDECK_TURN=$id")
+    c.env = .Some(env)
+    // On Windows the program ends with this one, however this one ends. Elsewhere it shares the
+    // terminal, so Ctrl+C reaches both.
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: std.os.target() is .Windows, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => {
+            let why = "couldn't start ${t.program[0]}"
+            let _ = at_book(r, dir, { mut b, mut news, now => give_back(mut b, id, now, true, why, mut news) })?
+            fail Trouble { why }
+        }
+    }
+    let every = (std.num.max(mine.quiet / 4, 1) * 1_000_000_000).to_u64()
+    let last = std.sys.Clock.now()
+    let lost = false
+    let over = loop {
+        let end = child.wait_within(250_000_000) catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        if end is .Some(x) { break x }
+        if std.sys.Clock.now() - last < every { continue }
+        last = std.sys.Clock.now()
+        // Trouble with the folder is no reason to stop what runs.
+        let state = look(r, dir, id) catch { Trouble { .. } => continue }
+        if state is .None && !lost { lost = true; complain("turn $id is over, but ${t.program[0]} still runs") }
+    }
+    let _ = try child.close_exit()
+    let code: u8 = match over { .Code { code } => code, _ => 1 }
+    let text = match over { .Code { code } => "exit code $code", .Signal { number } => "stopped by signal $number", .Unknown => "it's unknown how it ended" }
+    let _ = at_book(r, dir, { mut b, mut news, now => give_back(mut b, id, now, code != 0, text, mut news) }) catch { Trouble { why } => { complain(why); false } }
+    code
+}
+
+/// One card as `status --json` shows it.
+@derive(std.Json)
+pub struct CardNow { pub card: Card, pub holding: Vec<Turn>, pub waiting: Vec<Turn>
+    /// When each waiting turn should start, in unix seconds; -1 if it can't.
+    pub starts: Vec<i64>
+}
+
+pub fn card_now(c: Card, b: Book, now: i64) -> CardNow {
+    let line = waiting(b, c.id)
+    for t in b.turns { if t.card == c.id && !t.holds() && t.warned_at != 0 { line.push(t.clone()) } }
+    let planned = plan(c, b, now)
+    let starts: Vec<i64> = []
+    for t in line { starts.push(match planned.find_index({ s => s.id == t.id }) { .Some(i) => planned[i].at, .None => -1 }) }
+    CardNow { card: c.clone(), holding: b.turns.filter({ t => t.card == c.id && t.holds() }), waiting: line, starts }
+}
+
+priv fn needs_text(t: Turn) -> str { if t.alone { "alone" } else { "${t.memory} MiB, ${t.load}% busy" } }
+
+pub fn CardNow.text(n: CardNow, now: i64) -> str {
+    let out = "Card ${n.card.id}${if n.card.name == "" { "" } else { " (${n.card.name})" }}, ${n.card.memory} MiB, ${n.card.spare} kept spare\n"
+    if n.holding.is_empty() { out.push("  Free\n") }
+    for t in n.holding {
+        out.push("  On it    ${t.id}  ${t.name()}  ${needs_text(t)}, ${span_text(now - t.since)} of about ${span_text(t.expected)}")
+        if t.overran { out.push(", overrunning") }
+        if t.pause_for != 0 { out.push(", asked to pause for ${t.pause_for}") }
+        if t.warned_at != 0 { out.push(", silent for ${span_text(now - t.seen_at)}") }
+        out.push("\n")
+    }
+    for i in 0..n.waiting.len() {
+        let t = n.waiting[i]
+        let when = if t.warned_at != 0 { "silent for ${span_text(now - t.seen_at)}" } else if n.starts[i] < 0 { "never fits this card" } else { "in about ${span_text(n.starts[i] - now)}" }
+        out.push("  ${if t.start_at > now { "Booked " } else { "Waiting" }}  ${t.id}  ${t.name()}  ${needs_text(t)}, $when\n")
+    }
+    out
+}
+
+priv fn status(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused, Trouble } {
+    if t.card != "" && r.card_of(t.card) is .None { fail Refused { why: "there is no card \"${t.card}\" in the settings" } }
+    let (b, now) = at_book(r, dir, { mut b, mut _news, now => (b.clone(), now) })?
+    let cards: Vec<CardNow> = []
+    for c in r.cards { if t.card == "" || t.card == c.id { cards.push(card_now(c, b, now)) } }
+    if t.json { say(std.json.encode(cards)); return 0 }
+    for n in cards { let _ = try std.sys.Stdio.write_out(n.text(now)) }
+    0
+}
+
+/// "2026-12-25 14:05:09" on this computer's clock.
+priv fn local(at: i64) -> str needs { std.sys.Clock } {
+    let zone = std.sys.Clock.zone_offset(std.time.Timestamp { ns: at * 1_000_000_000 }) ?? 0
+    let s = stamp(at + zone)
+    "${s[..10]} ${s[11..19]}"
+}
+
+/// Events from after a number or a reader's place, once, until there is one, or for as long as it runs.
+priv fn events(r: Rules, t: Typed, dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Refused, Trouble } {
+    if t.reader != "" && t.after != "" { fail Refused { why: "--reader already knows where to go on, so leave out --after" } }
+    let wants = Wants { project: t.project.clone(), job: t.job.clone(), card: t.card.clone(), turn: if t.turn == "" { 0 } else { number_in("--turn", t.turn)? } }
+    if t.what != "" { wants.what = t.what.split(",") }
+    let after = if t.after == "" { 0u64 } else { number_in("--after", t.after)? }
+    trim(dir, r.keep_events)?
+    let first = true
+    loop {
+        let (list, last, trouble) = at_book(r, dir, { mut b, mut _news, _now =>
+            if first && t.reader != "" { for x in b.readers { if x.name == t.reader { after = x.read } } }
+            let list: Vec<Event> = []
+            let trouble = ""
+            if b.last_event > after { list = read_events(dir, b) catch { Trouble { why } => { trouble = why; [] } } }
+            (list, b.last_event, trouble)
+        })?
+        if trouble != "" { fail Trouble { why: trouble } }
+        // Numbers start again only if the folder was emptied.
+        if last < after { complain("the events start over at 1"); after = 0; continue }
+        if !list.is_empty() && list[0].number > after + 1 && (after > 0 || t.reader != "") { complain("events ${after + 1} to ${list[0].number - 1} aren't kept any more") }
+        let shown = false
+        for e in list {
+            if e.number <= after || !wants.takes(e) { continue }
+            shown = true
+            std.sys.Stdio.write_out("${if t.json { std.json.encode(e) } else { e.text_line(local(e.at)) }}\n") catch { std.sys.IoError { .. } => return 1 }
+        }
+        // Only after they were written out, so a reader that is cut off sees them again, not never.
+        if last > after && t.reader != "" { remember(r, t.reader, last, dir)? }
+        after = last
+        first = false
+        if !t.follow && (shown || !t.wait) { return 0 }
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+    }
+}
+
+priv fn remember(r: Rules, name: str, read: u64, dir: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    at_book(r, dir, { mut b, mut _news, _now =>
+        for x in mut b.readers { if x.name == name { x.read = read; return () } }
+        b.readers.push(Reader { name: name.clone(), read })
+    })?
+}
+
+pub fn Event.text_line(e: Event, when: str) -> str {
+    let who = if e.project == "" { "" } else if e.job == "" { "  ${e.project}" } else { "  ${e.project}: ${e.job}" }
+    "${e.number}  $when  ${e.what}${if e.turn == 0 { "" } else { "  turn ${e.turn}" }}$who${if e.text == "" { "" } else { "  ${e.text}" }}"
+}

@@ -1,0 +1,106 @@
+/// Keeps the turns in a folder, so that no program has to stay open for them. Each command locks the
+/// folder, brings the book up to date, makes its change and is done. The system drops the lock when a
+/// program ends, however it ends, so a crash never leaves it locked.
+namespace swapdeck.gpu
+
+/// Why the folder couldn't be used.
+pub struct Trouble { pub why: str }
+
+/// How much the events file may grow, for each event to keep, before the oldest are dropped.
+priv const SLACK: u64 = 2
+
+pub fn rules_file(dir: str) -> str { std.path.join(dir, "rules.json") }
+priv fn book_file(dir: str) -> str { std.path.join(dir, "book.json") }
+priv fn events_file(dir: str, n: u64) -> str { std.path.join(dir, "events-$n.jsonl") }
+
+pub fn load_rules(dir: str) -> Rules needs { std.sys.Fs } fails { Trouble } {
+    let file = rules_file(dir)
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => fail Trouble { why: if kind is .NotFound { "there are no settings yet. Make them with: swapdeck gpu init --memory 24G" } else { "can't read $file" } }
+        std.Malformed { .. } => fail Trouble { why: "$file isn't text" }
+    }
+    let r = std.json.decode<Rules>(text) catch { e => fail Trouble { why: "$file can't be used: $e" } }
+    let why = r.fault()
+    if why != "" { fail Trouble { why: "$file can't be used: $why" } }
+    r
+}
+
+/// Opens the book, lets `act` change it, and saves what changed along with the events of it. Nothing
+/// else can be in the folder meanwhile, so keep `act` short.
+pub fn with_book<T>(dir: str, act: |mut Book, mut Vec<Event>| -> T) -> T needs { std.sys.Fs } fails { Trouble } {
+    let lock = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.open(std.path.join(dir, "lock"), .ReadWriteCreate)?
+    } catch { std.sys.IoError { .. } => fail Trouble { why: "can't use the folder $dir" } }
+    defer { let _ = try std.sys.Fs.close(move lock) }
+    std.sys.Fs.lock(lock, .Exclusive) catch { std.sys.IoError { .. } => fail Trouble { why: "can't lock the folder $dir" } }
+    let b = load_book(dir)?
+    let before = b.clone()
+    let news: Vec<Event> = []
+    let out = act(mut b, mut news)
+    if !news.is_empty() || b != before { save_book(dir, mut b, move news)? }
+    out
+}
+
+priv fn load_book(dir: str) -> Book needs { std.sys.Fs } fails { Trouble } {
+    let file = book_file(dir)
+    let text = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { return Book {} } else { fail Trouble { why: "can't read $file" } }
+        std.Malformed { .. } => fail Trouble { why: "$file isn't text" }
+    }
+    // An unreadable book may still have someone on the card, so it's never quietly replaced by an empty one.
+    std.json.decode<Book>(text) catch { e => fail Trouble { why: "$file is damaged: $e" } }
+}
+
+/// The events go first and the book, which says how much of their file counts, goes last and whole.
+/// Cut off in between, the next command writes over the events that don't count.
+priv fn save_book(dir: str, mut b: Book, move news: Vec<Event>) needs { std.sys.Fs } fails { Trouble } {
+    let out = std.bytes.Bytes.new()
+    for e in mut news {
+        b.last_event += 1
+        e.number = b.last_event
+        out.push_str(std.json.encode(e))
+        out.push_str("\n")
+    }
+    try {
+        if out.len() > 0 {
+            let fd = std.sys.Fs.open(events_file(dir, b.events_file), .ReadWriteCreate)?
+            defer { let _ = try std.sys.Fs.close(move fd) }
+            b.events_size = std.num.min(b.events_size, std.sys.Fs.size(fd)?)
+            std.sys.Fs.truncate(fd, b.events_size)?
+            let _ = std.sys.Fs.write_at(fd, b.events_size, out.view_of())?
+            b.events_size += out.len()
+            b.events_kept += news.len()
+        }
+        std.sys.Fs.write_atomic(book_file(dir), std.json.encode(b))?
+    } catch { std.sys.IoError { path, .. } => fail Trouble { why: "can't write $path" } }
+}
+
+/// The events that are kept, oldest first.
+pub fn read_events(dir: str, b: Book) -> Vec<Event> needs { std.sys.Fs } fails { Trouble } {
+    if b.events_size == 0 { return [] }
+    let file = events_file(dir, b.events_file)
+    let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { kind, .. } => if kind is .NotFound { return [] } else { fail Trouble { why: "can't read $file" } } }
+    let text = std.text.from_utf8_lossy(bytes.view_of()[..std.num.min(b.events_size, bytes.len())])
+    let out: Vec<Event> = []
+    for line in text.lines() { out.push(std.json.decode<Event>(line) catch { std.json.Bad { .. } => continue }) }
+    out
+}
+
+/// Starts a new events file without the oldest ones, once there are twice as many as should be kept.
+/// The old file goes only after the book points to the new one.
+pub fn trim(dir: str, keep: u64) needs { std.sys.Fs } fails { Trouble } {
+    let old = with_book<Option<u64>>(dir, { mut b, mut _news =>
+        if b.events_kept <= keep * SLACK { return .None }
+        let all = try { read_events(dir, b)? } catch { Trouble { .. } => return .None }
+        let out = std.bytes.Bytes.new()
+        let from = all.len() - std.num.min(keep, all.len())
+        for i in from..all.len() { out.push_str(std.json.encode(all[i])); out.push_str("\n") }
+        std.sys.Fs.write_atomic(events_file(dir, b.events_file + 1), out.view_of()) catch { std.sys.IoError { .. } => return .None }
+        b.events_file += 1
+        b.events_size = out.len()
+        b.events_kept = all.len() - from
+        .Some(b.events_file - 1)
+    })?
+    if old is .Some(n) { let _ = try std.sys.Fs.remove(events_file(dir, n)) }
+}

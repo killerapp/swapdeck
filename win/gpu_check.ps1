@@ -1,0 +1,50 @@
+# Tries `swapdeck gpu` with real programs at once. It needs no graphics card and uses a folder of its own.
+param([string]$Exe = '.\swapdeck.exe')
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$Exe = (Resolve-Path $Exe).Path
+$env:SWAPDECK_GPU = Join-Path ([IO.Path]::GetTempPath()) "swapdeck-gpu-$PID"
+function Gpu { & $Exe gpu @args }
+function Need($ok, $what) { if (!$ok) { Gpu status; Gpu events; throw "failed: $what" }; "ok: $what" }
+function Start-Gpu([string]$line) { Start-Process $Exe "gpu $line" -PassThru -NoNewWindow }
+$ping = 'ping -n'
+try {
+    Gpu init --memory 24564 | Out-Null
+    $file = Join-Path $env:SWAPDECK_GPU 'rules.json'
+    (Get-Content $file -Raw) -replace '"quiet": 60', '"quiet": 2' -replace '"grace": 60', '"grace": 2' | Set-Content $file
+
+    Gpu run --project code '--' cmd /c 'if defined SWAPDECK_TURN (exit 7) else (exit 1)'
+    Need ($LASTEXITCODE -eq 7) 'run hands on the exit code and the turn'
+
+    # Two that fit together, and one that has to wait for both.
+    $a = Start-Gpu "run --project a --memory 9.7G --load 40 -- $ping 5 127.0.0.1"
+    $b = Start-Gpu "run --project b --memory 1600 --load 30 -- $ping 5 127.0.0.1"
+    Start-Sleep 2
+    $c = Start-Gpu 'run --project c --alone -- cmd /c exit 0'
+    Start-Sleep 1
+    $now = Gpu status --json | ConvertFrom-Json
+    Need ($now.holding.Count -eq 2 -and $now.waiting.Count -eq 1) 'two share the card and the third waits'
+    $a, $b, $c | ForEach-Object { $_.WaitForExit() }
+    Need (((Gpu events --json --what granted,finished | ConvertFrom-Json).project -join ' ') -match 'c c$') 'the third ran last'
+
+    # Many at once: each gets its turn and its own number.
+    $all = 1..12 | ForEach-Object { Start-Gpu "run --project many --alone -- cmd /c exit 0" }
+    $all | ForEach-Object { $_.WaitForExit() }
+    $done = @(Gpu events --json --project many --what finished | ConvertFrom-Json)
+    Need ($done.Count -eq 12 -and ($done.turn | Sort-Object -Unique).Count -eq 12) 'twelve programs at once each had a turn'
+
+    # Killed: what it ran ends with it, and the card comes free after a warning.
+    $dead = Start-Gpu "run --project dead --alone -- $ping 77 127.0.0.1"
+    Start-Sleep 2
+    $dead.Kill(); $dead.WaitForExit(); Start-Sleep 1
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'PING.EXE'" | Where-Object CommandLine -Match '77')
+    Need ($left.Count -eq 0) 'the program of a killed run ends too'
+    Gpu run --project after --alone '--' cmd /c exit 0
+    Need ($LASTEXITCODE -eq 0) 'the card comes free after a crash'
+    Need (((Gpu events --json --project dead | ConvertFrom-Json).what -join ' ') -eq 'asked granted quiet expired') 'a warning came first'
+
+    Gpu tell --what restart-planned --text 'in an hour'
+    $first = @(Gpu events --json --reader me | ConvertFrom-Json)
+    $again = @(Gpu events --json --reader me | ConvertFrom-Json)
+    Need ($first[-1].what -eq 'restart-planned' -and $again.Count -eq 0) 'a reader gets each event once'
+} finally { Remove-Item $env:SWAPDECK_GPU -Recurse -Force -ErrorAction SilentlyContinue }

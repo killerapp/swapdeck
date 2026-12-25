@@ -1,0 +1,305 @@
+/// Sharing the card between programs, on made-up jobs and a made-up clock.
+namespace swapdeck.gpu
+
+priv fn rules() -> Rules {
+    Rules {
+        cards: [Card { id: "0", memory: 24_000, spare: 1_000 }]
+        kinds: [Kind { name: "film", memory: 9_000, load: 100, expected: 2_700, longest: 3_600, gives_way: true }, Kind { name: "speed", alone: true, priority: 5 }]
+    }
+}
+
+priv fn job(name: str, memory: u64, load: u64, expected: i64) -> Turn {
+    Turn { id: 0, card: "0", project: name.clone(), memory, load, expected, quiet: 1_000_000, asked_at: 0, seen_at: 0 }
+}
+
+/// Asks at `now` and brings the book up to date.
+priv fn add(mut b: Book, move t: Turn, now: i64) -> u64 {
+    let news: Vec<Event> = []
+    t.asked_at = now
+    t.seen_at = now
+    let id = ask(rules(), mut b, move t, mut news) catch { Refused { .. } => 0 }
+    settle(rules(), mut b, now)
+    id
+}
+
+priv fn has(b: Book, id: u64) -> bool {
+    for t in b.turns { if t.id == id { return t.holds() } }
+    false
+}
+
+priv fn start_of(b: Book, id: u64, now: i64) -> i64 {
+    for s in plan(rules().cards[0], b, now) { if s.id == id { return s.at } }
+    -2
+}
+
+priv fn words(news: Vec<Event>) -> str { std.text.join(news.map({ e => "${e.what} ${e.turn}" }), ", ") }
+
+test "jobs share the card while memory and load last" {
+    let b = Book {}
+    let a = add(mut b, job("sim", 1_600, 30, 600), 0)
+    let c = add(mut b, job("music", 9_700, 40, 300), 0)
+    assert has(b, a) && has(b, c)
+    // Room in memory, but the card would be too busy.
+    let busy = add(mut b, job("film", 2_000, 40, 300), 0)
+    assert !has(b, busy) && start_of(b, busy, 0) == 300
+    // Light, but too big beside the others.
+    let big = add(mut b, job("big", 21_000, 10, 300), 0)
+    assert !has(b, big)
+    // Free again: the first in line gets it, and the big one fits beside the simulation but not beside both.
+    let news: Vec<Event> = []
+    assert give_back(mut b, c, 100, false, "", mut news)
+    settle(rules(), mut b, 100)
+    assert has(b, busy) && !has(b, big) && start_of(b, big, 100) == 400
+}
+
+test "a job that doesn't say what it needs runs alone" {
+    let b = Book {}
+    let a = add(mut b, job("sim", 1_600, 30, 600), 0)
+    let unknown = add(mut b, job("mystery", 500, 0, 100), 0)
+    assert has(b, a) && !has(b, unknown) && start_of(b, unknown, 0) == 600
+    let empty = Book {}
+    assert has(empty, add(mut empty, job("mystery", 0, 0, 100), 0))
+    assert !has(empty, add(mut empty, job("sim", 100, 5, 10), 0))
+}
+
+test "refuses what never fits" {
+    let b = Book {}
+    assert add(mut b, job("huge", 23_500, 50, 10), 0) == 0
+    // Alone, it may use what is otherwise kept spare.
+    let alone = job("huge", 23_500, 50, 10)
+    alone.alone = true
+    assert add(mut b, move alone, 0) == 1
+    let other = job("x", 1, 1, 10)
+    other.card = "7"
+    assert add(mut b, move other, 0) == 0
+    let odd = job("x", 1, 1, 100)
+    odd.longest = 50
+    assert add(mut b, move odd, 0) == 0
+    assert b.turns.len() == 1
+}
+
+test "a small job slips in only if nobody before it has to wait longer" {
+    let b = Book {}
+    let film = add(mut b, job("film", 9_000, 60, 1_000), 0)
+    let speed = job("speed", 0, 0, 5_400)
+    let alone = add(mut b, move speed, 1)
+    let short = add(mut b, job("short", 1_000, 20, 900), 2)
+    let long = add(mut b, job("long", 1_000, 20, 2_000), 3)
+    assert has(b, film) && has(b, short) && !has(b, long)
+    assert start_of(b, alone, 3) == 1_000 && start_of(b, long, 3) == 6_400
+    // The film takes longer than it said. Small jobs still don't get ahead of who waits for it.
+    assert !has(b, add(mut b, job("late", 1_000, 20, 600), 1_500))
+    assert start_of(b, alone, 1_500) == 1_560
+}
+
+test "priority goes first, then who asked first" {
+    let b = Book {}
+    let on = add(mut b, job("on", 9_000, 100, 100), 0)
+    let one = add(mut b, job("one", 9_000, 100, 100), 1)
+    let two = add(mut b, job("two", 9_000, 100, 100), 2)
+    let urgent = job("urgent", 9_000, 100, 100)
+    urgent.priority = 3
+    let three = add(mut b, move urgent, 3)
+    assert has(b, on) && start_of(b, three, 3) == 100 && start_of(b, one, 3) == 200 && start_of(b, two, 3) == 300
+}
+
+test "a booking keeps its time free, and starts no earlier" {
+    let b = Book {}
+    let speed = job("speed", 0, 0, 5_400)
+    speed.start_at = 3_600
+    let booked = add(mut b, move speed, 0)
+    let fits = add(mut b, job("fits", 9_000, 100, 3_600), 1)
+    // One second too long at that moment.
+    assert !has(b, fits) && start_of(b, fits, 1) == 9_000
+    let shorter = add(mut b, job("shorter", 9_000, 100, 3_599), 1)
+    assert has(b, shorter) && !has(b, booked)
+    let news: Vec<Event> = []
+    give_back(mut b, shorter, 3_000, false, "", mut news)
+    settle(rules(), mut b, 3_599)
+    assert !has(b, booked)
+    settle(rules(), mut b, 3_600)
+    assert has(b, booked)
+}
+
+test "whoever is next hears it once, in time" {
+    let b = Book {}
+    add(mut b, job("on", 9_000, 100, 1_000), 0)
+    let next = add(mut b, job("next", 9_000, 100, 100), 0)
+    add(mut b, job("later", 9_000, 100, 100), 0)
+    assert settle(rules(), mut b, 600).is_empty()
+    assert words(settle(rules(), mut b, 700)) == "next $next"
+    assert !words(settle(rules(), mut b, 701)).contains("next")
+}
+
+test "silence is warned about before a turn is taken back" {
+    let b = Book {}
+    let one = job("a", 9_000, 100, 100_000)
+    one.quiet = 60
+    let a = add(mut b, move one, 0)
+    let c = add(mut b, job("c", 9_000, 100, 1_000), 0)
+    assert settle(rules(), mut b, 60).is_empty()
+    assert words(settle(rules(), mut b, 61)) == "quiet $a"
+    assert settle(rules(), mut b, 121).is_empty()
+    // A sign of life in between, and it starts afresh.
+    let news: Vec<Event> = []
+    assert beat(mut b, a, 121, mut news) is .Some(_) && words(news) == "alive $a"
+    assert settle(rules(), mut b, 181).is_empty()
+    // The computer slept for a day: still a warning first.
+    assert words(settle(rules(), mut b, 90_000)) == "quiet $a"
+    assert words(settle(rules(), mut b, 90_061)) == "expired $a, granted $c"
+    assert beat(mut b, a, 90_062, mut news) is .None
+}
+
+test "a waiting program that died isn't given the card" {
+    let b = Book {}
+    let on = add(mut b, job("on", 9_000, 100, 1_000), 0)
+    let dead = job("dead", 9_000, 100, 100)
+    dead.watched = true
+    dead.quiet = 60
+    let gone = add(mut b, move dead, 0)
+    // This one asked and went to do something else, which is fine.
+    let asleep = add(mut b, job("asleep", 9_000, 100, 100), 1)
+    let news: Vec<Event> = []
+    beat(mut b, on, 100, mut news)
+    assert words(settle(rules(), mut b, 100)) == "quiet $gone"
+    give_back(mut b, on, 110, false, "", mut news)
+    settle(rules(), mut b, 110)
+    assert has(b, asleep) && !has(b, gone)
+    beat(mut b, asleep, 161, mut news)
+    assert words(settle(rules(), mut b, 161)) == "expired $gone"
+}
+
+test "running too long is told once and stops nothing" {
+    let b = Book {}
+    let film = job("film", 9_000, 100, 100)
+    film.longest = 200
+    let a = add(mut b, move film, 0)
+    assert settle(rules(), mut b, 200).is_empty()
+    assert words(settle(rules(), mut b, 201)) == "overrunning $a"
+    assert settle(rules(), mut b, 300).is_empty() && has(b, a)
+}
+
+test "asks a job that gives way to pause, and takes it back if the reason leaves" {
+    let b = Book {}
+    let film = job("film", 9_000, 100, 2_700)
+    film.gives_way = true
+    let a = add(mut b, move film, 0)
+    let same = add(mut b, job("same", 9_000, 100, 100), 1)
+    assert b.turns[0].pause_for == 0
+    let speed = job("speed", 0, 0, 100)
+    speed.priority = 5
+    let urgent = add(mut b, move speed, 2)
+    assert b.turns[0].pause_for == urgent && has(b, a)
+    let news: Vec<Event> = []
+    give_back(mut b, urgent, 3, false, "", mut news)
+    settle(rules(), mut b, 3)
+    assert b.turns[0].pause_for == 0 && !has(b, same)
+}
+
+test "asks nobody to pause when that wouldn't help" {
+    let b = Book {}
+    let film = job("film", 9_000, 50, 2_700)
+    film.gives_way = true
+    add(mut b, move film, 0)
+    add(mut b, job("stays", 9_000, 50, 2_700), 0)
+    let speed = job("speed", 0, 0, 100)
+    speed.priority = 5
+    add(mut b, move speed, 2)
+    assert b.turns[0].pause_for == 0
+}
+
+test "every order of jobs keeps within the card" {
+    // Many random-looking books: what holds the card must always fit it.
+    let seed: u64 = 7
+    for _ in 0..60 {
+        let b = Book {}
+        let now: i64 = 0
+        for _ in 0..25 {
+            seed = (seed * 48_271) % 2_147_483_647
+            let t = job("j", (seed % 24) * 1_000, (seed / 24 % 11) * 10, (seed / 300 % 900 + 1).to_i64())
+            t.priority = (seed / 7 % 3).to_i64()
+            t.start_at = if seed % 5 == 0 { now + 500 } else { 0 }
+            now += (seed % 90).to_i64()
+            add(mut b, move t, now)
+            for x in b.turns.clone() { if x.holds() && now >= x.since + x.expected { let news: Vec<Event> = []; give_back(mut b, x.id, now, false, "", mut news) } }
+            for x in mut b.turns { x.seen_at = now }
+            settle(rules(), mut b, now)
+            let memory: u64 = 0
+            let load: u64 = 0
+            let count: u64 = 0
+            let alone = false
+            for x in b.turns { if x.holds() { memory += x.memory; load += x.load; count += 1; alone = alone || x.alone } }
+            assert (alone && count == 1) || (!alone && memory <= 23_000 && load <= 100)
+            // Nobody waits for ever.
+            for s in plan(rules().cards[0], b, now) { assert s.at > now }
+        }
+    }
+}
+
+test "reads what is typed" {
+    assert try { seconds_in("90")? } catch { _ => 0 } == 90
+    assert try { seconds_in("45m")? } catch { _ => 0 } == 2_700
+    assert try { seconds_in("2h")? } catch { _ => 0 } == 7_200
+    assert try { seconds_in("soon")? } catch { Refused { .. } => -5 } == -5
+    assert try { mib_in("17.3G")? } catch { _ => 0 } == 17_716
+    assert try { mib_in("9.7GB")? } catch { _ => 0 } == 9_933
+    assert try { mib_in("1600")? } catch { _ => 0 } == 1_600
+    let t = try { read_typed(["--project", "video", "--kind", "film", "--memory", "2G", "--wait", "--", "python", "--project", "x"])? } catch { _ => { assert false; return } }
+    assert t.project == "video" && t.wait && t.program == ["python", "--project", "x"]
+    let turn = try { turn_of(rules(), t, 50)? } catch { _ => { assert false; return } }
+    assert turn.memory == 2_048 && turn.load == 100 && turn.expected == 2_700 && turn.gives_way && turn.quiet == 60 && turn.asked_at == 50
+    assert try { read_typed(["--projct", "x"])?; false } catch { Refused { .. } => true }
+    assert try { read_typed(["--project"])?; false } catch { Refused { .. } => true }
+    assert try { turn_of(rules(), Typed { project: "x", kind: "nope" }, 0)?; false } catch { Refused { .. } => true }
+    assert try { turn_of(rules(), Typed { project: "x", at: "1970-01-01T01:00:00+00:00" }, 0)?.start_at } catch { _ => 0 } == 3_600
+}
+
+test "settings that can't work are refused" {
+    assert first_rules(24_564, "").fault() == ""
+    assert Rules { cards: [] }.fault() != ""
+    assert Rules { cards: [Card { id: "0", memory: 500 }] }.fault() != ""
+    assert Rules { cards: [Card { id: "0", memory: 5_000 }, Card { id: "0", memory: 5_000 }] }.fault() != ""
+    assert Rules { cards: [Card { id: "0", memory: 5_000 }], kinds: [Kind { name: "a", load: 101 }] }.fault() != ""
+    // A misspelled setting is an error, not a default.
+    assert try { std.json.decode<Rules>(r#"{"cards":[{"id":"0","memory":5000,"sparee":1}]}"#)?; false } catch { _ => true }
+    assert try { std.json.decode<Rules>(r#"{"cards":[{"id":"0","memory":5000}]}"#)?.cards[0].spare } catch { _ => 0 } == 1_024
+}
+
+/// Puts one event of its own in the folder.
+priv fn drop(dir: str, what: str) needs { std.sys.Fs } fails { Trouble } {
+    with_book(dir, { mut _b, mut news => news.push(Event { number: 0, at: 1, what: what.clone() }) })?
+}
+
+priv fn all_events(dir: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let b = with_book(dir, { mut b, mut _news => b.clone() })?
+    std.text.join(read_events(dir, b)?.map({ e => "${e.number}${e.what}" }), " ")
+}
+
+test "keeps events over a command that was cut off, and drops the oldest" {
+    provide { std.sys.Host } {
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let dir = "$root/gpu"
+            drop(dir, "a")?
+            drop(dir, "b")?
+            // Cut off after its events were written and before the book was.
+            let fd = std.sys.Fs.open("$dir/events-0.jsonl", .Append)?
+            defer { let _ = try std.sys.Fs.close(move fd) }
+            std.sys.Fs.write_all(fd, "{\"number\":3,\"at\":1,\"what\":\"lost\"}\n{\"num")?
+            assert all_events(dir)? == "1a 2b"
+            drop(dir, "c")?
+            assert all_events(dir)? == "1a 2b 3c"
+            for _ in 0..4 { drop(dir, "d")? }
+            trim(dir, 4)?
+            assert all_events(dir)? == "1a 2b 3c 4d 5d 6d 7d"
+            trim(dir, 3)?
+            assert all_events(dir)? == "5d 6d 7d" && !std.sys.Fs.exists("$dir/events-0.jsonl")?
+            drop(dir, "e")?
+            assert all_events(dir)? == "5d 6d 7d 8e"
+            // A damaged book is reported, not replaced.
+            std.sys.write_text("$dir/book.json", "{")?
+            assert try { drop(dir, "f")?; false } catch { Trouble { .. } => true }
+            assert std.sys.Fs.read_text("$dir/book.json")? == "{"
+        })?; true } catch { _ => false }
+        assert fine
+    }
+}
