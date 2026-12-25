@@ -87,8 +87,6 @@ pub fn Deck.take_up(mut d: Deck, at: u64) {
     d.ssh = s.ssh.clone()
     d.url = s.url.clone()
     d.key_file = s.key_file.clone()
-    d.url_field.set(s.url)
-    d.key_field.set(s.key_file)
     d.here = s.ssh == "" && (s.here || is_here(s.url, d.computer))
     d.reach = if s.ssh == "" { .Direct } else { .Opening }
     d.conf = Conf { by_hand: s.config_by_hand }

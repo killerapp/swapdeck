@@ -74,6 +74,7 @@ priv fn about(d: Deck, mut v: ui.View<Msg>) {
             v.text_box("where", if d.version == "" { where_text(s) } else { "${where_text(s)}  ·  llama-swap ${d.version}" }, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
             if d.reach is .Failed(why) { v.text_box("why", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
         }
+        if d.reach is .Failed(_) || d.link is .Down { .. } { button(mut v, "again", "Try again", .Secondary, false, .Reconnect) }
         button(mut v, "edit", "Edit", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: false }))
     }
 }
@@ -106,7 +107,7 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
         if d.manages() {
             manage_row(mut v, "config", "Settings", config_text(d.conf), config_more(d.conf), "Set up models", .View(2))
             manage_row(mut v, "files", "Models", root_text(d.library), files_text(d.library), "See models", .View(0))
-            manage_row(mut v, "engines", "Engines", engines_text(d.builds), "", "See engines", .View(3))
+            manage_row(mut v, "engines", "Engines", if d.builds.looking && d.builds.plans.is_empty() { "Looking" } else { engines_text(d.builds) }, "", "See engines", .View(3))
             manage_row(mut v, "queue", "Queue", queue_text(d.conf), "", "See the queue", .View(4))
         } else if d.current().ssh == "" {
             manage_row(mut v, "config", "Settings", "To look at only", "An http:// or https:// address doesn't reach the files there.", "Look at them", .View(2))
@@ -124,6 +125,8 @@ pub fn config_text(c: Conf) -> str { if c.file == "" { "No config file chosen" }
 
 /// What there is to know about the file before changing it.
 pub fn config_more(c: Conf) -> str {
+    if c.saving { return "Saving" }
+    if c.reading { return "Reading" }
     if c.file == "" { return "Say where llama-swap's config file is to change it from here." }
     if c.trouble != "" { return "${c.trouble}." }
     let n = plural(c.entries.len(), "model", "models")

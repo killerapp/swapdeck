@@ -67,9 +67,6 @@ pub enum Msg {
     HoldLogs
     /// Show the models the config leaves off its list, or put them away.
     ShowHidden
-    EditUrl(ui.FieldChange)
-    EditKeyFile(ui.FieldChange)
-    Save
     /// Turn keeping usage history on or off.
     Keep
     /// Delete the kept history.
@@ -150,8 +147,6 @@ pub struct Deck {
     pub fault: str = ""
     /// Loads and unloads this window asked for that haven't ended.
     pub busy: Vec<Job> = []
-    pub url_field: ui.TextField = ui.TextField {}
-    pub key_field: ui.TextField = ui.TextField {}
     /// Clock readings in ns: now, when the models were last described, and when the requests were.
     pub now: u64 = 0
     pub models_at: u64 = 0
@@ -204,8 +199,6 @@ pub const LOG_LINES: u64 = 500
 
 pub fn Deck.start(url: str, key_file: str) -> Deck {
     let d = Deck { url: url.clone(), key_file: key_file.clone(), here: is_here(url, "") }
-    d.url_field.set(url)
-    d.key_field.set(key_file)
     d
 }
 
@@ -410,8 +403,6 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 trim_logs(mut d.logs)
             }
         }
-        .EditUrl(c) => { let _ = d.url_field.apply_change(c) }
-        .EditKeyFile(c) => { let _ = d.key_field.apply_change(c) }
         .Keep => {
             d.keep = !d.keep
             d.keep_changed = true
@@ -431,22 +422,6 @@ pub fn on(mut d: Deck, move msg: Msg) {
             verb: "Delete"
             step: .Forget
         })
-        .Save => {
-            let url = tidy_url(d.url_field.value)
-            let why = server_fault(d.ssh, url)
-            if why != "" { d.fault = why; return }
-            if url != d.url {
-                // The file belongs to the llama-swap at the old address.
-                d.conf = Conf {}
-                d.here = d.ssh == "" && is_here(url, d.computer)
-            }
-            d.url = url
-            // Explorer's "Copy as path" adds quotes.
-            d.key_file = d.key_field.value.trim().replace("\"", "")
-            d.url_field.set(d.url)
-            d.key_field.set(d.key_file)
-            d.redial = true
-        }
     }
 }
 

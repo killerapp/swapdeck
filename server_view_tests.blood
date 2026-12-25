@@ -87,3 +87,12 @@ test "an SSH server never passes for this computer" {
     d.reach = .Open
     assert d.manages()
 }
+
+test "a model there isn't measured against this computer's card" {
+    let d = three_ways()
+    d.library.card = 24_000_000_000
+    assert d.card_bytes() == 24_000_000_000
+    on(mut d, .UseServer(1))
+    d.library.card = 24_000_000_000
+    assert d.card_bytes() == 0
+}

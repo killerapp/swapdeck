@@ -87,7 +87,7 @@ pub fn Deck.scan_library(mut d: Deck) {
 
 /// The card's memory in bytes: what llama-swap says when it has said, else this computer's own.
 pub fn Deck.card_bytes(d: Deck) -> u64 {
-    if end_of(d.gauges.total) is .Some(x) && x.value > 0.0 { x.value.to_u64() } else { d.library.card }
+    if end_of(d.gauges.total) is .Some(x) && x.value > 0.0 { x.value.to_u64() } else if d.ssh != "" { 0 } else { d.library.card }
 }
 
 /// The models in llama-swap's config that use any of `m`'s files.
