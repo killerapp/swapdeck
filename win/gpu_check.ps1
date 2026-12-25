@@ -62,7 +62,7 @@ try {
     Start-Sleep 2
     Need (((Gpu status) -join ' ') -match 'someone.*Waiting') 'waits for the other programs'
     Remove-Item $turn -Recurse; Start-Sleep 2
-    Need (Test-Path (Join-Path $turn 'swapdeck-gpu.txt')) 'then holds the folder itself'
+    Need (Test-Path (Join-Path $turn 'owner.txt')) 'then holds the folder itself'
     $wait.WaitForExit()
     Need (!(Test-Path $turn)) 'and removes it at the end'
 

@@ -126,7 +126,7 @@ pub fn look_at_swap(w: Swap, at: i64) -> Seen needs { std.sys.Fs, std.sys.Env, h
 }
 
 /// The file swapdeck puts in the shared folder, for people and programs that look inside.
-priv const NOTE: str = "swapdeck-gpu.txt"
+priv const NOTE: str = "owner.txt"
 
 /// Who has the shared folder. `ours` if swapdeck made it for the turns kept in `dir`, also when that
 /// command was cut off before it could write so in the book.
@@ -139,23 +139,24 @@ pub fn look_at_folder(folder: str, dir: str, mut o: Outside) needs { std.sys.Fs 
     if !o.folder_ours { o.folder_theirs = "whoever made ${folder}${said_in(folder)}" }
 }
 
-/// The first line of the first file in the folder, which is where programs say who they are.
+/// The first line of each file in the folder, which is where programs say who they are.
 priv fn said_in(folder: str) -> str needs { std.sys.Fs } {
     let list = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return "" }
+    let said: Vec<str> = []
     for f in list {
         let text = std.sys.Fs.read_text(std.path.join(folder, f.name)) catch { _ => continue }
         for line in text.lines() {
-            let said = line.trim()
-            if said != "" { return " (${said[..said.floor_char_boundary(std.num.min(said.len(), 120))]})" }
+            let x = line.trim()
+            if x != "" { said.push(x[..x.floor_char_boundary(std.num.min(x.len(), 160))].clone()); break }
         }
     }
-    ""
+    if said.is_empty() { "" } else { " (${std.text.join(said, "; ")})" }
 }
 
 /// Makes the shared folder. Only one program can, so whoever does has the card.
-priv fn take_folder(folder: str, dir: str, who: str) -> bool needs { std.sys.Fs } {
+priv fn take_folder(folder: str, dir: str, who: str, now: i64) -> bool needs { std.sys.Fs } {
     std.sys.Fs.create_dir_mode(folder, 0o777) catch { std.sys.IoError { .. } => return false }
-    std.sys.write_text(std.path.join(folder, NOTE), "$who, through swapdeck gpu\nturns in $dir\n") catch {
+    std.sys.write_text(std.path.join(folder, NOTE), "$who, through swapdeck gpu, start ${stamp(now)}\nturns in $dir\n") catch {
         // Without the note it would look like someone else's for ever.
         std.sys.IoError { .. } => { let _ = try std.sys.Fs.remove_tree(folder); return false }
     }
@@ -170,7 +171,7 @@ pub fn settle_with_folder(r: Rules, dir: str, mut b: Book, now: i64) -> Vec<Even
     let news = settle(r, mut b, now)
     let first = b.turns.find_index({ t => t.holds() })
     if first is .Some(i) && !b.outside.folder_ours && b.outside.folder_theirs == "" {
-        if take_folder(r.turn_folder, dir, b.turns[i].name()) { b.outside.folder_ours = true; return news }
+        if take_folder(r.turn_folder, dir, b.turns[i].name(), now) { b.outside.folder_ours = true; return news }
         // Someone was faster, or the folder can't be made: nobody gets the card this time.
         b = before
         look_at_folder(r.turn_folder, dir, mut b.outside)
@@ -178,7 +179,11 @@ pub fn settle_with_folder(r: Rules, dir: str, mut b: Book, now: i64) -> Vec<Even
         return settle(r, mut b, now)
     }
     if first is .None && b.outside.folder_ours {
-        std.sys.Fs.remove_tree(r.turn_folder) catch { std.sys.IoError { .. } => return news }
+        try {
+            // Should someone have put a file in it, the folder is left to them.
+            std.sys.Fs.remove(std.path.join(r.turn_folder, NOTE))?
+            if std.sys.Fs.list(r.turn_folder)?.is_empty() { std.sys.Fs.remove_tree(r.turn_folder)? }
+        } catch { std.sys.IoError { .. } => return news }
         b.outside.folder_ours = false
     }
     news
