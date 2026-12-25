@@ -115,10 +115,11 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
 
 /// Runs the window over one connection. True means the settings changed and to connect again.
 priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, dir: str) -> bool
-    needs { Strip, ui.WindowHost, std.sys.Fs, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
+    let asks = std.sync.Channel.new<bool>(0)
     let again = scope {
         let states = fork { follow(to, "/api/events", true, news) }
         let logs = fork { follow(to, "/api/events/logs?stream=proxy&stream=upstream", false, news) }
@@ -126,20 +127,23 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
         let a = fork { work(to, jobs, news) }
         let b = fork { work(to, jobs, news) }
         let c = fork { work(to, jobs, news) }
-        let again = turn_until_done(mut r, mut d, jobs, news, dir)
+        let github = fork { watch_github(asks, news) }
+        let again = turn_until_done(mut r, mut d, jobs, asks, news, dir)
         jobs.close()
+        asks.close()
         news.close()
-        states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel()
+        states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel(); github.cancel()
         again
     }
     jobs.release()
+    asks.release()
     news.release()
     again
 }
 
 priv const GAUGE_NS: u64 = 2_000_000_000
 
-priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, dir: str) -> bool
+priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Clock, std.sys.Fs }
 {
     let gauged = std.sys.Clock.now()
@@ -177,12 +181,14 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             let why = save_settings(dir, settings_of(d))
             if why != "" { d.fault = why }
         }
+        if d.page == .Engines && d.builds.refresh(d.conf.text) { changed = true }
         if d.overlay_flip {
             d.overlay_flip = false
             let done = if Strip.alive() != 0 { Strip.stop() } else { Strip.start() }
             if done == 0 { d.fault = "Windows wouldn't change the overlay" } else { d.overlay = !d.overlay }
         }
         for j in std.mem.replace(mut d.out, []) { let _ = jobs.try_send(j.clone()) }
+        if d.builds.ask { d.builds.ask = false; let _ = asks.try_send(true) }
         if d.redial { return true }
         // Minimised, there is nothing to draw. Draw once when it comes back.
         let was_hidden = hidden

@@ -1,0 +1,150 @@
+namespace swapdeck
+
+/// A macro for each model family, and folders named after the build and its CUDA.
+priv const CONFIG: str = """
+healthCheckTimeout: 300
+macros:
+  # Kept apart so one family can go back alone.
+  bin: 'C:/llm/bin'
+  llama: 'C:/llm/bin/llama.cpp-b12606/llama-server.exe'
+  llama4: '$${bin}/llama.cpp-b13678-cuda13/llama-server.exe'
+models:
+  "swift":
+    cmd: |
+      $${llama4}
+      --port $${PORT}
+      -m $${models}/b9999-swift.gguf
+  "swift-free":
+    cmd: $${llama4} --port $${PORT}
+  "ink":
+    cmd: >
+      "$${llama}" --port $${PORT}
+  "spelled":
+    cmd: C:\\llm\\bin\\llama.cpp-b12606\\llama-server.exe -m x.gguf
+  "own":
+    macros:
+      llama4: /opt/other/llama-server
+    cmd: $${llama4} -m x.gguf
+  "boxed":
+    cmd: docker run --rm ghcr.io/ggml-org/llama.cpp:server-cuda-b13500 -m b11111.gguf
+  "far":
+    proxy: http://10.0.0.2:8000
+"""
+
+test "finds build numbers in names" {
+    assert build_number("llama.cpp-b13678-cuda13") == 13678
+    assert build_number("C:/bin/llama-b9610-bin-win/llama-server.exe") == 9610
+    assert build_number("b13701") == 13701
+    assert build_number("server-cuda-b13500") == 13500
+    assert build_number("llama.cpp") == 0
+    assert build_number("b12") == 0
+    assert build_number("ab12345") == 0
+    assert build_number("b12345x") == 0
+    assert build_number("b1234567890123") == 0
+    assert build_number("") == 0
+}
+
+test "reads each model's program through its macros" {
+    let p = read_plans(CONFIG) catch { CantEdit { .. } => { assert false; return } }
+    assert p.map({ x => x.model.clone() }) == ["swift", "swift-free", "ink", "spelled", "own", "boxed"]
+    assert p[0].exe == "C:/llm/bin/llama.cpp-b13678-cuda13/llama-server.exe"
+    assert p[2].exe == "C:/llm/bin/llama.cpp-b12606/llama-server.exe"
+    assert same_path(p[3].exe, p[2].exe)
+    assert p[4].exe == "/opt/other/llama-server"
+    assert build_number(p[5].exe) == 13500
+}
+
+test "keeps a config it can't read apart from an empty one" {
+    provide { std.sys.MemFs } {
+        let b = Builds {}
+        let _ = b.refresh("models: [")
+        assert b.broken != "" && b.plans.is_empty()
+        let _ = b.refresh("models: {}")
+        assert b.broken == "" && b.plans.is_empty()
+    }
+}
+
+test "a macro that uses itself ends" {
+    let p = read_plans("macros: {a: '$${a}/$${a}'}\nmodels: {m: {cmd: '$${a}'}}") catch { CantEdit { .. } => { assert false; return } }
+    assert p.len() == 1
+}
+
+test "tells what a build computes on" {
+    assert runs_on(["ggml-cuda.dll", "cudart64_13.dll", "ggml-cpu-haswell.dll"]) == "CUDA 13"
+    assert runs_on(["libggml-cuda.so"]) == "CUDA"
+    assert runs_on(["ggml-vulkan.dll"]) == "Vulkan"
+    assert runs_on(["ggml-cpu.dll"]) == "Processor"
+}
+
+test "lists the builds beside the ones in use" {
+    provide { std.sys.MemFs } {
+        let put = try {
+            for (dir, extra) in [("llama.cpp-b12606", "cudart64_12.dll"), ("llama.cpp-b13678-cuda13", "cudart64_13.dll"), ("llama.cpp-b13494-cuda13", "cudart64_13.dll")] {
+                std.sys.Fs.make_dir_all("/llm/bin/$dir")?
+                std.sys.write_text("/llm/bin/$dir/llama-server.exe", "12345")?
+                std.sys.write_text("/llm/bin/$dir/ggml-cuda.dll", "123")?
+                std.sys.write_text("/llm/bin/$dir/$extra", "")?
+            }
+            std.sys.Fs.make_dir_all("/llm/bin/llama-swap-v286")?
+            std.sys.write_text("/llm/bin/llama-swap-v286/llama-swap.exe", "1")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert put
+        let b = Builds {}
+        let _ = b.refresh("models: {a: {cmd: /llm/bin/llama.cpp-b12606/llama-server.exe}, z: {cmd: /llm/bin/llama.cpp-b12606/llama-server.exe}}")
+        assert b.found.map({ x => x.number }) == [13678, 13494, 12606]
+        assert b.found[0].on == "CUDA 13" && b.found[2].on == "CUDA 12" && b.found[0].bytes == 8
+        assert b.users(b.found[2]) == ["a", "z"] && b.users(b.found[0]).is_empty()
+        assert b.kinds() == ["CUDA 12"] && b.best("CUDA 13") == 13678 && b.missing.is_empty()
+        let _ = b.refresh("models: {a: {cmd: /llm/bin/gone/llama-server}, b: {cmd: vllm serve x}}")
+        assert b.missing == ["/llm/bin/gone/llama-server"] && b.found.len() == 3
+    }
+}
+
+test "picks the newest release that has our file" {
+    let list = parse_releases("[{\"tag_name\":\"b13702\",\"published_at\":\"2026-12-24T19:00:00Z\",\"assets\":[{\"name\":\"llama-b13702-bin-win-cpu-x64.zip\",\"size\":1}]},{\"tag_name\":\"v0.6.0\",\"assets\":[]},{\"tag_name\":\"b13701\",\"published_at\":\"2026-12-24T18:00:00Z\",\"draft\":false,\"body\":null,\"assets\":[{\"name\":\"cudart-llama-bin-win-cuda-13.5-x64.zip\",\"size\":3},{\"name\":\"llama-b13701-bin-win-cuda-13.5-arm64.zip\",\"size\":4},{\"name\":\"llama-b13701-bin-win-cuda-13.5-x64.zip\",\"size\":5}]}]") catch { _ => { assert false; return } }
+    let .Some(o) = newest_for(list, "CUDA 13", true) else { assert false; return }
+    assert o.number == 13701 && o.day == "24 Dec" && o.file.size == 5
+    assert newest_for(list, "Processor", true) is .Some(p) && p.number == 13702
+    assert newest_for(list, "CUDA 12", true) is .None
+}
+
+test "a running model tells its build" {
+    let e = parse_engines("{\"running\":[{\"model\":\"a\",\"cmd\":\"C:/bin/llama.cpp-b13678-cuda13/llama-server.exe -m b1111.gguf\"},{\"model\":\"b\",\"cmd\":\"/usr/bin/llama-server -m x\"}]}") catch { _ => { assert false; return } }
+    assert e[0].name == "llama.cpp" && e[0].build == 13678 && e[1].build == 0
+}
+
+test "says how old the builds here are" {
+    let release = Release { tag_name: "b13701", published_at: .Some("2026-12-24T18:00:00Z"), assets: [ReleaseFile { name: "llama-b13701-bin-win-cuda-13.5-x64.zip", size: 5 }] }
+    let b = Builds { plans: [Plan { model: "a", exe: "/x/b13678/llama-server" }], found: [Build { dir: "/x/b13678", exe: "/x/b13678/llama-server", number: 13678, on: "CUDA 13" }] }
+    assert b.news_lines(true).is_empty()
+    b.newest = .Known([release.clone()])
+    assert b.news_lines(true) == [("CUDA 13: b13701 is out, from 24 Dec. The newest here is b13678.", 0)]
+    b.found[0].number = 13701
+    assert b.news_lines(true) == [("CUDA 13: you have the newest, b13701.", 0)]
+}
+
+test "asks GitHub only on request, and once" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    on(mut d, .Open(.Engines))
+    hear(mut d, .Up)
+    assert !d.builds.ask
+    on(mut d, .Builds(.Check))
+    assert d.builds.ask
+    d.builds.ask = false
+    on(mut d, .Builds(.Check))
+    assert !d.builds.ask
+    hear(mut d, .Releases(.Failed("no")))
+    assert d.builds.newest is .Failed(_)
+}
+
+test "tells when a model still runs on the build from before" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    let p = Plan { model: "a", exe: "/x/b13701/llama-server" }
+    d.engines = [Engine { model: "a", name: "llama.cpp", build: 13678 }]
+    assert d.stale_build(p) is .None
+    d.models = [Model { id: "a", state: "ready" }]
+    assert d.stale_build(p) == .Some(13678)
+    d.engines[0].build = 13701
+    assert d.stale_build(p) is .None
+}

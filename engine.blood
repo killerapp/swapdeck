@@ -24,20 +24,24 @@ priv const STARTERS: [str; 14] = ["cmd", "powershell", "pwsh", "bash", "sh", "en
 
 /// The engine behind a command: a known name, else the program's own, else nothing.
 pub fn engine_of(cmd: str) -> str {
+    let program = program_of(program_word(cmd))
+    if program == "" || is_starter(program) { return "" }
+    let known = known_engine(program)
+    if known == "" { program } else { known }
+}
+
+/// The word of a command that names the engine: its program, or for one that only starts another,
+/// the first word a known engine is in, such as a container image.
+pub fn program_word(cmd: str) -> str {
     let words = words_of(cmd)
     if words.is_empty() { return "" }
     // `cmd /c engine.exe ...` names the engine third.
     let at: u64 = if program_of(words[0]) == "cmd" && words.len() > 2 && std.text.lower(words[1]) == "/c" { 2 } else { 0 }
-    let first = program_of(words[at])
-    if !is_starter(first) {
-        let known = known_engine(first)
-        return if known == "" { first } else { known }
-    }
+    if !is_starter(program_of(words[at])) { return words[at].clone() }
     for i in at + 1..words.len() {
         // A model file can be named after anything, so it says nothing about the engine.
         if std.text.lower(words[i]).ends_with(".gguf") { continue }
-        let name = known_engine(program_of(words[i]))
-        if name != "" { return name }
+        if known_engine(program_of(words[i])) != "" { return words[i].clone() }
     }
     ""
 }
@@ -85,12 +89,17 @@ priv struct RunningPage { running: Option<Vec<RunningWire>> = .None }
 
 /// What a running model runs on.
 @derive(std.Eq)
-pub struct Engine { pub model: str, pub name: str }
+pub struct Engine {
+    pub model: str
+    pub name: str
+    /// The number of its llama.cpp build, when its folder or image is named after it. 0 if not.
+    pub build: u64 = 0
+}
 
 pub fn parse_engines(text: str) -> Vec<Engine> fails { std.json.Bad } {
     let out: Vec<Engine> = []
     for r in std.json.decode<RunningPage>(text)?.running ?? [] {
-        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd) })
+        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd), build: build_of(r.cmd) })
     }
     out
 }
@@ -99,6 +108,9 @@ pub fn parse_engines(text: str) -> Vec<Engine> fails { std.json.Bad } {
 pub fn Deck.engine(d: Deck, model: str) -> str {
     if d.engines.find({ e => e.model == model }) is .Some(e) { e.name.clone() } else { "" }
 }
+
+/// The build number `model` runs on, or last ran on. 0 when it isn't known.
+pub fn Deck.build(d: Deck, model: str) -> u64 { if d.engines.find({ e => e.model == model }) is .Some(e) { e.build } else { 0 } }
 
 /// Takes in what is running now, and keeps what is known about the rest.
 pub fn Deck.hear_engines(mut d: Deck, move now: Vec<Engine>) {

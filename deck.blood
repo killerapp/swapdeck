@@ -3,7 +3,7 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Models, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Models, Analytics, Activity, Logs, Engines, Settings }
 
 pub enum Link {
     Connecting
@@ -56,6 +56,7 @@ pub enum Msg {
     Overlay
     /// Something on the page where models are set up.
     Conf(ConfMsg)
+    Builds(BuildsMsg)
 }
 
 pub struct Deck {
@@ -65,6 +66,7 @@ pub struct Deck {
     pub key_file: str = ""
     pub models: Vec<Model> = []
     pub engines: Vec<Engine> = []
+    pub builds: Builds = Builds {}
     pub cards: Vec<Card> = []
     pub pause: Pause = Pause {}
     /// This window started the pause that is on now.
@@ -210,7 +212,8 @@ pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
         .Open(p) => {
             // The file may have changed since it was last looked at.
-            if p == .Models && d.conf.file != "" { d.conf.wish = .Read }
+            if (p == .Models || p == .Engines) && d.conf.file != "" { d.conf.wish = .Read }
+            if p == .Engines { d.builds.look = true }
             d.page = p
         }
         .Conf(m) => on_conf(mut d, move m)
@@ -309,6 +312,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.usage_stale = true
         }
         .Overlay => d.overlay_flip = true
+        .Builds(m) => on_builds(mut d, m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."
@@ -387,6 +391,7 @@ pub fn hear(mut d: Deck, move news: News) {
         }
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
+        .Releases(n) => d.builds.newest = n
         .Rows(r) => {
             if d.keep {
                 // When none of a full page is known, there may be more behind it.

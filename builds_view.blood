@@ -1,0 +1,94 @@
+/// The page about engines: what each model runs on, what is on disk, and what is newer.
+namespace swapdeck
+
+/// `llama.cpp b13678`, or just the name when the build isn't known.
+pub fn engine_text(name: str, build: u64) -> str { if build == 0 { name.clone() } else { "$name b$build" } }
+
+priv const PLAN_COLUMNS: [ui.GridTrack; 3] = [.Fr(1.2), .Fr(1.0), .Fr(2.0)]
+priv const BUILD_COLUMNS: [ui.GridTrack; 4] = [.Fr(1.2), .Fr(1.0), .Fixed(80.0), .Fr(1.6)]
+
+pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let b = d.builds
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        heading(mut v, "Engines")
+        v.space()
+        button(mut v, "look", "Look again", .Ghost, false, .Builds(.Look))
+    }
+    if b.broken != "" { empty(mut v, "Can't read llama-swap's config", b.broken); return }
+    if b.plans.is_empty() {
+        if d.conf.file == "" {
+            ui.kit.empty_state(mut v, "empty", "", "No config file chosen", "Say where llama-swap's config file is to see what each model runs on.", "Choose it", DARK, .Some(.Open(.Models)))
+        } else { empty(mut v, "No engines to show", if d.conf.trouble == "" { "The config has no models with a command." } else { d.conf.trouble }) }
+        return
+    }
+    v.scroll("engines", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let st = panel(mut v)
+        v.col("plans", ui.Box { gap: 10.0, style: st }) { mut v =>
+            subheading(mut v, "title", "What each model runs on")
+            for i in 0..b.plans.len() { plan_row(d, b.plans[i], i, mut v) }
+        }
+        // Only llama.cpp's builds are known by number, and only its releases are looked up.
+        if b.found.is_empty() { return }
+        let st = panel(mut v)
+        v.col("found", ui.Box { gap: 10.0, style: st }) { mut v =>
+            subheading(mut v, "title", "llama.cpp on this computer")
+            for i in 0..b.found.len() { build_row(b, b.found[i], i, mut v) }
+        }
+        newest(d, mut v)
+    }
+}
+
+priv fn plan_row(d: Deck, p: Plan, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let (note, color) = plan_note(d, p)
+    v.grid("plan$i", ui.Box { gap: 12.0 }, PLAN_COLUMNS) { mut v =>
+        cell(mut v, "model", p.model, .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "engine", engine_text(engine_of(p.exe), build_number(p.exe)), .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
+        cell(mut v, "note", note, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, color))
+    }
+}
+
+/// What there is to say about a model's engine, the most pressing first.
+priv fn plan_note(d: Deck, p: Plan) -> (str, ui.Color) {
+    let t = theme()
+    if d.builds.missing.contains(p.exe) { return ("${last_part(p.exe)} isn't there any more", rose()) }
+    if d.stale_build(p) is .Some(n) { return ("Still running b$n, until llama-swap reads its config again", amber()) }
+    let on = if d.builds.found.find({ b => same_path(b.exe, p.exe) }) is .Some(b) { b.on.clone() } else { "" }
+    if build_number(p.exe) != 0 { return (on, t.muted) }
+    (if on == "" { "Version unknown" } else { "$on, version unknown" }, t.muted)
+}
+
+priv fn build_row(b: Builds, x: Build, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let users = b.users(x)
+    v.grid("build$i", ui.Box { gap: 12.0 }, BUILD_COLUMNS) { mut v =>
+        cell(mut v, "name", if x.number == 0 { last_part(x.dir) } else { "b${x.number}" }, .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "on", x.on, .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        cell(mut v, "size", size_text(x.bytes), .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        let used = if users.is_empty() { "Not used by any model" } else { "Used by ${std.text.join(users, ", ")}" }
+        v.text_box("used", used, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, if users.is_empty() { t.subtle } else { t.muted }))
+    }
+}
+
+priv fn size_text(bytes: u64) -> str {
+    let mb = bytes / 1_048_576
+    if mb < 1_024 { "$mb MB" } else { "${tenths(mb.to_f64() / 1_024.0)} GB" }
+}
+
+priv fn newest(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let b = d.builds
+    let st = panel(mut v)
+    v.col("newest", ui.Box { gap: 10.0, style: st }) { mut v =>
+        v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            subheading(mut v, "title", "Newer builds")
+            v.space()
+            let asking = b.newest is .Asking
+            button(mut v, "check", if asking { "Asking GitHub" } else { "Check GitHub" }, .Secondary, asking, .Builds(.Check))
+        }
+        for line in b.news_lines(d.overlay_can) { v.text_box("line${line.1}", line.0, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.text)) }
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)
+        v.text_box("hint", "swapdeck asks only when you press this, and never updates an engine by itself.", .Fill, .Hug, small)
+    }
+}
