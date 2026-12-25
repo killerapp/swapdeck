@@ -282,6 +282,10 @@ priv fn read_item(root: str, mut m: Item) needs { std.sys.Fs } {
     if kind_in(head.view_of()) is .Some(k) { m.kind = k }
     if m.kind != .Model { return }
     m.shape = shape_of(head.view_of())
+    // Some files put these numbers after their list of words, which can be megabytes long.
+    if m.shape is .None || (m.shape is .Some(s) && s.trained == 0) {
+        if head_of(std.path.join(root, m.key), TENSORS) is .Some(more) { m.shape = shape_of(more.view_of()) }
+    }
     if m.shape is .Some(s) && s.table {
         for f in m.files {
             let whole = head_of(std.path.join(root, f), TENSORS) ?? continue

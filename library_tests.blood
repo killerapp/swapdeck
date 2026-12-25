@@ -84,6 +84,22 @@ priv fn word(mut b: std.bytes.Bytes, s: str) { long(mut b, s.len()); b.push_str(
 priv fn long(mut b: std.bytes.Bytes, n: u64) { for i in 0u64..8 { b.push_byte((n >> (i * 8) & 255).to_u8()) } }
 priv fn int(mut b: std.bytes.Bytes, n: u64) { for i in 0u64..4 { b.push_byte((n >> (i * 8) & 255).to_u8()) } }
 
+test "reads a header whose numbers come after its words" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("swapdeck", |root| {
+            let b = std.bytes.Bytes.new()
+            b.push_str("GGUF"); int(mut b, 3); long(mut b, 0); long(mut b, 6)
+            word(mut b, "general.architecture"); int(mut b, 8); word(mut b, "toy")
+            word(mut b, "words"); int(mut b, 8); word(mut b, "x".repeat(HEAD + 10))
+            for (k, n) in [("toy.block_count", 4u64), ("toy.embedding_length", 1_024), ("toy.attention.head_count", 8), ("toy.context_length", 32_768)] { word(mut b, k); int(mut b, 4); int(mut b, n) }
+            std.sys.Fs.write_atomic(std.path.join(root, "a.gguf"), b.view_of())?
+            let s = scan(root)
+            assert s.items.len() == 1
+            assert s.items[0].shape is .Some(x) && x.trained == 32_768 && x.long == 16_384
+        })?
+    }
+}
+
 /// The start of a GGUF file for a model of 4 layers, 2 of them with a window.
 priv fn header() -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
@@ -277,7 +293,9 @@ test "talks to the real Hugging Face" {
             std.sys.Fs.write_atomic(std.path.join(root, "${first.to}.part"), start.view_of())?
             assert fetch_from(site, root, o.files) == (true, "")
             let s = scan(root)
-            assert s.halves.is_empty() && s.items.len() == 1 && s.items[0].size == o.size && s.items[0].shape is .Some(_)
+            assert s.halves.is_empty() && s.items.len() == 1
+            assert s.items[0].size == o.size && s.items[0].missing == 0
+            assert s.items[0].shape is .Some(_)
         })?
         let .Opened { fault: none, .. } = hub_do(site, .Open("ggml-org/no-such-model")) else { assert false; return }
         assert none != ""
