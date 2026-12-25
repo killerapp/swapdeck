@@ -183,7 +183,7 @@ pub fn curl_fault(name: str, code: u8, said: str) -> str {
     if code == 6 || code == 7 { return "Can't reach $name" }
     if code == 28 { return "The connection stalled" }
     if code == 35 || code == 60 { return "Couldn't make a safe connection to $name" }
-    if code == 23 { return "Can't write to the models folder. The disk may be full" }
+    if code == 23 { return "Can't write the file. The disk may be full" }
     "The connection broke off"
 }
 
@@ -375,7 +375,7 @@ priv fn Line.look(mut line: Line, asks: std.sync.Channel<Fetch>, news: std.sync.
 }
 
 priv fn Line.left(mut line: Line) -> End {
-    if line.closed { return .Closed }
+    if line.closed || std.tasks.scope_cancelled() { return .Closed }
     line.stop = false
     .Stopped
 }
@@ -397,11 +397,29 @@ priv fn fetch_all(site: Site, q: Queued, mut line: Line, asks: std.sync.Channel<
         ""
     } catch { std.sys.IoError { .. } => "Can't write to the models folder" }
     if fault != "" { return .Failed(fault) }
+    let group = q.files[0].group()
+    let total: u64 = 0
+    for h in q.files { total += h.size }
     for h in q.files {
         let place = std.path.join(q.root, h.to)
-        if size_at(place) == h.size { continue }
-        let end = fetch_one(site, q, h, mut line, asks, news)
-        if !(end is .Whole) { return end }
+        if size_at(place) != h.size {
+            let end = fetch_file(site, file_url(site.base, h), place, h.size, h.sha, |got, speed, step| {
+                if step == .Checking {
+                    // Every 512 MB or so is enough to see.
+                    if got % 536_870_912 == 0 { let _ = news.try_send(.Moving { group: group.clone(), got, total: h.size, speed, step }) }
+                } else {
+                    let _ = news.try_send(.Moving { group: group.clone(), got: got_of(q.root, q.files), total, speed, step })
+                }
+                line.look(asks, news)
+            })
+            match end {
+                .Whole => {}
+                .Stopped => return line.left()
+                .Failed(why) => return .Failed(why)
+            }
+        }
+        // The note goes last, so a file that swapdeck was closed on is never forgotten.
+        std.sys.Fs.remove("$place.part.json") catch { std.sys.IoError { .. } => {} }
     }
     .Whole
 }
@@ -410,47 +428,46 @@ priv const STEP_NS: u64 = 300_000_000
 /// How often a broken connection is tried again without getting any further.
 priv const TRIES: u64 = 8
 
-priv fn fetch_one(site: Site, q: Queued, h: Half, mut line: Line, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews>) -> End needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let group = h.group()
-    let place = std.path.join(q.root, h.to)
+/// How a fetch ended.
+pub enum Fetched { Whole, Stopped, Failed(str) }
+
+/// Fetches `url` to `place`, going on from what `$place.part` already holds, and gives it its name
+/// only once it has the right size and SHA-256 (in hex, or "" when there is none to compare). The
+/// folder must exist. `tell` hears how many bytes are here, how many come in a second and what is
+/// going on, a few times a second, and answers true to stop. Closing the scope stops it too. The
+/// part file stays after a stop and after most failures.
+pub fn fetch_file(site: Site, url: str, place: str, size: u64, sha: str, tell: |u64, u64, Stage| -> bool) -> Fetched needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let part = "$place.part"
-    let total: u64 = 0
-    for f in q.files { total += f.size }
     let tries: u64 = 0
     let again = false
     loop {
         let had = size_at(part)
         // Longer than it should be: this isn't the start of that file.
-        if had > h.size { std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => return .Failed("Can't replace a broken download") }; had = 0 }
-        if had == h.size && h.size > 0 { break }
+        if had > size { std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => return .Failed("Can't replace a broken download") }; had = 0 }
+        if had == size && size > 0 { break }
         let c = curl(site)
         // Under 1 KB a second for a minute counts as stalled.
-        for a in ["--continue-at", "-", "--speed-limit", "1000", "--speed-time", "60", "--output", part.clone(), file_url(site.base, h)] { std.sys.arg(mut c, a) }
+        for a in ["--continue-at", "-", "--speed-limit", "1000", "--speed-time", "60", "--output", part.clone(), url.clone()] { std.sys.arg(mut c, a) }
         let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
             std.sys.IoError { .. } => return .Failed(NO_CURL)
         }
-        let from = std.sys.Clock.now()
         let speed: u64 = 0
         let mark = had
-        let marked = from
-        let ended = false
+        let marked = std.sys.Clock.now()
         loop {
             let over = child.wait_within(STEP_NS) catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
-            if over is .Some(_) { ended = true }
-            if line.look(asks, news) { break }
-            if ended { break }
             let now = std.sys.Clock.now()
+            let got = size_at(part)
             if now - marked >= 2_000_000_000 {
-                let size = size_at(part)
-                speed = ((size - std.num.min(mark, size)).to_f64() * 1_000_000_000.0 / (now - marked).to_f64()).to_u64()
-                mark = size
+                speed = ((got - std.num.min(mark, got)).to_f64() * 1_000_000_000.0 / (now - marked).to_f64()).to_u64()
+                mark = got
                 marked = now
             }
-            let _ = news.try_send(.Moving { group: group.clone(), got: got_of(q.root, q.files), total, speed, step: if again && size_at(part) == had { .Retrying } else { .Loading } })
-        }
-        if line.stop || line.closed {
-            child.abort()
-            return line.left()
+            if tell(got, speed, if again && got == had { .Retrying } else { .Loading }) || std.tasks.scope_cancelled() {
+                child.abort()
+                return .Stopped
+            }
+            if over is .Some(_) { break }
         }
         let out = child.close() catch { std.sys.IoError { .. } => return .Failed("curl stopped unexpectedly") }
         let code = code_of(out.status)
@@ -459,54 +476,48 @@ priv fn fetch_one(site: Site, q: Queued, h: Half, mut line: Line, asks: std.sync
         tries = if size_at(part) > had { 1 } else { tries + 1 }
         if tries > TRIES { return .Failed("${curl_fault(site.name, code, out.stderr)}. What is here is kept") }
         again = true
-        let _ = news.try_send(.Moving { group: group.clone(), got: got_of(q.root, q.files), total, speed: 0, step: .Retrying })
         // Wait longer each time, but still hear a stop.
         for _ in 0..tries * 4 {
-            if line.look(asks, news) { return line.left() }
-            std.tasks.sleep(std.time.nanos(500_000_000)) catch { _ => return .Closed }
+            if tell(size_at(part), 0, .Retrying) { return .Stopped }
+            std.tasks.sleep(std.time.nanos(500_000_000)) catch { _ => return .Stopped }
         }
     }
-    if size_at(part) != h.size { return .Failed("Hugging Face sent a file of the wrong size. Delete it and download it again") }
-    if h.sha != "" {
-        let (hash, left) = hash_of(part, group, h.size, mut line, asks, news)
-        if left { return line.left() }
-        if hash != std.text.lower(h.sha) {
+    if size_at(part) != size { return .Failed("${site.name} sent a file of the wrong size. Delete it and download it again") }
+    if sha != "" {
+        let hash = hash_of(part, size, tell) ?? return .Stopped
+        if hash != std.text.lower(sha) {
             // Going on from here would never make it right.
             std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => {} }
-            return .Failed("What arrived doesn't match Hugging Face's checksum, so it was deleted")
+            return .Failed("What arrived doesn't match ${site.name}'s checksum, so it was deleted")
         }
     }
-    try {
-        std.sys.Fs.rename(part, place)?
-        std.sys.Fs.remove("$part.json")?
-        .Whole
-    } catch { std.sys.IoError { .. } => .Failed("Can't rename the finished file") }
+    std.sys.Fs.rename(part, place) catch { std.sys.IoError { .. } => return .Failed("Can't rename the finished file") }
+    .Whole
 }
 
-/// The file's SHA-256 in hex, "" if it can't be read, and whether it was told to leave.
-priv fn hash_of(path: str, group: str, size: u64, mut line: Line, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews>) -> (str, bool) needs { std.sys.Fs } {
+/// The file's SHA-256 in hex, "" if it can't be read, or nothing when told to stop.
+priv fn hash_of(path: str, size: u64, tell: |u64, u64, Stage| -> bool) -> Option<str> needs { std.sys.Fs } {
     let sum = std.crypto.Sha256.new()
-    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return ("", false) }
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .Some("") }
     let at: u64 = 0
     let left = false
     let room = std.bytes.Bytes.new()
     loop {
+        if tell(at, 0, .Checking) || std.tasks.scope_cancelled() { left = true; break }
         room.clear()
         let n = std.sys.Fs.read_at(fd, at, 8_388_608, mut room) catch { std.sys.IoError { .. } => 0 }
         if n == 0 { break }
         sum.update(room.view_of())
-        // Every 512 MB or so.
-        if at % 536_870_912 == 0 { let _ = news.try_send(.Moving { group: group.clone(), got: at, total: size, speed: 0, step: .Checking }) }
         at += n
-        if line.look(asks, news) { left = true; break }
     }
     std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
-    if left || at != size { return ("", left) }
+    if left { return .None }
+    if at != size { return .Some("") }
     let digest = sum.finish()
     let hex = "0123456789abcdef"
     let out = std.bytes.Bytes.new()
     for b in digest { out.push_byte(hex.byte((b >> 4).to_u64())); out.push_byte(hex.byte((b & 15).to_u64())) }
-    (std.text.from_utf8_lossy(out.view_of()), false)
+    .Some(std.text.from_utf8_lossy(out.view_of()))
 }
 
 /// The channels between the window and the tasks here.
