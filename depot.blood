@@ -1,0 +1,203 @@
+/// Fetches a llama.cpp build from its releases on GitHub into a folder of its own. It touches no build
+/// that is already there and changes no model: the person switches those one at a time afterwards.
+namespace swapdeck
+
+/// A build to fetch: where it goes and the files that make it up.
+@derive(std.Eq)
+pub struct Order { pub number: u64, pub dir: str, pub files: Vec<ReleaseFile> }
+
+/// How far a fetch is.
+@derive(std.Eq)
+pub struct Haul { pub number: u64, pub got: u64, pub total: u64, pub speed: u64 = 0, pub step: HaulStep = .Loading }
+
+@derive(Copy, std.Eq)
+pub enum HaulStep { Loading, Retrying, Checking, Unpacking }
+
+pub enum DepotNews {
+    Releases(Newest)
+    Moving(Haul)
+    /// It ended, with the reason if it failed. A stop has none.
+    Ended { number: u64, whole: bool, fault: str }
+}
+
+/// The only place programs are taken from.
+priv const SOURCE: str = "https://github.com/ggml-org/llama.cpp/releases/download/"
+
+/// The SHA-256 GitHub lists for a file, or "" when it lists none that can be used.
+pub fn ReleaseFile.sha(f: ReleaseFile) -> str {
+    let d = f.digest.clone() ?? ""
+    if !d.starts_with("sha256:") || d.len() != 71 { return "" }
+    std.text.lower(d[7..71])
+}
+
+/// What to fetch for `b`, or why it can't be. `home` is the folder the other builds are in.
+pub fn order_of(b: NewBuild, on: str, home: str) -> Result<Order, str> {
+    let files: Vec<ReleaseFile> = [b.file.clone()]
+    if on.starts_with("CUDA") {
+        // NVIDIA's runtime comes in a zip of its own on Windows.
+        if b.runtime is .Some(r) { files.push(r.clone()) }
+        else if b.file.name.ends_with(".zip") { return .Err("GitHub doesn't have NVIDIA's runtime for this build yet. Try again later") }
+    }
+    for f in files {
+        // The name becomes a path here, so it may not hold a folder.
+        if !f.browser_download_url.starts_with(SOURCE) || !f.browser_download_url.ends_with("/${f.name}") || last_part(f.name) != f.name { return .Err("${f.name} isn't in llama.cpp's own releases") }
+        if f.sha() == "" { return .Err("GitHub lists no checksum for ${f.name}, so swapdeck won't fetch it") }
+    }
+    let tail = std.text.lower(on).replace(" ", "")
+    .Ok(Order { number: b.number, dir: "$home/llama.cpp-b${b.number}${if tail == "processor" { "" } else { "-$tail" }}", files })
+}
+
+pub fn Order.size(o: Order) -> u64 {
+    let n: u64 = 0
+    for f in o.files { n += f.size }
+    n
+}
+
+/// The question before a fetch.
+pub fn Order.question(o: Order) -> Question {
+    let list = std.text.join(o.files.map { f => "${f.name} (${size_text(f.size)})" }, " and ")
+    Question {
+        title: "Download llama.cpp b${o.number}?"
+        body: "$list from github.com/ggml-org/llama.cpp. swapdeck checks what arrives against GitHub's SHA-256 and unpacks it into a new folder, ${o.dir}. No model changes until you switch it."
+        verb: "Download"
+        step: .Fetch(o.clone())
+    }
+}
+
+/// The tasks that talk to GitHub, and how the window reaches them.
+pub struct Depot { checks: std.sync.Channel<bool>, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews> }
+
+pub fn Depot.new() -> Depot {
+    Depot { checks: std.sync.Channel.new<bool>(0), orders: std.sync.Channel.new<Order>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<DepotNews>(0) }
+}
+
+pub fn Depot.close(p: Depot) { p.checks.close(); p.orders.close(); p.stops.close(); p.news.close() }
+
+pub fn Depot.release(move p: Depot) {
+    let Depot { checks, orders, stops, news } = move p
+    checks.release(); orders.release(); stops.release(); news.release()
+}
+
+/// Sends what the window asked for and takes in what came back. True when there was any.
+pub fn Depot.turn(p: Depot, mut d: Deck) -> bool {
+    if d.builds.ask { d.builds.ask = false; let _ = p.checks.try_send(true) }
+    if d.builds.stop { d.builds.stop = false; let _ = p.stops.try_send(true) }
+    if std.mem.take(mut d.builds.order) is .Some(o) { let _ = p.orders.try_send(o) }
+    let any = false
+    while p.news.try_recv() is .Ok(n) { hear_depot(mut d.builds, n); any = true }
+    any
+}
+
+pub fn hear_depot(mut b: Builds, news: DepotNews) {
+    match news {
+        .Releases(n) => b.newest = n.clone()
+        .Moving(h) => b.haul = .Some(h.clone())
+        .Ended { number, whole, fault } => {
+            b.haul = .None
+            b.told = if whole { "b$number is here. No model uses it until you switch one above." } else { fault.clone() }
+            b.look = true
+        }
+    }
+}
+
+/// Asks GitHub each time it is told to, until the channel closes.
+pub fn check_work(site: Site, checks: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>) needs { std.sys.Process } {
+    loop {
+        let _ = checks.recv() catch { std.sync.ChannelClosed {} => return }
+        if news.send(.Releases(ask_github(site))) is .Err(_) { return }
+    }
+}
+
+/// Fetches one build after another, until the channel closes.
+pub fn order_work(site: Site, tar: str, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    loop {
+        let o = orders.recv() catch { std.sync.ChannelClosed {} => return }
+        // A stop left over from the last one isn't about this one.
+        while stops.try_recv() is .Ok(_) {}
+        let end = carry_out(site, tar, o, stops, news)
+        let done: DepotNews = match end {
+            .Whole => .Ended { number: o.number, whole: true, fault: "" }
+            .Stopped => .Ended { number: o.number, whole: false, fault: "" }
+            .Failed(why) => .Ended { number: o.number, whole: false, fault: why }
+        }
+        if news.send(move done) is .Err(_) { return }
+    }
+}
+
+/// Everything happens in `$dir.part`, which gets its real name last, so a folder with a build's name
+/// is always whole. After a stop the part stays, and the next try goes on from it. Its name holds
+/// the build's number and kind, so it can't be taken for another build's.
+pub fn carry_out(site: Site, tar: str, o: Order, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>) -> Fetched
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let part = "${o.dir}.part"
+    let open = "$part/unpacked"
+    let total = o.size()
+    try {
+        if std.sys.Fs.exists(o.dir)? { return .Failed("${o.dir} is there already") }
+        std.sys.Fs.make_dir_all(part)?
+        let before: u64 = 0
+        for f in o.files {
+            let place = "$part/${f.name}"
+            // Checked and named by an earlier try. It is checked once more, as it has been lying here.
+            if std.sys.Fs.exists(place)? { std.sys.Fs.rename(place, "$place.part")? }
+            let end = fetch_file(site, f.browser_download_url, place, f.size, f.sha(), |got, speed, step| {
+                let h = Haul { number: o.number, got: before + got, total, speed, step: match step { .Retrying => .Retrying, .Checking => .Checking, _ => .Loading } }
+                let _ = news.try_send(.Moving(h))
+                stops.try_recv() is .Ok(_)
+            })
+            if !(end is .Whole) { return end }
+            before += f.size
+        }
+        let _ = news.try_send(.Moving(Haul { number: o.number, got: total, total, step: .Unpacking }))
+        if std.sys.Fs.exists(open)? { std.sys.Fs.remove_tree(open)? }
+        std.sys.Fs.make_dir_all(open)?
+        for f in o.files { if !unpack(tar, "$part/${f.name}", open) { return .Failed("Can't unpack ${f.name}. The disk may be full") } }
+        let from = server_dir(open)
+        if from == "" { return .Failed("There is no llama-server in ${o.files[0].name}") }
+        std.sys.Fs.rename(from, o.dir)?
+        // The build is in place by now, so what is left over is no failure.
+        std.sys.Fs.remove_tree(part) catch { std.sys.IoError { .. } => {} }
+        .Whole
+    } catch { std.sys.IoError { path, .. } => .Failed("Can't write to $path") }
+}
+
+/// Windows ships tar too, and its tar reads zips.
+pub fn tar_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\tar.exe" } else { "tar" }
+}
+
+priv fn unpack(tar: str, file: str, into: str) -> bool needs { std.sys.Process } { run_tar(tar, ["-xf", file.clone(), "-C", into.clone()]) }
+
+/// Whether it went well.
+priv fn run_tar(tar: str, args: [str]) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(tar)
+    for a in args { std.sys.arg(mut c, a) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => return false }
+    loop {
+        if std.tasks.scope_cancelled() { child.abort(); return false }
+        let over = child.wait_within(300_000_000) catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        if over is .Some(_) { break }
+    }
+    let out = child.close() catch { std.sys.IoError { .. } => return false }
+    code_of(out.status) == 0
+}
+
+/// Where llama-server is: right in `dir`, or in the one folder some releases put everything in.
+priv fn server_dir(dir: str) -> str needs { std.sys.Fs } {
+    if look_in(dir) is .Some(_) { return dir.clone() }
+    for e in entries(dir) { if e.kind is .Dir && look_in("$dir/${e.name}") is .Some(_) { return "$dir/${e.name}" } }
+    ""
+}
+
+/// `212 MB of 840 MB · 31 MB/s`.
+pub fn Haul.text(h: Haul) -> str {
+    match h.step {
+        .Checking => "Checking that it arrived intact"
+        .Unpacking => "Unpacking"
+        .Retrying => "${size_text(h.got)} of ${size_text(h.total)} · The connection broke off, trying again"
+        .Loading => "${size_text(h.got)} of ${size_text(h.total)}${if h.speed == 0 { "" } else { " · ${size_text(h.speed)}/s" }}"
+    }
+}

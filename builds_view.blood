@@ -95,7 +95,26 @@ priv fn newest(d: Deck, mut v: ui.View<Msg>) {
             let asking = b.newest is .Asking
             button(mut v, "check", if asking { "Asking GitHub" } else { "Check GitHub" }, .Secondary, asking, .Builds(.Check))
         }
-        for line in b.news_lines(d.overlay_can) { v.text_box("line${line.1}", line.0, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.text)) }
+        if b.newest is .Failed(why) { v.text_box("failed", "$why.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+        let lines = b.news_lines(d.overlay_can)
+        for i in 0..lines.len() {
+            let line = lines[i]
+            v.row("line$i", ui.Box { gap: 10.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+                cell(mut v, "text", line.text, .Fill, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
+                if line.get && !(b.haul is .Some(_)) { button(mut v, "get", "Download", .Secondary, false, .Builds(.Get(line.on.clone()))) }
+            }
+        }
+        if b.haul is .Some(h) {
+            v.row("haul", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text("name", "llama.cpp b${h.number}", ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                    v.text("state", h.text(), ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
+                    share(mut v, if h.total == 0 { 0.0 } else { (h.got.to_f64() / h.total.to_f64()).to_f32() })
+                }
+                button(mut v, "stop", "Stop", .Ghost, h.step == .Unpacking, .Builds(.StopGet))
+            }
+        }
+        if b.told != "" { v.text_box("told", b.told, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)) }
         let small = ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)
         v.text_box("hint", "swapdeck asks only when you press this, and never updates an engine by itself.", .Fill, .Hug, small)
     }

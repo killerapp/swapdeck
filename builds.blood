@@ -1,6 +1,6 @@
 /// Which build of llama.cpp each model runs on, which builds are on disk, and which is newest.
-/// Everything here only reads: no build is fetched, removed or put to use, and nothing is asked of
-/// GitHub until the person presses the button for it.
+/// Everything here only reads, and nothing is asked of GitHub until the person presses the button for
+/// it. `depot.blood` fetches builds.
 namespace swapdeck
 
 /// The program a model's command starts, as llama-swap's config has it.
@@ -21,7 +21,13 @@ pub struct Build {
 
 /// One file of a release.
 @derive(std.Json, std.Eq)
-pub struct ReleaseFile { pub name: str = "", pub size: u64 = 0 }
+pub struct ReleaseFile {
+    pub name: str = ""
+    pub size: u64 = 0
+    /// `sha256:` and the hash in hex.
+    pub digest: Option<str> = .None
+    pub browser_download_url: str = ""
+}
 
 @derive(std.Json, std.Eq)
 pub struct Release {
@@ -32,6 +38,7 @@ pub struct Release {
 }
 
 /// What asking GitHub came to.
+@derive(std.Eq)
 pub enum Newest { Unasked, Asking, Known(Vec<Release>), Failed(str) }
 
 /// What the person did on the page about engines.
@@ -42,6 +49,9 @@ pub enum BuildsMsg {
     Look
     /// Show or hide the builds this model could use instead.
     Switch(str)
+    /// Ask whether to fetch the newest build of this kind.
+    Get(str)
+    StopGet
 }
 
 /// Everything the page about engines keeps.
@@ -61,6 +71,12 @@ pub struct Builds {
     pub newest: Newest = .Unasked
     /// For `main`: ask GitHub now.
     pub ask: bool = false
+    /// For `main`: fetch this build, and stop the one under way.
+    pub order: Option<Order> = .None
+    pub stop: bool = false
+    /// The fetch under way, and how the last one ended.
+    pub haul: Option<Haul> = .None
+    pub told: str = ""
 }
 
 /// `7` for `b7` standing by itself in `text`, with four digits at least: build numbers have been
@@ -159,7 +175,8 @@ pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
     let out: Vec<Build> = []
     for home in homes {
         for e in entries(home) {
-            if !(e.kind is .Dir) { continue }
+            // A folder ending in .part is a download that isn't finished.
+            if !(e.kind is .Dir) || e.name.ends_with(".part") { continue }
             if look_in("$home/${e.name}") is .Some(b) { out.push(b) }
         }
     }
@@ -211,6 +228,17 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
             d.builds.ask = true
         }
         .Look => d.builds.look = true
+        .StopGet => d.builds.stop = true
+        .Get(on) => {
+            if d.builds.haul is .Some(_) { return }
+            let .Known(list) = d.builds.newest else { return }
+            let .Some(b) = newest_for(list, on, d.overlay_can) else { return }
+            d.builds.told = ""
+            match order_of(b, on, d.builds.home(on)) {
+                .Ok(o) => d.ask = .Some(o.question())
+                .Err(why) => d.builds.told = why
+            }
+        }
         .Switch(id) => d.builds.switching = if d.builds.switching == id { "" } else { id }
     }
 }
@@ -242,7 +270,13 @@ pub fn file_for(r: Release, on: str, windows: bool) -> Option<ReleaseFile> {
 }
 
 /// A build that can be downloaded.
-pub struct NewBuild { pub number: u64, pub file: ReleaseFile, pub day: str }
+pub struct NewBuild {
+    pub number: u64
+    pub file: ReleaseFile
+    /// The zip with NVIDIA's runtime that goes with it.
+    pub runtime: Option<ReleaseFile> = .None
+    pub day: str
+}
 
 /// The newest build for `on`, or nothing when GitHub listed none.
 pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild> {
@@ -253,7 +287,8 @@ pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild
         if r.draft || n <= most { continue }
         if file_for(r, on, windows) is .Some(file) {
             most = n
-            best = .Some(NewBuild { number: n, file, day: day_of(r.published_at.clone() ?? "") })
+            let name = file.name.replace("llama-${r.tag_name}-", "cudart-llama-")
+            best = .Some(NewBuild { number: n, file, runtime: r.assets.find({ x => x.name == name && name.starts_with("cudart") }), day: day_of(r.published_at.clone() ?? "") })
         }
     }
     best
@@ -263,6 +298,11 @@ pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild
 priv fn day_of(stamp: str) -> str {
     let t = std.time.parse_rfc3339(stamp) catch { _ => return "an unknown day" }
     slice_text(t.ns / 1_000_000_000, .Month, 0)
+}
+
+/// The folder a new build for `on` goes in: beside the newest one of its kind.
+pub fn Builds.home(b: Builds, on: str) -> str {
+    if b.found.find({ x => x.on == on }) is .Some(x) { folder_of(x.dir) } else { "" }
 }
 
 /// What the builds in use compute on, or every build on disk when none is in use.
@@ -299,21 +339,18 @@ pub fn ask_github(site: Site) -> Newest needs { std.sys.Process } {
     }
 }
 
-/// Asks GitHub each time it is told to, until the channel closes.
-pub fn watch_github(site: Site, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>) needs { std.sys.Process } {
-    loop {
-        let _ = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        if news.send(.Releases(ask_github(site))) is .Err(_) { return }
-    }
-}
+/// What GitHub has for one kind of build, and whether there is something to fetch.
+@derive(std.Eq)
+pub struct NewsLine { pub on: str, pub text: str, pub get: bool }
 
-/// What asking GitHub taught, a line for each kind of build in use, numbered.
-pub fn Builds.news_lines(b: Builds, windows: bool) -> Vec<(str, u64)> {
-    let out: Vec<(str, u64)> = []
-    match b.newest {
-        .Unasked | .Asking => {}
-        .Failed(why) => out.push((why.clone(), 0))
-        .Known(list) => for on in b.kinds() { out.push((news_line(newest_for(list, on, windows), on, b.best(on)), out.len())) }
+/// What asking GitHub taught, a line for each kind of build in use.
+pub fn Builds.news_lines(b: Builds, windows: bool) -> Vec<NewsLine> {
+    let .Known(list) = b.newest else { return [] }
+    let out: Vec<NewsLine> = []
+    for on in b.kinds() {
+        let offer = newest_for(list, on, windows)
+        let more = offer is .Some(o) && o.number > b.best(on)
+        out.push(NewsLine { on: on.clone(), text: news_line(offer, on, b.best(on)), get: more })
     }
     out
 }

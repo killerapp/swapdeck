@@ -1,0 +1,125 @@
+namespace swapdeck
+
+priv const GOOD: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/// A file as GitHub lists it.
+priv fn listed(name: str) -> ReleaseFile {
+    ReleaseFile { name: name.clone(), size: 10, digest: .Some("sha256:$GOOD"), browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b13701/$name" }
+}
+
+priv fn cuda() -> NewBuild {
+    NewBuild { number: 13701, day: "", file: listed("llama-b13701-bin-win-cuda-13.5-x64.zip"), runtime: .Some(listed("cudart-llama-bin-win-cuda-13.5-x64.zip")) }
+}
+
+test "orders a build with its runtime, into a new folder" {
+    let .Ok(o) = order_of(cuda(), "CUDA 13", "C:/bin") else { assert false; return }
+    assert o.dir == "C:/bin/llama.cpp-b13701-cuda13" && o.files.len() == 2 && o.size() == 20
+    assert o.question().body.contains("SHA-256")
+    let plain = NewBuild { number: 13701, day: "", file: listed("llama-b13701-bin-win-cpu-x64.zip") }
+    let .Ok(p) = order_of(plain, "Processor", "C:/bin") else { assert false; return }
+    assert p.dir == "C:/bin/llama.cpp-b13701" && p.files.len() == 1
+}
+
+test "orders only checked files from llama.cpp's own releases" {
+    let b = cuda()
+    b.runtime = .None
+    assert order_of(b, "CUDA 13", "C:/bin") is .Err(_)
+    b = cuda()
+    b.file.digest = .None
+    assert order_of(b, "CUDA 13", "C:/bin") is .Err(_)
+    b = cuda()
+    b.file.digest = .Some("sha256:12")
+    assert order_of(b, "CUDA 13", "C:/bin") is .Err(_)
+    for url in ["https://github.com/someone/llama.cpp/releases/download/b1/llama-b13701-bin-win-cuda-13.5-x64.zip", "http://github.com/ggml-org/llama.cpp/releases/download/b13701/llama-b13701-bin-win-cuda-13.5-x64.zip", ""] {
+        b = cuda()
+        b.file.browser_download_url = url.clone()
+        assert order_of(b, "CUDA 13", "C:/bin") is .Err(_)
+    }
+    b = cuda()
+    b.file = listed("..\\llama-x.zip")
+    assert order_of(b, "CUDA 13", "C:/bin") is .Err(_)
+}
+
+test "asks before it fetches, and one at a time" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.overlay_can = true
+    d.builds.plans = [Plan { model: "a", exe: "C:/bin/llama.cpp-b13678-cuda13/llama-server.exe" }]
+    d.builds.found = [Build { dir: "C:/bin/llama.cpp-b13678-cuda13", exe: "C:/bin/llama.cpp-b13678-cuda13/llama-server.exe", number: 13678, on: "CUDA 13" }]
+    d.builds.newest = .Known([Release { tag_name: "b13701", assets: [cuda().file, listed("cudart-llama-bin-win-cuda-13.5-x64.zip")] }])
+    on(mut d, .Builds(.Get("CUDA 13")))
+    assert d.ask is .Some(_) && d.builds.order is .None
+    on(mut d, .No)
+    assert d.builds.order is .None && d.builds.haul is .None
+    on(mut d, .Builds(.Get("CUDA 13")))
+    on(mut d, .Yes)
+    assert d.builds.order is .Some(o) && o.dir == "C:/bin/llama.cpp-b13701-cuda13"
+    on(mut d, .Builds(.Get("CUDA 13")))
+    assert d.ask is .None
+    hear_depot(mut d.builds, .Ended { number: 13701, whole: false, fault: "no" })
+    assert d.builds.haul is .None && d.builds.told == "no" && d.builds.look
+}
+
+/// Packs a folder the way a release is packed and says how GitHub would list it.
+priv fn packed(root: str, name: str, file: str) -> ReleaseFile needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let from = "$root/make-$name"
+    std.sys.Fs.make_dir_all("$from/inner")?
+    std.sys.write_text("$from/inner/$file", "program")?
+    assert run_tar("tar", ["-czf", "$root/$name", "-C", from.clone(), "inner"])
+    let size = std.sys.Fs.stat("$root/$name")?.len
+    let sum = hash_of("$root/$name", size, |_, _, _| false) ?? ""
+    ReleaseFile { name: name.clone(), size, digest: .Some("sha256:$sum"), browser_download_url: "file://$root/$name" }
+}
+
+test "unpacks what it fetched into place, and refuses anything else" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let site = Site { tool: "curl", base: "file:///", name: "GitHub" }
+        let stops = std.sync.Channel.new<bool>(0)
+        let news = std.sync.Channel.new<DepotNews>(0)
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let server = packed(root, "llama-b13701-x.tar.gz", "llama-server")?
+            let dir = "$root/bin/llama.cpp-b13701"
+            let o = Order { number: 13701, dir: dir.clone(), files: [server.clone()] }
+            // Another file than the one GitHub described.
+            let forged = o.clone()
+            forged.files[0].digest = .Some("sha256:$GOOD")
+            assert carry_out(site, "tar", forged, stops, news) is .Failed(_)
+            assert !std.sys.Fs.exists(dir)?
+            assert carry_out(site, "tar", o, stops, news) is .Whole
+            assert std.sys.Fs.read_text("$dir/llama-server")? == "program"
+            assert !std.sys.Fs.exists("$dir.part")?
+            // It never touches a folder that is there.
+            assert carry_out(site, "tar", o, stops, news) is .Failed(_)
+            let empty = Order { number: 1, dir: "$root/bin/other", files: [packed(root, "llama-b13702-x.tar.gz", "readme")?] }
+            assert carry_out(site, "tar", empty, stops, news) is .Failed(_)
+            assert !std.sys.Fs.exists("$root/bin/other")?
+        })?; true } catch { _ => false }
+        stops.release()
+        news.release()
+        assert fine
+    }
+}
+
+/// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
+test "fetches a real build" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (std.sys.Env.var("SWAPDECK_ONLINE") ?? "") != "1" { return }
+        let site = Site { tool: curl_path(), base: GITHUB, name: "GitHub" }
+        let .Known(list) = ask_github(site) else { assert false; return }
+        assert newest_for(list, "CUDA 13", true) is .Some(c) && order_of(c, "CUDA 13", "x") is .Ok(_)
+        let .Some(b) = newest_for(list, "Processor", true) else { assert false; return }
+        let stops = std.sync.Channel.new<bool>(0)
+        let news = std.sync.Channel.new<DepotNews>(0)
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let .Ok(o) = order_of(b, "Processor", root) else { assert false; return }
+            let end = carry_out(site, tar_path(), o, stops, news)
+            if end is .Failed(why) { std.sys.Stdio.eprintln(why) }
+            assert end is .Whole
+            let .Some(x) = look_in(o.dir) else { assert false; return }
+            assert x.number == b.number && x.on == "Processor" && x.bytes > 1_000_000
+        })?; true } catch { _ => false }
+        stops.release()
+        news.release()
+        assert fine
+    }
+}
