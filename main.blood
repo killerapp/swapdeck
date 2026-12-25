@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.9.1"
+const VERSION: str = "0.9.2"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -171,7 +171,9 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             changed = true
         }
         write_history(mut d, dir)
+        if d.suggest_config() { changed = true }
         if turn_file(mut d) { changed = true }
+        if d.page == .Library && d.suggest_folder() { changed = true }
         if d.conf.file_changed {
             d.conf.file_changed = false
             let why = save_settings(dir, settings_of(d))

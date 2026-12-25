@@ -713,6 +713,43 @@ int32_t sd_overlay_programs(uint8_t *out, size_t len) {
     return (int32_t)at;
 }
 
+/* Adds `text` and a new line to `out`, with any line breaks in it as spaces. How many bytes. */
+static size_t add_text(uint8_t *out, size_t room, const wchar_t *text, int n) {
+    int got = room > 1 && n > 0 ? WideCharToMultiByte(CP_UTF8, 0, text, n, (char *)out, (int)room - 1, NULL, NULL) : 0;
+    for (int i = 0; i < got; i++) if (out[i] == '\n' || out[i] == '\r') out[i] = ' ';
+    if (got > 0) out[got++] = '\n';
+    return (size_t)got;
+}
+
+/* Every llama-swap running, two lines each: its program's path and its command. How many bytes. */
+int32_t sd_overlay_swaps(uint8_t *out, size_t len) {
+    typedef LONG(NTAPI * Ask)(HANDLE, int, void *, ULONG, ULONG *);
+    static ULONG_PTR room[8192];
+    Ask ask = (Ask)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    HANDLE all = ask ? CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) : INVALID_HANDLE_VALUE;
+    PROCESSENTRY32W e;
+    size_t at = 0;
+    if (all == INVALID_HANDLE_VALUE) return 0;
+    e.dwSize = sizeof e;
+    for (BOOL more = Process32FirstW(all, &e); more; more = Process32NextW(all, &e)) {
+        wchar_t path[1024];
+        DWORD n = 1024;
+        struct { USHORT bytes, most; wchar_t *text; } *cmd = (void *)room;
+        if (_wcsnicmp(e.szExeFile, L"llama-swap", 10)) continue;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+        if (!p) continue;
+        /* 60 is ProcessCommandLineInformation, there since Windows 8.1. */
+        if (QueryFullProcessImageNameW(p, 0, path, &n) && ask(p, 60, room, sizeof room, NULL) >= 0) {
+            size_t a = add_text(out + at, len - at, path, (int)n);
+            size_t b = a ? add_text(out + at + a, len - at - a, cmd->text, cmd->bytes / 2) : 0;
+            if (b) at += a + b;
+        }
+        CloseHandle(p);
+    }
+    CloseHandle(all);
+    return (int32_t)at;
+}
+
 static int32_t process_memory(uint32_t pid, BOOL lent) {
     find_card();
     HANDLE p = s_card ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid) : NULL;
@@ -792,6 +829,7 @@ int32_t sd_overlay_open(int32_t x, int32_t y, int32_t right, int32_t size) { (vo
 void sd_overlay_show(const uint8_t *text, size_t len) { (void)text; (void)len; }
 int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) { (void)wait_ms; (void)place; (void)len; return SD_CLOSED; }
 int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
+int32_t sd_overlay_swaps(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
 int32_t sd_overlay_card_size(void) { return 0; }
 int32_t sd_overlay_lent_memory(uint32_t pid) { (void)pid; return 0; }

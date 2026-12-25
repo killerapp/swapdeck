@@ -1,0 +1,135 @@
+/// Working out where llama-swap's config file and the models are, so nobody has to go and look.
+/// llama-swap's address tells neither. What is found is only a suggestion until the person takes it.
+namespace swapdeck
+
+/// The model files a command names by their whole path, with `/` between folders.
+priv fn ggufs_in(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in words_of(cmd) {
+        // `--model=C:\a.gguf` counts too.
+        let w = word.clone()
+        if w.starts_with("-") && w.contains("=") { let at = w.find("=") catch { _ => 0 }; w = w[at + 1..w.len()].clone() }
+        w = w.replace("\\", "/")
+        if std.text.lower(w).ends_with(".gguf") && is_full_path(w) && !w.contains("\u{24}{") { out.push(w) }
+    }
+    out
+}
+
+/// The part two folders share, or "".
+priv fn shared(a: str, b: str) -> str {
+    let x = a.split("/")
+    let y = b.split("/")
+    let out: Vec<str> = []
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if !same_path(x[i], y[i]) && !same_path("${x[0]}/${x[i]}", "${x[0]}/${y[i]}") { break }
+        out.push(x[i].clone())
+    }
+    std.text.join(out, "/")
+}
+
+/// Whether a folder is no more than a drive, `/`, or nothing: too wide to look for models in.
+priv fn is_wide(dir: str) -> bool { !dir.contains("/") || folder_of(dir) == "" && dir.len() <= 1 }
+
+/// The folder the models named by these commands are in. When they are all over the place, it is the
+/// one that holds most of them. "" when no command names a model by its whole path.
+pub fn folder_in(cmds: Vec<str>) -> str {
+    let dirs: Vec<str> = []
+    for c in cmds { for f in ggufs_in(c) { dirs.push(folder_of(f)) } }
+    if dirs.is_empty() { return "" }
+    let all = dirs[0].clone()
+    for d in dirs { all = shared(all, d) }
+    if !is_wide(all) { return all }
+    let best = ""
+    let most: u64 = 0
+    for d in dirs {
+        let n = dirs.filter({ x => same_path(x, d) }).len()
+        if n > most && !is_wide(d) { most = n; best = d.clone() }
+    }
+    best
+}
+
+/// Puts the likely models folder in the empty field, once for each new thing learnt. What the person
+/// typed, or took out, stays.
+pub fn Deck.suggest_folder(mut d: Deck) -> bool {
+    if d.library.root != "" { return false }
+    let from = std.text.join(d.engines.map { e => e.cmd.clone() }, "\n")
+    from.push(d.conf.text)
+    if from == d.library.hint_from { return false }
+    d.library.hint_from = from
+    let cmds: Vec<str> = []
+    if d.conf.text != "" { for e in d.conf.entries { cmds.push(command_of(d.conf.text, e.id)) } }
+    let found = folder_in(cmds)
+    let config = found != ""
+    if !config { found = folder_in(d.engines.map { e => e.cmd.clone() }) }
+    if found == "" || (d.library.folder.value != "" && d.library.folder.value != d.library.hint) { return false }
+    if std.path.host_flavor() is .Windows { found = found.replace("/", "\\") }
+    d.library.hint = found.clone()
+    d.library.hint_config = config
+    d.library.folder.set(found)
+    true
+}
+
+/// Where a llama-swap started as `exe`, with this command, may have its config file, likeliest first.
+/// `dir` is the folder it was started in, or "" when that isn't known.
+pub fn config_places(exe: str, cmd: str, dir: str) -> Vec<str> {
+    let words = words_of(cmd)
+    // What llama-swap reads when it isn't told.
+    let file = "config.yaml"
+    for i in 1..std.num.max(words.len(), 1) {
+        let w = words[i]
+        for flag in ["-config", "--config"] {
+            if w == flag && i + 1 < words.len() { file = words[i + 1].clone() }
+            if w.starts_with("$flag=") { file = w[flag.len() + 1..w.len()].clone() }
+        }
+    }
+    if is_full_path(file.replace("\\", "/")) { return [file] }
+    let out: Vec<str> = []
+    let slash = if exe.contains("\\") { "\\" } else { "/" }
+    for home in [dir.clone(), folder_of(exe)] { if home != "" { out.push("$home$slash$file") } }
+    out
+}
+
+/// The config file of the llama-swap that runs on this computer, or "".
+pub fn find_config() -> str needs { Strip, std.sys.Fs } {
+    for x in swaps_here() {
+        let (exe, cmd, dir) = x
+        for place in config_places(exe, cmd, dir) {
+            if std.sys.Fs.exists(place) catch { std.sys.IoError { .. } => false } { return place.clone() }
+        }
+    }
+    ""
+}
+
+/// Each llama-swap running here: its program, its command, and the folder it was started in.
+priv fn swaps_here() -> Vec<(str, str, str)> needs { Strip, std.sys.Fs } {
+    let out: Vec<(str, str, str)> = []
+    let room: Vec<u8> = Vec.filled<u8>(65_536, 0)
+    let n = Strip.swaps(mut room)
+    if n > 0 {
+        let lines = std.text.from_utf8_lossy(room[0..n.to_u64()]).split("\n")
+        for i in 0..lines.len() / 2 { out.push((lines[i * 2].clone(), lines[i * 2 + 1].clone(), "")) }
+    }
+    if !(std.os.target() is .Linux) { return out }
+    for e in entries("/proc") {
+        if e.name.byte(0) < '0' || e.name.byte(0) > '9' { continue }
+        let raw = std.sys.Fs.read_text("/proc/${e.name}/cmdline") catch { _ => continue }
+        let words = raw.split("\0")
+        if !file_of(words[0]).starts_with("llama-swap") { continue }
+        let cmd = std.text.join(words.map { w => "\"$w\"" }, " ")
+        out.push((words[0].clone(), cmd, std.sys.Fs.resolve("/proc/${e.name}/cwd") catch { _ => "" }))
+    }
+    out
+}
+
+/// Puts the running llama-swap's config file in the empty field on the first look at Models. Only for a
+/// llama-swap on this computer: another one's files aren't here.
+pub fn Deck.suggest_config(mut d: Deck) -> bool needs { Strip, std.sys.Fs } {
+    if d.conf.sought || d.conf.file != "" || !d.page.is_models() || !is_local(d.url) || !d.is_live() { return false }
+    d.conf.sought = true
+    if d.conf.file_field.value != "" { return false }
+    let found = find_config()
+    if found == "" { return false }
+    d.conf.hint = found.clone()
+    d.conf.file_field.set(found)
+    true
+}

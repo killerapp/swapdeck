@@ -60,6 +60,9 @@ pub struct Conf {
     /// The file as last read. "" when it couldn't be, and then `trouble` says why.
     pub text: str = ""
     pub trouble: str = ""
+    /// The file swapdeck suggests, and whether it has looked for one.
+    pub hint: str = ""
+    pub sought: bool = false
     /// The file with the edits made so far, and its models.
     pub draft: str = ""
     pub entries: Vec<Entry> = []
@@ -294,13 +297,13 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             // Explorer's "Copy as path" adds quotes.
             let file = d.conf.file_field.value.trim().replace("\"", "")
             if file == "" { return }
-            d.conf = Conf { watched: d.conf.watched }
+            d.conf = Conf { watched: d.conf.watched, sought: true }
             d.conf.start(file)
             d.conf.file_changed = true
         }
         .OtherFile => {
             let file = d.conf.file.clone()
-            d.conf = Conf { watched: d.conf.watched }
+            d.conf = Conf { watched: d.conf.watched, sought: true }
             d.conf.file_field.set(file)
             d.conf.file_changed = true
         }

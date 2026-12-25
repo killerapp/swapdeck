@@ -32,6 +32,10 @@ pub struct Library {
     /// The models folder. Empty until the person sets it.
     pub root: str = ""
     pub folder: ui.TextField = ui.TextField {}
+    /// The folder swapdeck suggests, whether llama-swap's config told of it, and what it was worked out from.
+    pub hint: str = ""
+    pub hint_config: bool = false
+    pub hint_from: str = ""
     /// For `main`: the folder changed, so save it.
     pub changed: bool = false
     pub scanning: bool = false

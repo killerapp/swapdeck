@@ -42,9 +42,11 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
 
 priv fn choose_file(c: Conf, mut v: ui.View<Msg>) {
     let st = panel(mut v)
-    v.col("choose", ui.Box { max_w: 620.0, gap: 6.0, style: st }) { mut v =>
+    v.col("choose", ui.Box { gap: 6.0, style: st }) { mut v =>
         if c.trouble != "" { v.text_box("trouble", "${c.trouble}.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
-        field(mut v, "file", "Where llama-swap's config file is", c.file_field, "The file llama-swap was started with, often config.yaml. It has to be on this computer. swapdeck changes it only when you save, shows you the lines first, and keeps a copy.", { move x => .EditFile(move x) })
+        let why = "llama-swap can't be asked for its settings, so swapdeck reads them from the file it was started with. It changes that file only when you save, shows you the lines first, and keeps a copy."
+        let where = if c.hint != "" && c.file_field.value == c.hint { "Found from the llama-swap that runs on this computer. " } else { "Often config.yaml, on this computer. " }
+        field(mut v, "file", "Where llama-swap's config file is", c.file_field, "$where$why", { move x => .EditFile(move x) })
         v.row("go", ui.Box { gap: 8.0 }) { mut v =>
             ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle {}, DARK, .Conf(.OpenFile))
         }

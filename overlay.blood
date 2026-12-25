@@ -21,6 +21,9 @@ pub extern service Strip {
     fn readings(mut out: [i32]) = "sd_overlay_readings"
     /// Every program running, a line each: process id, space, file name. Says how many bytes it wrote.
     fn programs(mut out: [u8]) -> i32 = "sd_overlay_programs"
+    /// Every llama-swap running: a line with its program's path, then one with its command. Says how
+    /// many bytes it wrote.
+    fn swaps(mut out: [u8]) -> i32 = "sd_overlay_swaps"
     /// MiB of the card's own memory that a process holds.
     fn card_memory(pid: u32) -> i32 = "sd_overlay_card_memory"
     /// MiB of memory the card has.

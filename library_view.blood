@@ -78,6 +78,8 @@ priv fn move_text(m: Move) -> str {
 priv fn shelf_part(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let l = d.library
+    // First, as it names the models and so tells which folder they are in.
+    if d.conf.file == "" || d.conf.trouble != "" { choose_file(d.conf, mut v) }
     let st = panel(mut v)
     v.col("folder", ui.Box { gap: 8.0, style: st }) { mut v =>
         subheading(mut v, "title", "Models folder")
@@ -88,6 +90,8 @@ priv fn shelf_part(d: Deck, mut v: ui.View<Msg>) {
         }
         let small = ink(mut v, 11.5, ui.FACE_REGULAR, if l.trouble != "" { rose() } else { t.subtle })
         let told = if l.trouble != "" { "${l.trouble}." }
+            else if l.root == "" && l.hint != "" && l.folder.value == l.hint { "${if l.hint_config { "Suggested because the models in llama-swap's config are here." } else { "Suggested because the model that runs now is here." }} Press Use this folder if it's right. Downloads go here too." }
+            else if l.root == "" && d.conf.file == "" { "Open the config file above, and swapdeck suggests this folder from it. Or type it here." }
             else if l.root == "" { "swapdeck reads the files where they are and never moves or renames them. Downloads go here too." }
             else if !l.scanned { "Looking through the folder" }
             else { folder_text(l) }
