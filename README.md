@@ -70,7 +70,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 ## Good to know
 
 - It was written against llama-swap v286. Older versions may lack some of what it reads.
-- It only speaks `http://`. Your key and everything else travel unencrypted, so use it on your own machine or a network you trust.
+- With an `https://` address, swapdeck connects through the system's `curl` and checks the certificate. With `http://`, your key and everything else travel unencrypted, so use that on your own machine or a network you trust.
 - llama-swap tells what engine a model runs on only while it runs, so a model has no label until swapdeck has seen it loaded.
 - A pause in llama-swap is shared by everything that uses it. swapdeck asks before a pause that would cut off running requests, and before it resumes a pause that something else started or also asked for. It learns of a second ask from llama-swap's log, so not when `logLevel` is `warn` or `error`.
 - A timed pause ends by itself only while the overlay is open and llama-swap's log shows that nothing else asked for a pause. With `logLevel` at `warn` or `error` it never does.
@@ -78,7 +78,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
 - The overlay's "GB in RAM" is what an engine keeps in the computer's memory once the card is full. It can't see engines that run as `python`.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
-- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, the Models page says so and shows nothing: open swapdeck on that computer instead.
+- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, Models shows its settings to look at only: open swapdeck on that computer to change them. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
 - Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds, unless you turn on "Check when I open Models". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.
@@ -105,6 +105,8 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 |---|---|
 | `wire.blood` | the shapes llama-swap sends |
 | `link.blood` | the network tasks |
+| `secure.blood` | `https://` addresses, through curl |
+| `remote.blood`, `remote_view.blood` | the settings of a llama-swap on another computer |
 | `deck.blood` | the app's state, and what each click and each piece of news does to it |
 | `engine.blood` | telling which engine a model runs on |
 | `apps.blood` | telling which app sent a request |

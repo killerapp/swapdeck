@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.9.7"
+const VERSION: str = "0.10.0"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -122,7 +122,7 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
 
 /// Runs the window over one connection. True means the settings changed and to connect again.
 priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, hub: Hub, depot: Depot, dir: str) -> bool
-    needs { Strip, ui.WindowHost, std.sys.Fs, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
@@ -276,7 +276,7 @@ pub fn main() -> u8 {
                 let (key, trouble) = read_key(d.key_file)
                 if trouble != "" { d.fault = trouble }
                 open_history(mut d, dir)
-                if !session(mut r, mut d, Target { url: d.url.clone(), key }, hub, depot, dir) { break }
+                if !session(mut r, mut d, Target { url: d.url.clone(), key, tool: site.tool.clone() }, hub, depot, dir) { break }
                 d.reset()
                 d.fault = save_settings(dir, settings_of(d))
             }

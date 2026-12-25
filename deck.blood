@@ -163,6 +163,8 @@ pub struct Deck {
     pub library: Library = Library {}
     /// llama-swap's config file, and the edits to it.
     pub conf: Conf = Conf {}
+    /// The settings of a llama-swap on another computer.
+    pub remote: Remote = Remote {}
     /// The "Connect an app" panel.
     pub connect: Connect = Connect {}
     /// Jobs for `main` to send.
@@ -199,6 +201,7 @@ pub fn Deck.reset(mut d: Deck) {
     d.only = ""
     d.ask = .None
     d.fault = ""
+    d.remote = Remote {}
     d.redial = false
 }
 
@@ -256,6 +259,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if d.page.is_models() { d.models_page = d.page }
             d.page = p
             if p == .Library { d.scan_library() }
+            d.look_away()
         }
         .Conf(m) => on_conf(mut d, move m)
         .Load(id) => d.send(.Load(id))
@@ -411,9 +415,12 @@ pub fn hear(mut d: Deck, move news: News) {
             d.send(.FetchGauges(0))
             if d.keep { d.catch_up() }
             d.ask_usage()
+            d.look_away()
         }
         .Down { why, denied } => {
             d.link = .Down { why, denied }
+            // It may come back with other settings.
+            d.remote = Remote {}
             d.models = []
             d.hidden = []
             d.flights = []
@@ -463,6 +470,7 @@ pub fn hear(mut d: Deck, move news: News) {
         }
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
+        .Settings(r) => d.remote = r
         .Rows(r) => {
             if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.

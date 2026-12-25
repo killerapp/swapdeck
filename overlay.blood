@@ -262,7 +262,7 @@ priv const CHECK_NS: u64 = 10_000_000_000
 
 /// Runs the overlay until it is turned off.
 pub fn run_overlay(dir: str) -> u8
-    needs { Strip, std.sys.Fs, std.sys.Env, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { Strip, std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let p = load_place(dir)
     if Strip.open(p.x, p.y, p.right, p.size) == 0 { return 1 }
@@ -271,7 +271,7 @@ pub fn run_overlay(dir: str) -> u8
     loop {
         let s = load_settings(dir)
         let (key, _) = read_key(s.key_file)
-        if !overlay_session(s, Target { url: s.url.clone(), key }, mut p, dir) { break }
+        if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path() }, mut p, dir) { break }
     }
     p.on = false
     save_place(dir, p)
@@ -280,7 +280,7 @@ pub fn run_overlay(dir: str) -> u8
 
 /// True means Settings changed and to connect again.
 priv fn overlay_session(s: Settings, to: Target, mut p: Place, dir: str) -> bool
-    needs { Strip, std.sys.Fs, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { Strip, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)

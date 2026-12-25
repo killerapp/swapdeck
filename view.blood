@@ -264,9 +264,10 @@ priv fn away_page(d: Deck, mut v: ui.View<Msg>) {
     let st = panel(mut v)
     v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
         subheading(mut v, "title", "llama-swap runs on another computer")
-        v.text_box("why", "Model files, settings and engines are on the disk of ${host_of(d.url)}, and llama-swap doesn't pass them on. Open swapdeck there to manage them. Live, Analytics, Activity and Logs work from here.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.text_box("why", "Model files and engines are on the disk of ${host_of(d.url)}. To manage them or change settings, open swapdeck there. From here you can look at its settings, and Live, Analytics, Activity and Logs work as usual.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
         v.row("act", ui.Box { }) { mut v => button(mut v, "here", "It's this computer", .Secondary, false, .Here) }
     }
+    remote_settings(d, mut v)
     downloads(d, mut v)
 }
 

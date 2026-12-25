@@ -1,0 +1,45 @@
+/// How the settings of a llama-swap on another computer look.
+namespace swapdeck
+
+pub fn remote_settings(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let r = d.remote
+    if !r.known {
+        let text = if r.why != "" { "${r.why}." } else if d.is_live() { "Asking llama-swap for its settings." } else { "Its settings show here once llama-swap answers." }
+        v.text_box("none", text, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, if r.why != "" { rose() } else { t.muted }))
+        return
+    }
+    v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        subheading(mut v, "title", "Its settings now")
+        v.text("only", "To look at only", ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+    }
+    if r.models.is_empty() { v.text("empty", "It has no models of its own.", ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)); return }
+    v.scroll("models", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        for i in 0..r.models.len() {
+            let s = r.models[i]
+            let st = panel(mut v)
+            v.col_ix(i, ui.Box { gap: 6.0, style: st }) { mut v =>
+                v.row("name", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.text("title", title_text(s.entry), ink(mut v, 13.5, ui.FACE_SEMIBOLD, t.text))
+                    if title_text(s.entry) != s.entry.id { v.text("id", s.entry.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle)) }
+                    if s.entry.engine != "" { v.text("engine", s.entry.engine, ink(mut v, 12.0, ui.FACE_REGULAR, blue())) }
+                }
+                v.text_box("facts", facts_text(s, r.ttl), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                if s.options != "" { v.text_box("options", s.options, .Fill, .Hug, ink(mut v, 11.5, ui.FACE_MONO, t.muted)) }
+                if s.hidden > 0 { v.text("hidden", hidden_text(s.hidden), ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }
+            }
+        }
+    }
+}
+
+pub fn hidden_text(n: u64) -> str { "${plural(n, "more word", "more words")} of its command not shown, in case one is a key" }
+
+/// The model's file, how long it stays loaded, and its other names.
+pub fn facts_text(s: Seen, default: u64) -> str {
+    let out: Vec<str> = []
+    if s.file != "" { out.push(s.file.clone()) }
+    let ttl = s.entry.ttl ?? default
+    out.push(if ttl == 0 { "stays loaded" } else { "unloads after ${span_text(ttl * 1_000).replace(" h 0 min", " h")} unused" })
+    if !s.entry.aliases.is_empty() { out.push("also called ${std.text.join(s.entry.aliases, ", ")}") }
+    std.text.join(out, "  ·  ")
+}
