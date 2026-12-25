@@ -49,6 +49,9 @@ pub struct Tokens {
     /// Milliseconds spent reading and writing. -1 when the model's server didn't say.
     pub prompt_ms: i64 = -1
     pub decode_ms: i64 = -1
+    /// Tokens a drafter guessed ahead, and those the model kept. -1 without a drafter.
+    pub draft_tokens: i64 = -1
+    pub draft_acc_tokens: i64 = -1
 }
 
 @derive(std.Json)
@@ -91,6 +94,8 @@ pub struct Use {
     pub timed_output_tokens: i64 = 0
     pub prompt_ms: f64 = 0.0
     pub decode_ms: f64 = 0.0
+    /// Filled in by swapdeck. llama-swap's totals leave out how long requests took.
+    pub spent: Spent = Spent {}
 }
 
 /// What `/api/metrics/overview` says about one stretch of time.
@@ -98,6 +103,8 @@ pub struct Usage {
     pub bucket_seconds: i64 = 0
     pub buckets: Vec<Use> = []
     pub models: Vec<Use> = []
+    /// Every bucket's time together, which is more than their sum: it knows the typical request's.
+    pub spent: Spent = Spent {}
 }
 
 @derive(std.Json)

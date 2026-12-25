@@ -16,7 +16,7 @@ pub struct LogLine { pub source: str, pub text: str }
 
 /// What the analytics chart draws.
 @derive(Copy, std.Eq)
-pub enum Measure { Written, Read, Requests, Speed }
+pub enum Measure { Written, Read, Requests, Speed, Time }
 
 /// A step that waits for a yes.
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
@@ -96,6 +96,10 @@ pub struct Deck {
     pub usage_stale: bool = false
     /// When the usage was last asked for, in ns.
     pub usage_at: u64 = 0
+    /// For the time view without kept history: the requests in `saved` go back to this unix second,
+    /// or 0 when none were asked for, and they have arrived.
+    pub timed_from: i64 = 0
+    pub timed: bool = false
     pub logs: Vec<LogLine> = []
     /// Log lines that arrived while the list was held still.
     pub held: Vec<LogLine> = []
@@ -157,6 +161,7 @@ pub fn Deck.start(url: str, key_file: str) -> Deck {
 pub fn Deck.reset(mut d: Deck) {
     d.link = .Connecting
     d.saved = []; d.seen = Set.new(); d.unsaved = []
+    d.timed_from = 0; d.timed = false
     d.engines = []; d.models = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
     d.pause = Pause {}
     d.paused_here = false
@@ -290,7 +295,18 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.picked = .None
             d.ask_usage()
         }
-        .Chart(m) => d.measure = m
+        .Chart(m) => {
+            if m == d.measure { return }
+            let was = d.is_timing()
+            d.measure = m
+            // The totals llama-swap adds up and the requests read one by one are two sources.
+            if was || d.is_timing() {
+                d.drop_times()
+                d.usage = .None
+                d.picked = .None
+                d.ask_usage()
+            }
+        }
         .Pick(i) => d.picked = if d.picked == .Some(i) { .None } else { .Some(i) }
         .Yes => {
             if std.mem.replace(mut d.ask, .None) is .Some(q) {
@@ -316,7 +332,9 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .Keep => {
             d.keep = !d.keep
             d.keep_changed = true
-            if !d.keep { d.saved = []; d.seen = Set.new() }
+            // What is here now came from the file, or was read for the time view alone.
+            d.saved = []; d.seen = Set.new()
+            d.timed_from = 0; d.timed = false
             d.usage = .None
             d.usage_stale = true
         }
@@ -405,7 +423,7 @@ pub fn hear(mut d: Deck, move news: News) {
         .Engines(e) => d.hear_engines(move e)
         .Releases(n) => d.builds.newest = n
         .Rows(r) => {
-            if d.keep {
+            if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.
                 let gap = d.remember(r) == r.len() && r.len() >= 100
                 if gap { d.catch_up() }
@@ -413,14 +431,15 @@ pub fn hear(mut d: Deck, move news: News) {
             }
             d.rows = r
         }
-        .History(r) => if d.keep {
+        .History(r) => if d.keep || d.is_timing() {
             let _ = d.remember(r)
+            d.timed = true
             d.ask_usage()
         }
         .Gauges(g) => add_gauges(mut d.gauges, g)
         .Usage { span, model, usage } => {
             // An answer about a choice the person has since changed is no use.
-            if !d.keep && span == d.span && model == d.only { d.usage = .Some(usage) }
+            if !d.keep && !d.is_timing() && span == d.span && model == d.only { d.usage = .Some(usage) }
         }
         .Done { job, fault } => {
             let wanted = d.busy.contains(job)
@@ -428,6 +447,7 @@ pub fn hear(mut d: Deck, move news: News) {
             let lifted = d.lifted.contains(job)
             d.lifted = d.lifted.filter { b => b != job }
             if fault is .Some(why) {
+                if job is .FetchHistory { .. } { d.timed_from = 0 }
                 // Background reads aren't in `busy`: a failed one shows up as missing numbers.
                 if wanted { d.fault = "${job.deed()} failed: $why" }
             } else if lifted {
@@ -462,6 +482,7 @@ priv fn Deck.ask_usage(mut d: Deck) {
         d.usage = .Some(usage_of(d.saved, d.span, d.only, d.wall, d.zone))
         return
     }
+    if d.is_timing() { d.ask_times(); return }
     d.send(.FetchUsage { span: d.span, model: d.only.clone(), zone: d.zone })
 }
 
@@ -600,6 +621,7 @@ pub fn total(parts: Vec<Use>) -> Use {
         t.input_tokens += p.input_tokens; t.output_tokens += p.output_tokens; t.cache_tokens += p.cache_tokens
         t.timed_input_tokens += p.timed_input_tokens; t.timed_output_tokens += p.timed_output_tokens
         t.prompt_ms += p.prompt_ms; t.decode_ms += p.decode_ms
+        t.spent.add(p.spent)
     }
     t
 }
@@ -610,6 +632,7 @@ pub fn Measure.of(m: Measure, u: Use) -> f64 {
         .Read => u.input_tokens.to_f64()
         .Requests => u.requests.to_f64()
         .Speed => u.write_speed()
+        .Time => u.spent.all_ms()
     }
 }
 
@@ -620,6 +643,7 @@ pub fn Measure.text(m: Measure, x: f64) -> str {
         .Written | .Read => "${count_text(n)} tokens"
         .Requests => if n == 1 { "1 request" } else { "$n requests" }
         .Speed => "${tenths(x)} tokens/s"
+        .Time => if n == 0 { "nothing" } else { span_text(n.to_u64()) }
     }
 }
 
