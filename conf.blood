@@ -22,6 +22,8 @@ pub struct Entry {
     /// What follows `-c` and `-ngl` in a llama.cpp command. Empty when the command doesn't say.
     pub context: str = ""
     pub layers: str = ""
+    /// How many requests it takes at once, waiting ones included. Empty when the file doesn't say.
+    pub at_once: str = ""
 }
 
 /// A model to add.
@@ -230,6 +232,7 @@ pub fn entries_of(text: str) -> Vec<Entry> fails { CantEdit } {
         let ttl = text_at(facts, "$at${SEP}ttl")
         // llama-swap writes "use the default" as -1 as well.
         if ttl != "" && ttl != "-1" { e.ttl = .Some(std.num.parse_u64(ttl) catch { _ => fail CantEdit { why: "$id has a ttl that isn't a number of seconds: $ttl" } }) }
+        e.at_once = text_at(facts, "$at${SEP}concurrencyLimit")
         let cmd = filled(facts, id, text_at(facts, "$at${SEP}cmd"))
         e.engine = engine_of(cmd)
         if e.engine == "llama.cpp" {
@@ -245,6 +248,46 @@ pub fn entries_of(text: str) -> Vec<Entry> fails { CantEdit } {
 pub fn default_ttl(text: str) -> u64 {
     let facts = facts_of(text) catch { _ => return 0 }
     std.num.parse_u64(text_at(facts, "globalTTL")) catch { _ => 0 }
+}
+
+/// The `globalConcurrencyLimit` of the file: how many requests all models take together. 0 is no limit.
+pub fn shared_limit(text: str) -> u64 {
+    let facts = facts_of(text) catch { _ => return 0 }
+    std.num.parse_u64(text_at(facts, "globalConcurrencyLimit")) catch { _ => 0 }
+}
+
+/// The scheduler llama-swap picks the next request with.
+pub fn scheduler_of(text: str) -> str {
+    let facts = facts_of(text) catch { _ => return USUAL_SCHEDULER }
+    let name = text_at(facts, path_of(["routing", "scheduler", "use"]))
+    if name == "" { USUAL_SCHEDULER } else { name }
+}
+
+priv const USUAL_SCHEDULER: str = "fifo"
+
+/// Where the priorities are. Each scheduler has settings of its own.
+priv fn ranks_at(text: str) -> Vec<str> { ["routing", "scheduler", "settings", scheduler_of(text), "priority"] }
+
+/// The priorities in the file, by model id. A model it doesn't name has 0.
+pub fn ranks_of(text: str) -> Vec<Rank> {
+    let facts = facts_of(text) catch { _ => return [] }
+    let at = path_of(ranks_at(text))
+    let out: Vec<Rank> = []
+    for k in below(facts, at) {
+        let n = std.num.parse_i64(text_at(facts, "$at$SEP$k")) catch { _ => continue }
+        out.push(Rank { id: owner_of(facts, k), value: n })
+    }
+    out
+}
+
+/// The model that `name` is, or is another name of.
+priv fn owner_of(facts: Vec<Fact>, name: str) -> str {
+    for id in below(facts, "models") {
+        if id == name { return id.clone() }
+        let at = path_of(["models", id.clone(), "aliases"])
+        for i in below(facts, at) { if text_at(facts, "$at$SEP$i") == name { return id.clone() } }
+    }
+    name.clone()
 }
 
 // The lines.
@@ -398,6 +441,92 @@ pub fn with_ttl(text: str, id: str, ttl: Option<u64>) -> str fails { CantEdit } 
     let path = path_of(["models", id.clone(), "ttl"])
     let (value, to) = if ttl is .Some(n) { ("$n", change(path, "p$n")) } else { ("", Change { path, now: [] }) }
     checked(text, put(text, id, "ttl", value)?, [to])?
+}
+
+/// Sets how many requests a model takes at once. Empty leaves it to llama-swap.
+pub fn with_at_once(text: str, id: str, value: str) -> str fails { CantEdit } {
+    let path = path_of(["models", id.clone(), "concurrencyLimit"])
+    let to = if value == "" { Change { path, now: [] } } else { change(path, "p$value") }
+    checked(text, put(text, id, "concurrencyLimit", value)?, [to])?
+}
+
+/// Sets a model's priority. 0 is what a model has without a line, so then its line goes, and with it
+/// what would be left empty around it.
+pub fn with_rank(text: str, id: str, rank: i64) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let way = ranks_at(text)
+    let lines = text.split("\n")
+    let odd = CantEdit { why: "The priorities are written in a way swapdeck can't edit safely. Change them by hand." }
+    let name = id.clone()
+    for k in below(facts, path_of(way)) { if owner_of(facts, k) == id { name = k.clone() } }
+    let full = way.clone()
+    full.push(name.clone())
+    let there = look(facts, path_of(full)) is .Some(_)
+    if !there && rank == 0 { return text.clone() }
+    if there {
+        let .Some(k) = find_key(lines, full) else { fail odd }
+        if rank != 0 || k.end != k.at + 1 {
+            let .Some(w) = value_at(lines[k.at], k.colon) else { fail odd }
+            lines[k.at] = replaced(lines[k.at], w, "$rank")
+            return checked(text, std.text.join(lines, "\n"), [change(path_of(full), "p$rank")])?
+        }
+        // Go up while there is nothing else in it.
+        let gone = full.clone()
+        while gone.len() > 1 && below(facts, path_of(gone.slice(0, gone.len() - 1))).len() == 1 { gone = gone.slice(0, gone.len() - 1) }
+        let .Some(top) = find_key(lines, gone) else { fail odd }
+        let noted = false
+        for i in top.at..top.end { if lines[i].contains("#") { noted = true } }
+        if noted && gone.len() < full.len() {
+            // Someone's comment would go too, so leave the lines and say 0.
+            let .Some(w) = value_at(lines[k.at], k.colon) else { fail odd }
+            lines[k.at] = replaced(lines[k.at], w, "0")
+            return checked(text, std.text.join(lines, "\n"), [change(path_of(full), "p0")])?
+        }
+        let from = top.at
+        let to = top.end
+        if gone.len() == 1 {
+            // The blank line above it was only there for it.
+            if from > 0 && lines[from - 1].trim() == "" { from -= 1 }
+        }
+        return checked(text, std.text.join(spliced(lines, from, to, []), "\n"), [Change { path: path_of(gone), now: [] }])?
+    }
+    // Go down as far as the file goes, and write the rest there.
+    let depth: u64 = 0
+    while depth < way.len() && look(facts, path_of(way.slice(0, depth + 1))) is .Some(_) { depth += 1 }
+    let end = cr(lines)
+    let at = lines.len()
+    let indent: u64 = 0
+    let new: Vec<str> = []
+    let changes: Vec<Change> = []
+    if depth > 0 {
+        let .Some(k) = find_key(lines, way.slice(0, depth)) else { fail odd }
+        // `priority: {a: 1}` has its settings on the same line, where there is no line to add.
+        let .Some(w) = value_at(lines[k.at], k.colon) else { fail odd }
+        if w.from != w.to { fail odd }
+        let inner = inside(lines, k)
+        indent = if inner.is_empty() { k.indent + 2 } else { inner[0].indent }
+        at = k.end
+        let here = path_of(way.slice(0, depth))
+        if inner.is_empty() { changes.push(Change { path: here.clone(), now: [Fact { path: here, value: "{" }] }) }
+    } else {
+        while at > 1 && lines[at - 1].trim() == "" { at -= 1 }
+        new.push(end.clone())
+    }
+    let now: Vec<Fact> = []
+    for i in depth..way.len() {
+        new.push("${pad(indent)}${way[i]}:$end")
+        now.push(Fact { path: path_of(way.slice(0, i + 1)), value: "{" })
+        indent += 2
+    }
+    new.push("${pad(indent)}${quoted(name)}: $rank$end")
+    now.push(Fact { path: path_of(full), value: "p$rank" })
+    changes.push(Change { path: path_of(full.slice(0, std.num.min(depth, way.len()) + 1)), now })
+    if at == lines.len() {
+        // The file ends without a line break. The line above needs one now.
+        lines[at - 1].push(end)
+        if end != "" { let last = new.pop() ?? ""; new.push(last.replace("\r", "")) }
+    }
+    checked(text, std.text.join(spliced(lines, at, at, new), "\n"), changes)?
 }
 
 pub fn with_aliases(text: str, id: str, aliases: Vec<str>) -> str fails { CantEdit } {

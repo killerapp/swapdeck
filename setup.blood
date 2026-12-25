@@ -31,6 +31,9 @@ pub enum ConfMsg {
     EditPath(ui.FieldChange)
     EditVision(ui.FieldChange)
     StopAdding
+    EditAtOnce(ui.FieldChange)
+    /// Move `model` up or down the queue.
+    Rank { model: str, by: i64 }
     Remove
     /// Show the lines that would change.
     Review
@@ -73,6 +76,10 @@ pub struct Conf {
     pub entries: Vec<Entry> = []
     /// The `globalTTL` in it.
     pub usual: u64 = 0
+    /// The priorities llama-swap goes by, as far as swapdeck knows: those of a file saved here count once it has read it.
+    pub ranks: Vec<Rank> = []
+    /// And the scheduler that goes with them.
+    pub scheduler: str = "fifo"
     pub picked: str = ""
     pub adding: bool = false
     pub stay: u64 = 0
@@ -89,6 +96,7 @@ pub struct Conf {
     pub aliases_field: ui.TextField = ui.TextField {}
     pub context_field: ui.TextField = ui.TextField {}
     pub layers_field: ui.TextField = ui.TextField {}
+    pub at_once_field: ui.TextField = ui.TextField {}
     pub stay_field: ui.TextField = ui.TextField {}
     pub id_field: ui.TextField = ui.TextField {}
     pub path_field: ui.TextField = ui.TextField {}
@@ -142,6 +150,7 @@ priv fn Conf.fill(mut c: Conf) {
     c.aliases_field.set(std.text.join(e.aliases, ", "))
     c.context_field.set(e.context)
     c.layers_field.set(e.layers)
+    c.at_once_field.set(e.at_once)
     c.stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
     c.stay_field.set(if e.ttl is .Some(n) && n > 0 { stay_text(n) } else { "" })
 }
@@ -155,6 +164,12 @@ priv fn Conf.redraft(mut c: Conf, text: str) fails { CantEdit } {
     c.fill()
 }
 
+/// Moves a model up or down the queue in the edits that aren't saved yet.
+priv fn Conf.step_rank(mut c: Conf, id: str, by: i64) {
+    let text = with_rank(c.draft, id, rank_in(ranks_of(c.draft), id) + by) catch { CantEdit { why } => { c.wrong = why; return } }
+    c.redraft(text) catch { CantEdit { why } => c.wrong = why }
+}
+
 /// Takes in the file as it is on disk now.
 pub fn Conf.load(mut c: Conf, text: str) {
     if c.trouble == "" && c.text == text && text != "" { return }
@@ -162,8 +177,12 @@ pub fn Conf.load(mut c: Conf, text: str) {
     c.text = text.clone()
     c.trouble = ""
     c.redraft(text) catch { CantEdit { why } => { c.trouble = "swapdeck can't read this file: $why"; c.entries = []; c.draft = text.clone() } }
+    c.settle()
     if lost { c.review = .None; c.wrong = "The file was changed by something else, so the edits here that weren't saved are gone." }
 }
+
+/// Takes the file's scheduler and priorities for llama-swap's, unless it is known not to have read them yet.
+pub fn Conf.settle(mut c: Conf) { if c.applied != .Waiting && c.applied != .Refused { c.ranks = ranks_of(c.text); c.scheduler = scheduler_of(c.text) } }
 
 pub fn Conf.unread(mut c: Conf, why: str) {
     c.trouble = why.clone()
@@ -208,6 +227,11 @@ priv fn typed_in(c: Conf) -> str fails { CantEdit } {
     if context != e.context { check_context(context)?; out = with_option(out, e.id, .Context, context)? }
     let layers = c.layers_field.value.trim()
     if layers != e.layers { check_layers(layers)?; out = with_option(out, e.id, .Layers, layers)? }
+    let at_once = c.at_once_field.value.trim()
+    if at_once != e.at_once {
+        if at_once != "" && !is_count(at_once) { fail CantEdit { why: "Requests at once is a number, or empty for the usual 10." } }
+        out = with_at_once(out, e.id, at_once)?
+    }
     let bad = clash(entries_of(out)?)
     if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
     out
@@ -322,6 +346,8 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
         .EditAliases(x) => { let _ = d.conf.aliases_field.apply_change(x) }
         .EditContext(x) => { let _ = d.conf.context_field.apply_change(x) }
         .EditLayers(x) => { let _ = d.conf.layers_field.apply_change(x) }
+        .EditAtOnce(x) => { let _ = d.conf.at_once_field.apply_change(x) }
+        .Rank { model, by } => if d.conf.keep() { d.conf.step_rank(model, by) }
         .Stay(n) => d.conf.stay = n
         .EditStay(x) => { let _ = d.conf.stay_field.apply_change(x) }
         .Add => if d.conf.keep() { d.conf.begin("", "", "", "") }
@@ -399,6 +425,7 @@ pub fn Conf.is_edited(c: Conf) -> bool {
     let stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
     c.name_field.value != e.name || c.aliases_field.value != std.text.join(e.aliases, ", ") || c.stay != stay
         || (c.stay == 2 && read_stay(c.stay_field.value) != e.ttl) || c.context_field.value != e.context || c.layers_field.value != e.layers
+        || c.at_once_field.value != e.at_once
 }
 
 /// Notices in llama-swap's log what became of a changed file.
@@ -408,6 +435,7 @@ pub fn note_config(mut d: Deck, line: str) {
     if line.trim_end().ends_with("configuration reloaded") {
         if d.conf.applied == .Refused { d.fault = "" }
         d.conf.applied = .Done
+        d.conf.settle()
     }
     let at = line.find("failed to reload config: ") catch { _ => return }
     d.conf.applied = .Refused
@@ -496,7 +524,7 @@ priv fn write_file(mut d: Deck, text: str) needs { std.sys.Fs } {
     d.conf.adding = false
     d.conf.draft = d.conf.text.clone()
     if added != "" { d.conf.picked = added }
+    d.conf.applied = .Waiting
     d.conf.load(text)
     d.conf.backup = last_backup(d.conf.file)
-    d.conf.applied = .Waiting
 }

@@ -12,16 +12,7 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
             if !c.adding { button(mut v, "add", "Add a model", .Secondary, false, .Conf(.Add)) }
         }
     }
-    if c.applied == .Waiting {
-        let text = match d.link {
-            .Down { .. } => "Saved. llama-swap isn't answering now. If it won't start with the new file, undo the save."
-            _ => if c.watched { "Saved. llama-swap is about to reload." } else { "Saved, but not in use yet: restart llama-swap to use it." }
-        }
-        banner(mut v, "waiting", amber(), text, "", false, .Conf(.No))
-    } else if c.applied == .Done {
-        banner(mut v, "done", green(), "Saved, and llama-swap uses it.", "", false, .Conf(.No))
-    }
-    if c.wrong != "" { banner(mut v, "wrong", rose(), c.wrong, "", false, .Conf(.No)) }
+    conf_state(d, mut v)
     if !c.is_open() { choose_file(c, mut v); return }
     v.row("both", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         model_list(c, mut v)
@@ -38,6 +29,21 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
             }
         }
     }
+}
+
+/// What became of the last save, and why the last click did nothing.
+pub fn conf_state(d: Deck, mut v: ui.View<Msg>) {
+    let c = d.conf
+    if c.applied == .Waiting {
+        let text = match d.link {
+            .Down { .. } => "Saved. llama-swap isn't answering now. If it won't start with the new file, undo the save."
+            _ => if c.watched { "Saved. llama-swap is about to reload." } else { "Saved, but not in use yet: restart llama-swap to use it." }
+        }
+        banner(mut v, "waiting", amber(), text, "", false, .Conf(.No))
+    } else if c.applied == .Done {
+        banner(mut v, "done", green(), "Saved, and llama-swap uses it.", "", false, .Conf(.No))
+    }
+    if c.wrong != "" { banner(mut v, "wrong", rose(), c.wrong, "", false, .Conf(.No)) }
 }
 
 priv fn choose_file(c: Conf, mut v: ui.View<Msg>) {
@@ -120,6 +126,7 @@ priv fn edit_form(c: Conf, e: Entry, mut v: ui.View<Msg>) {
             v.text_field("time", "Time, such as 10 min", c.stay_field, .{ w: .Fixed(120.0), style: st }, { move x => .Conf(.EditStay(move x)) })
         }
     }
+    field(mut v, "at_once", "Requests at once", c.at_once_field, "Waiting ones count too. Empty is the usual 10, and more are refused.", { move x => .EditAtOnce(move x) })
     v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
         let edited = c.is_edited()
         ui.kit.button(mut v, "review", "Review changes", ui.kit.ButtonStyle { disabled: !edited }, DARK, .Conf(.Review))

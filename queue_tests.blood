@@ -1,0 +1,113 @@
+namespace swapdeck
+
+priv fn waiter(id: str, model: str, ms: u64) -> Flight { Flight { id: id.clone(), model: model.clone(), elapsed_ms: ms } }
+
+priv fn queue_deck(states: Vec<(str, str)>) -> Deck {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.here = true
+    d.conf.file = "config.yaml"
+    for s in states { d.models.push(Model { id: s.0.clone(), state: s.1.clone() }) }
+    d
+}
+
+priv fn order(d: Deck) -> str { std.text.join(d.waiting().map { w => "${w.turn}${w.flight.model}${w.flight.id}" }, " ") }
+
+test "requests for one model share a turn, and the longest wait goes first" {
+    let d = queue_deck([("a", "ready"), ("b", "stopped"), ("c", "stopped")])
+    d.flights = [waiter("1", "a", 900), waiter("2", "b", 800), waiter("3", "c", 700), waiter("4", "b", 100), waiter("5", "a", 50)]
+    assert order(d) == "1b2 1b4 2c3"
+    assert d.waiting()[0].why == "Waits for a to finish"
+    assert d.flights_text() == "2 requests running, 3 waiting"
+}
+
+test "a priority goes before the wait, and a model that is loading before both" {
+    let d = queue_deck([("a", "stopping"), ("b", "stopped"), ("c", "stopped")])
+    d.flights = [waiter("2", "b", 800), waiter("3", "c", 700)]
+    d.conf.ranks = [Rank { id: "c", value: 5 }]
+    assert order(d) == "1c3 2b2"
+    assert d.waiting()[0].why == "Waits for a to unload"
+    d.models[1].state = "starting"
+    d.models[1].loadingProgress = .Some(0.42)
+    d.models[0].state = "stopped"
+    assert order(d) == "1b2 2c3"
+    assert d.waiting()[0].why == "Loading 42%" && d.waiting()[1].why == "Waits for b to load"
+}
+
+test "no order without the config, and other servers' models never wait here" {
+    let d = queue_deck([("b", "stopped")])
+    d.models.push(Model { id: "far", peerID: "p" })
+    d.flights = [waiter("1", "far", 5), waiter("2", "b", 5), waiter("3", "unknown", 5)]
+    assert order(d) == "1b2"
+    d.conf.scheduler = "patient"
+    assert order(d) == "0b2"
+    d.conf.scheduler = "fifo"
+    d.here = false
+    assert order(d) == "0b2"
+}
+
+priv const RANKED: str = "models:\n  a:\n    cmd: x\n    aliases: [little]\n  b:\n    cmd: y\n\n# who goes first\nrouting:\n  scheduler:\n    use: fifo\n    settings:\n      fifo:\n        priority:\n          little: 10 # mine\n          b: 5\n\nlogLevel: info\n"
+
+test "priorities are read by model, whatever name the file uses" {
+    assert ranks_of(RANKED) == [Rank { id: "a", value: 10 }, Rank { id: "b", value: 5 }]
+    assert scheduler_of(RANKED) == "fifo" && scheduler_of("models:\n") == "fifo" && scheduler_of("routing:\n  scheduler:\n    use: patient\n") == "patient"
+    assert !rules_of("fifo").is_empty() && rules_of("patient").is_empty()
+}
+
+test "a priority changes in place" {
+    assert with_rank(RANKED, "a", -2)? == RANKED.replace("little: 10 #", "little: -2 #")
+    assert with_rank(RANKED, "b", 0)? == RANKED.replace("          b: 5\n", "")
+    // Taking the last one out takes what was only there for it.
+    let one = with_rank(RANKED, "a", 0)?
+    assert with_rank(one, "b", 0)? == RANKED.replace("    settings:\n      fifo:\n        priority:\n          little: 10 # mine\n          b: 5\n", "")
+}
+
+test "a first priority makes its place, and leaves none behind" {
+    for start in ["models:\n  a:\n    cmd: x\n", "models:\r\n  a:\r\n    cmd: x\r\n", "models:\n  a:\n    cmd: x\nrouting:\n  router:\n    use: group\n\nlogLevel: info\n", "models:\n  a:\n    cmd: x\nrouting:\n  scheduler:\n    use: fifo\n"] {
+        let now = with_rank(start, "a", 3)?
+        assert ranks_of(now) == [Rank { id: "a", value: 3 }]
+        assert now.split("\n").len() == now.split("\r\n").len() || !start.contains("\r")
+        assert with_rank(now, "a", 0)? == start
+    }
+    assert ranks_of(with_rank("models:\n  a:\n    cmd: x", "a", 3)?) == [Rank { id: "a", value: 3 }]
+    assert with_rank("models:\n  a:\n    cmd: x\n", "a", 3)? == "models:\n  a:\n    cmd: x\n\nrouting:\n  scheduler:\n    settings:\n      fifo:\n        priority:\n          \"a\": 3\n"
+}
+
+test "a comment is worth more than an empty setting" {
+    let noted = "models:\n  a:\n    cmd: x\nrouting:\n  scheduler:\n    settings:\n      fifo:\n        # mornings\n        priority:\n          a: 3\n"
+    assert with_rank(noted, "a", 0)? == noted.replace("a: 3", "a: 0")
+}
+
+test "priorities on one line are left alone" {
+    let flow = "models:\n  a:\n    cmd: x\nrouting:\n  scheduler:\n    settings:\n      fifo:\n        priority: {a: 3}\n"
+    assert ranks_of(flow) == [Rank { id: "a", value: 3 }]
+    for r in [0i64, 4] {
+        let why = try { let _ = with_rank(flow, "a", r)?; "" } catch { CantEdit { why } => why }
+        assert why.contains("by hand")
+    }
+}
+
+test "the queue is edited like any other setting, and counts once llama-swap has read it" {
+    let d = queue_deck([])
+    d.conf.load(RANKED)
+    assert rank_in(d.conf.ranks, "b") == 5
+    on(mut d, .Conf(.Rank { model: "b", by: 1 }))
+    assert d.conf.is_edited() && rank_in(ranks_of(d.conf.draft), "b") == 6
+    on(mut d, .Conf(.Rank { model: "b", by: -1 }))
+    assert !d.conf.is_edited()
+    on(mut d, .Conf(.Rank { model: "b", by: 7 }))
+    on(mut d, .Conf(.Review))
+    let .Some(r) = std.mem.replace(mut d.conf.review, .None) else { assert false; return }
+    assert r.lines.len() == 2
+    d.conf.applied = .Waiting
+    d.conf.load(r.text)
+    assert rank_in(d.conf.ranks, "b") == 5
+    hear(mut d, .Up)
+    assert rank_in(d.conf.ranks, "b") == 12
+}
+
+test "how many at once" {
+    assert entries_of("models:\n  a:\n    cmd: x\n    concurrencyLimit: 2\n")?[0].at_once == "2"
+    assert with_at_once("models:\n  a:\n    cmd: x\n", "a", "2")? == "models:\n  a:\n    cmd: x\n    concurrencyLimit: 2\n"
+    assert with_at_once("models:\n  a:\n    cmd: x\n    concurrencyLimit: 2\n", "a", "")? == "models:\n  a:\n    cmd: x\n"
+    assert shared_limit("globalConcurrencyLimit: 4\n") == 4 && shared_limit("models:\n") == 0
+}
