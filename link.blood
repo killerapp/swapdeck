@@ -47,8 +47,6 @@ pub enum News {
     Usage { span: Span, model: str, usage: Usage }
     History(Vec<Row>)
     Engines(Vec<Engine>)
-    /// GitHub's answer about llama.cpp's newest builds.
-    Releases(Newest)
     /// A job ended, with the reason if it failed.
     Done { job: Job, fault: Option<str> }
 }

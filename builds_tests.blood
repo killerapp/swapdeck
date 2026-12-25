@@ -119,9 +119,9 @@ test "says how old the builds here are" {
     let b = Builds { plans: [Plan { model: "a", exe: "/x/b13678/llama-server" }], found: [Build { dir: "/x/b13678", exe: "/x/b13678/llama-server", number: 13678, on: "CUDA 13" }] }
     assert b.news_lines(true).is_empty()
     b.newest = .Known([release.clone()])
-    assert b.news_lines(true) == [("CUDA 13: b13701 is out, from 24 Dec. The newest here is b13678.", 0)]
+    assert b.news_lines(true) == [NewsLine { on: "CUDA 13", text: "CUDA 13: b13701 is out, from 24 Dec. The newest here is b13678.", get: true }]
     b.found[0].number = 13701
-    assert b.news_lines(true) == [("CUDA 13: you have the newest, b13701.", 0)]
+    assert b.news_lines(true) == [NewsLine { on: "CUDA 13", text: "CUDA 13: you have the newest, b13701.", get: false }]
 }
 
 test "asks GitHub only on request, and once" {
@@ -134,7 +134,7 @@ test "asks GitHub only on request, and once" {
     d.builds.ask = false
     on(mut d, .Builds(.Check))
     assert !d.builds.ask
-    hear(mut d, .Releases(.Failed("no")))
+    hear_depot(mut d.builds, .Releases(.Failed("no")))
     assert d.builds.newest is .Failed(_)
 }
 

@@ -22,7 +22,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob), Leave }
+pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order) }
 
 /// What the person did.
 pub enum Msg {
@@ -182,8 +182,6 @@ pub fn Deck.reset(mut d: Deck) {
     d.ask = .None
     d.fault = ""
     d.redial = false
-    // The task that would have answered ended with the connection.
-    if d.builds.newest is .Asking { d.builds.newest = .Unasked }
 }
 
 pub fn Deck.is_live(d: Deck) -> bool { d.link is .Live }
@@ -321,6 +319,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
+                    .Fetch(o) => { d.builds.haul = .Some(Haul { number: o.number, got: 0, total: o.size() }); d.builds.order = .Some(o.clone()) }
                 }
             }
         }
@@ -429,7 +428,6 @@ pub fn hear(mut d: Deck, move news: News) {
         }
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
-        .Releases(n) => d.builds.newest = n
         .Rows(r) => {
             if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.
