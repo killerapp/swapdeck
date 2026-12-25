@@ -93,6 +93,8 @@ pub struct Turn {
     pub pause_for: u64 = 0
     /// llama-swap loaded more than fits beside it.
     pub crowded: bool = false
+    /// It was told to pause, so it may stop for that even when the reason has gone by then.
+    pub told: bool = false
 }
 
 pub fn Turn.holds(t: Turn) -> bool { t.since >= 0 }
@@ -353,6 +355,7 @@ pub fn beat(mut b: Book, id: u64, now: i64, mut news: Vec<Event>) -> Option<Turn
     if b.turns[i].warned_at != 0 { note(mut news, now, "alive", b.turns[i], "") }
     b.turns[i].warned_at = 0
     b.turns[i].seen_at = now
+    if b.turns[i].holds() && b.turns[i].should_pause() { b.turns[i].told = true }
     .Some(b.turns[i].clone())
 }
 
