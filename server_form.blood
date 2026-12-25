@@ -1,0 +1,98 @@
+/// The form that adds a server or changes one. It holds what is typed; `server.blood` holds the servers.
+namespace swapdeck
+
+pub enum FormMsg {
+    /// Start with an empty server.
+    Add
+    /// Change the one at this place in the list. `over_ssh` starts at the field for its SSH address.
+    Edit { index: u64, over_ssh: bool }
+    /// 0 reaches it directly, 1 over SSH.
+    Way(u64)
+    EditName(ui.FieldChange)
+    EditSsh(ui.FieldChange)
+    EditUrl(ui.FieldChange)
+    EditKey(ui.FieldChange)
+    Save { connect: bool }
+    Close
+}
+
+pub struct Form {
+    pub open: bool = false
+    /// The server's place in the list. The list's length means a new one.
+    pub index: u64 = 0
+    /// The server as it was, with what the form doesn't show.
+    pub was: Server = Server {}
+    pub over_ssh: bool = false
+    /// Why it can't be saved as typed.
+    pub wrong: str = ""
+    pub name: ui.TextField = ui.TextField {}
+    pub ssh: ui.TextField = ui.TextField {}
+    pub url: ui.TextField = ui.TextField {}
+    pub key: ui.TextField = ui.TextField {}
+}
+
+/// Where llama-swap listens unless it is told otherwise.
+priv const USUAL_URL: str = "http://127.0.0.1:8080"
+
+priv fn form_for(s: Server, index: u64, over_ssh: bool) -> Form {
+    let f = Form { open: true, index, was: s.clone(), over_ssh: over_ssh || s.ssh != "" }
+    f.name.set(s.name)
+    f.ssh.set(s.ssh)
+    f.url.set(s.url)
+    f.key.set(s.key_file)
+    f
+}
+
+/// Explorer's "Copy as path" adds quotes.
+priv fn unquoted(typed: str) -> str { typed.trim().replace("\"", "") }
+
+/// The server as typed.
+pub fn Form.server(f: Form) -> Server {
+    let s = f.was.clone()
+    s.name = f.name.value.trim().clone()
+    s.ssh = if f.over_ssh { f.ssh.value.trim().clone() } else { "" }
+    s.url = tidy_url(f.url.value)
+    s.key_file = unquoted(f.key.value)
+    s
+}
+
+/// Why the server can't be saved as typed, or "".
+priv fn Form.fault(f: Form, d: Deck) -> str {
+    let s = f.server()
+    if f.over_ssh && s.ssh == "" { return "Type the SSH address, such as you@gpu-box." }
+    let why = server_fault(s.ssh, s.url)
+    if why != "" { return why }
+    let all = d.all_servers()
+    for i in 0..all.len() { if i != f.index && all[i].place() == s.place() { return "${all[i].title()} has this address already." } }
+    ""
+}
+
+pub fn on_form(mut d: Deck, move msg: FormMsg) {
+    d.form.wrong = ""
+    match move msg {
+        .Add => d.form = form_for(Server { url: USUAL_URL }, d.servers.len(), true)
+        .Edit { index, over_ssh } => {
+            let all = d.all_servers()
+            if index >= all.len() { return }
+            let s = all[index].clone()
+            d.form = form_for(s, index, over_ssh)
+            // Over SSH the address is as seen from there, where it is nearly always this one.
+            if over_ssh && s.ssh == "" { d.form.ssh.set(host_of(s.url)); d.form.url.set(USUAL_URL) }
+        }
+        .Way(n) => d.form.over_ssh = n == 1
+        .EditName(x) => { let _ = d.form.name.apply_change(x) }
+        .EditSsh(x) => { let _ = d.form.ssh.apply_change(x) }
+        .EditUrl(x) => { let _ = d.form.url.apply_change(x) }
+        .EditKey(x) => { let _ = d.form.key.apply_change(x) }
+        .Save { connect } => {
+            let why = d.form.fault(d)
+            if why != "" { d.form.wrong = why; return }
+            let index = d.form.index
+            let server = d.form.server()
+            d.form = Form {}
+            on(mut d, .SaveServer { index, server })
+            if connect && index != d.server { on(mut d, .UseServer(index)) }
+        }
+        .Close => d.form = Form {}
+    }
+}

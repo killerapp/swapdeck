@@ -10,7 +10,7 @@ pub fn waiting_panel(d: Deck, line: Vec<Waiting>, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { align: .Center }) { mut v =>
             subheading(mut v, "title", "Waiting")
             v.space()
-            if d.here { button(mut v, "how", "How the queue works", .Ghost, false, .Open(.Queue)) }
+            if d.manages() { button(mut v, "how", "How the queue works", .Ghost, false, .Open(.Queue)) }
         }
         for i in 0..line.len() {
             let w = line[i]
