@@ -444,12 +444,14 @@ priv fn models(d: Deck, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { align: .Center }) { mut v =>
             subheading(mut v, "title", "Models")
             v.space()
+            if !d.hidden.is_empty() { button(mut v, "hidden", if d.show_hidden { "Put hidden away" } else { "${d.hidden.len()} hidden" }, .Ghost, false, .ShowHidden) }
             button(mut v, "connect", "Connect an app", .Ghost, false, .Connect(.Show))
         }
-        if d.models.is_empty() {
+        if d.models.is_empty() && d.hidden.is_empty() {
             v.text("none", "Models in llama-swap's config.yaml show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
         for i in 0..d.models.len() { model_row(d, d.models[i], i, mut v) }
+        if d.show_hidden { for i in 0..d.hidden.len() { model_row(d, d.hidden[i], d.models.len() + i, mut v) } }
     }
 }
 
