@@ -24,8 +24,9 @@ pub fn Saved.spent(s: Saved) -> Option<Spent> {
     if s.took <= 0 || s.status >= 400 || s.input + s.output <= 0 { return .None }
     let took = s.took.to_f64()
     let worked = s.read_ms + s.write_ms
-    // Two rounded parts can come out a little longer than the whole. Any more, and they are guesses.
-    if worked > took * 1.02 + 2.0 { return .None }
+    // Two rounded parts can come out a little longer than the whole. Any more, and they are guesses. So
+    // is a part exactly as long as the whole: `saved_of` puts that when the model's server didn't say.
+    if worked > took * 1.02 + 2.0 || s.read_ms == took || s.write_ms == took { return .None }
     .Some(Spent {
         requests: 1, wait_ms: std.num.max(took - worked, 0.0), read_ms: s.read_ms, write_ms: s.write_ms
         typical_ms: s.took, slow_ms: s.took, drafted: s.drafted, accepted: s.accepted

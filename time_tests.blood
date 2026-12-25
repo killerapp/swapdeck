@@ -25,6 +25,10 @@ test "leaves out requests whose time says nothing" {
     assert saved_of(failed).spent() is .None
     // No speeds at all: both parts would be the whole time.
     assert saved_of(timed(3, at, "a", 900, -1, -1)).spent() is .None
+    // An answer read whole from the cache, with no writing speed: the whole time would count as writing.
+    let cached = timed(6, at, "a", 900, -1, -1)
+    cached.tokens.cache_tokens = 10
+    assert saved_of(cached).spent() is .None
     let cut = Row { id: 4, timestamp: at.clone(), resp_status_code: 200, duration_ms: 900 }
     assert saved_of(cut).spent() is .None
     let blank = timed(5, at, "a", 700, 100, 500)

@@ -18,7 +18,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 - **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
-- **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one.
+- **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one. **Time** shows how long requests waited, read and wrote, the typical and slow answer, and how many of a drafter's guesses were kept.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
 - **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it for its size or to turn it off.
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
@@ -95,6 +95,7 @@ On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` packa
 | `engine.blood` | telling which engine a model runs on |
 | `apps.blood` | telling which app sent a request |
 | `connect.blood` | the Connect an app panel |
+| `spent.blood` | where the time of finished requests went |
 | `history.blood` | the usage history swapdeck keeps when asked to |
 | `overlay.blood`, `win/overlay.c` | the Windows overlay |
 | `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
