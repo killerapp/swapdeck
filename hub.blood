@@ -1,0 +1,547 @@
+/// Finding models on Hugging Face and downloading them. The network side is `curl`, which Windows
+/// has built in: it checks certificates against the system's own and carries on a broken download.
+/// It runs as a child process that ends when swapdeck does. Whatever it has fetched by then stays on
+/// disk, and the next download starts from there.
+namespace swapdeck
+
+/// Where models come from. The `HF_ENDPOINT` variable, which Hugging Face's own tools use for
+/// mirrors, changes it.
+pub const HUB: str = "https://huggingface.co"
+
+/// What a download is called until it is whole, and the note beside it that says what it is.
+pub const PART: str = ".gguf.part"
+pub const NOTE: str = ".gguf.part.json"
+
+/// A model on Hugging Face.
+@derive(std.Eq)
+pub struct Repo { pub id: str, pub downloads: u64 = 0, pub gated: bool = false }
+
+/// One file to fetch, and the note kept beside it while it isn't whole.
+@derive(std.Json, std.Eq)
+pub struct Half {
+    pub repo: str
+    /// Its path on Hugging Face.
+    pub path: str
+    /// Its place in the models folder.
+    pub to: str
+    pub size: u64
+    /// The SHA-256 Hugging Face lists for it, in hex.
+    pub sha: str = ""
+}
+
+/// A file on disk that isn't whole, and how many bytes of it are here.
+@derive(std.Eq)
+pub struct Left { pub half: Half, pub got: u64 }
+
+/// The files of one model on Hugging Face.
+@derive(std.Eq)
+pub struct Offer {
+    pub name: str
+    pub quant: str = ""
+    pub kind: Kind = .Model
+    pub size: u64 = 0
+    pub files: Vec<Half> = []
+    /// Parts Hugging Face doesn't have.
+    pub missing: u64 = 0
+    pub shape: Option<Shape> = .None
+}
+
+/// Which download a file belongs to: its place without the numbering of its parts.
+pub fn Half.group(h: Half) -> str {
+    let (stem, _, _) = part_of(file_of(h.to))
+    let d = dir_of(h.to)
+    if d == "" { stem } else { "$d/$stem" }
+}
+
+// What Hugging Face says.
+
+@derive(std.Json)
+priv struct RepoWire { id: str = "", downloads: u64 = 0, gated: std.json.Value = .Null }
+
+pub fn parse_repos(text: str) -> Vec<Repo> fails { std.json.Bad } {
+    let out: Vec<Repo> = []
+    for r in std.json.decode<Vec<RepoWire>>(text)? {
+        if !is_repo(r.id) { continue }
+        // `false`, or how access is given: "auto" or "manual".
+        out.push(Repo { id: r.id.clone(), downloads: r.downloads, gated: r.gated is .Str(_) })
+    }
+    out
+}
+
+/// `owner/name`, in the characters Hugging Face allows.
+pub fn is_repo(id: str) -> bool {
+    let parts = id.split("/")
+    if parts.len() != 2 || !is_safe_path(id) { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '/') { return false }
+    }
+    !parts[0].starts_with(".") && !parts[1].starts_with(".")
+}
+
+@derive(std.Json)
+priv struct LfsWire { oid: str = "", size: u64 = 0 }
+@derive(std.Json)
+priv struct FileWire { @std.Json(rename: "type") kind: str = "", path: str = "", size: u64 = 0, lfs: Option<LfsWire> = .None }
+
+/// The models in a repository, smallest first, then what goes with them.
+pub fn parse_offers(repo: str, text: str) -> Vec<Offer> fails { std.json.Bad } {
+    let out: Vec<Offer> = []
+    let home = folder_for(repo)
+    for f in std.json.decode<Vec<FileWire>>(text)? {
+        if f.kind != "file" || !std.text.lower(f.path).ends_with(".gguf") || !is_safe_path(f.path) { continue }
+        let (size, sha) = if f.lfs is .Some(l) { (l.size, l.oid.clone()) } else { (f.size, "") }
+        // Folders in a repository only sort its files, so the name alone is kept.
+        let h = Half { repo: repo.clone(), path: f.path.clone(), to: "$home/${file_of(f.path)}", size, sha }
+        let (stem, _, all) = part_of(file_of(f.path))
+        let found = false
+        for i in 0..out.len() {
+            if out[i].files[0].group() == h.group() && dir_of(out[i].files[0].path) == dir_of(h.path) {
+                out[i].files.push(h.clone())
+                out[i].size += size
+                out[i].missing -= std.num.min(out[i].missing, 1)
+                found = true
+                break
+            }
+        }
+        if found { continue }
+        let quant = quant_of(stem)
+        out.push(Offer { name: title_from(stem, quant), quant, kind: kind_of(file_of(f.path)), size, files: [h], missing: all - 1 })
+    }
+    out.sort_by_key { o => o.size.to_i64() }
+    let rest = out.filter { o => o.kind != .Model }
+    out = out.filter { o => o.kind == .Model }
+    for o in rest { out.push(o.clone()) }
+    out
+}
+
+/// The folder a repository's files go in: its name, without the owner or a `-GGUF` at the end.
+pub fn folder_for(repo: str) -> str {
+    let name = file_of(repo)
+    if std.text.upper(name).ends_with("-GGUF") && name.len() > 5 { name[0..name.len() - 5].clone() } else { name }
+}
+
+// The jobs.
+
+pub enum HubJob {
+    /// Look through the models folder.
+    Scan(str)
+    /// Delete files from the models folder, the first text. The last says what they were.
+    Remove { root: str, files: Vec<str>, what: str }
+    /// The most downloaded models whose name has these words, or what is popular now when empty.
+    Find(str)
+    Open(str)
+}
+
+/// What the download task takes.
+pub enum Fetch {
+    Get { root: str, files: Vec<Half> }
+    Stop(str)
+}
+
+pub enum HubNews {
+    Shelf { root: str, shelf: Shelf }
+    /// Files are gone, or `fault` says why not.
+    Removed { what: str, fault: str }
+    Found { words: str, repos: Vec<Repo>, fault: str }
+    Opened { repo: str, offers: Vec<Offer>, fault: str }
+    Moving { group: str, got: u64, total: u64, speed: u64, step: Stage }
+    /// A download is done, or stopped when `fault` is empty and `whole` is false.
+    Ended { group: str, whole: bool, fault: str }
+}
+
+@derive(Copy, std.Eq)
+pub enum Stage { Waiting, Loading, Retrying, Checking }
+
+/// Somewhere to fetch from: the address every request starts with, and what to call it when it fails.
+pub struct Site { pub tool: str, pub base: str, pub name: str }
+
+/// The program that talks to the network. The full path keeps Windows from running some other
+/// `curl.exe` that lies in the way.
+pub fn curl_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe" } else { "curl" }
+}
+
+/// What every request starts with. `-q` keeps the person's own curl settings out of it.
+priv fn curl(site: Site) -> std.sys.Command {
+    let c = std.sys.command(site.tool)
+    let plain = if site.base.starts_with("https://") { "=https" } else { "=https,http,file" }
+    for a in ["-q", "--fail", "--location", "--silent", "--show-error", "--globoff", "--proto", plain.clone(), "--proto-redir", plain.clone(), "--connect-timeout", "20", "--user-agent", "swapdeck"] { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Why curl failed, in words.
+pub fn curl_fault(name: str, code: u8, said: str) -> str {
+    if code == 22 {
+        if said.contains(" 401") || said.contains(" 403") { return "$name doesn't give this out without signing in or accepting its terms" }
+        if said.contains(" 404") { return "$name doesn't have it any more" }
+        if said.contains(" 429") { return "$name asks to wait a while before trying again" }
+        return "$name answered with an error"
+    }
+    if code == 6 || code == 7 { return "Can't reach $name" }
+    if code == 28 { return "The connection stalled" }
+    if code == 35 || code == 60 { return "Couldn't make a safe connection to $name" }
+    if code == 23 { return "Can't write the file. The disk may be full" }
+    "The connection broke off"
+}
+
+/// Whether trying again can help.
+priv fn may_pass(code: u8, said: str) -> bool {
+    if code == 22 { return said.contains(" 429") || said.contains(" 50") }
+    code != 23 && code != 60 && code != 1 && code != 2 && code != 3
+}
+
+/// Fetches up to `most` bytes of `url` into memory, or fails with the reason. `only` picks a range of
+/// bytes, such as `0-99`; "" is all of it.
+priv fn fetch_bytes(site: Site, url: str, only: str, most: u64) -> Vec<u8> needs { std.sys.Process } fails { NoAnswer } {
+    let c = curl(site)
+    if only != "" { std.sys.arg(mut c, "--range"); std.sys.arg(mut c, only) }
+    for a in ["--max-time", "45", "--max-filesize", "$most", url.clone()] { std.sys.arg(mut c, a) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => fail NoAnswer { why: NO_CURL }
+    }
+    let got = std.bytes.Bytes.new()
+    loop {
+        // Closing the window shouldn't wait for an answer nobody will see.
+        if std.tasks.scope_cancelled() || got.len() > most {
+            child.abort()
+            fail NoAnswer { why: "${site.name} sent too much" }
+        }
+        let n = child.read_stdout_within(mut got, STEP_NS) catch { std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { continue }
+            child.abort()
+            fail NoAnswer { why: "The connection broke off" }
+        } }
+        if n == 0 { break }
+    }
+    let out = child.close() catch { std.sys.IoError { .. } => fail NoAnswer { why: "curl stopped unexpectedly" } }
+    let code = code_of(out.status)
+    if code != 0 { fail NoAnswer { why: curl_fault(site.name, code, out.stderr) } }
+    std.bytes.Bytes.into_vec(move got)
+}
+
+priv const NO_CURL: str = "Can't start curl, which downloads need"
+
+pub struct NoAnswer { pub why: str }
+
+priv fn code_of(e: std.sys.Exit) -> u8 { if e is .Code(c) { c } else { 255 } }
+
+priv const REPLY: u64 = 16_777_216
+
+pub fn find_url(base: str, words: str) -> str {
+    if words == "" { return "$base/api/models?filter=gguf&sort=trendingScore&direction=-1&limit=30" }
+    "$base/api/models?filter=gguf&sort=downloads&direction=-1&limit=30&search=${url_name(words).replace("/", "%2F")}"
+}
+
+pub fn files_url(base: str, repo: str) -> str { "$base/api/models/$repo/tree/main?recursive=true" }
+
+pub fn file_url(base: str, h: Half) -> str { "$base/${h.repo}/resolve/main/${url_name(h.path)}" }
+
+/// Does the quick jobs, one after the other, until the channel closes.
+pub fn hub_work(site: Site, jobs: std.sync.Channel<HubJob>, news: std.sync.Channel<HubNews>) needs { std.sys.Process, std.sys.Fs } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        if news.send(hub_do(site, job)) is .Err(_) { return }
+    }
+}
+
+priv fn hub_do(site: Site, job: HubJob) -> HubNews needs { std.sys.Process, std.sys.Fs } {
+    match job {
+        .Scan(root) => .Shelf { root: root.clone(), shelf: scan(root) }
+        .Remove { root, files, what } => .Removed { what: what.clone(), fault: remove_files(root, files) }
+        .Find(words) => {
+            let got: (Vec<Repo>, str) = try {
+                let text = fetch_bytes(site, find_url(site.base, words), "", REPLY)?
+                (parse_repos(std.text.from_utf8_lossy(text.view_of()))?, "")
+            } catch {
+                NoAnswer { why } => ([], why)
+                std.json.Bad { .. } => ([], ODD)
+            }
+            let (repos, fault) = got
+            .Found { words: words.clone(), repos, fault }
+        }
+        .Open(repo) => {
+            let got: (Vec<Offer>, str) = try {
+                let text = fetch_bytes(site, files_url(site.base, repo), "", REPLY)?
+                (parse_offers(repo, std.text.from_utf8_lossy(text.view_of()))?, "")
+            } catch {
+                NoAnswer { why } => ([], why)
+                std.json.Bad { .. } => ([], ODD)
+            }
+            let (offers, fault) = got
+            // Every size of a model has the same shape, so the start of one file serves them all.
+            // Some repositories hold unrelated models, which it says nothing about.
+            if offers.find({ o => o.kind == .Model }) is .Some(o) {
+                let shape = try { shape_of(fetch_bytes(site, file_url(site.base, first_part(o)), "0-${HEAD - 1}", HEAD)?.view_of()) } catch { NoAnswer { .. } => .None }
+                let of = o.name.clone()
+                for i in 0..offers.len() { if offers[i].kind == .Model && akin(offers[i].name, of) { offers[i].shape = shape } }
+            }
+            .Opened { repo: repo.clone(), offers, fault }
+        }
+    }
+}
+
+priv const ODD: str = "Hugging Face's answer didn't make sense"
+
+priv fn first_part(o: Offer) -> Half {
+    for h in o.files { let (_, at, _) = part_of(file_of(h.path)); if at == 1 { return h.clone() } }
+    o.files[0].clone()
+}
+
+// Downloads.
+
+pub fn read_half(root: str, note: str) -> Option<Half> needs { std.sys.Fs } {
+    let h = try { std.json.decode<Half>(std.sys.Fs.read_text(std.path.join(root, note))?)? } catch { _ => return .None }
+    // The note only counts for the file beside it.
+    if is_repo(h.repo) && is_safe_path(h.path) && is_safe_path(h.to) && "${h.to}.part.json" == note && std.text.lower(h.to).ends_with(".gguf") { .Some(h) } else { .None }
+}
+
+priv fn size_at(path: str) -> u64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return 0 }
+    st.len
+}
+
+/// How much of a download is on disk.
+pub fn got_of(root: str, files: Vec<Half>) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for h in files {
+        let whole = size_at(std.path.join(root, h.to))
+        n += if whole > 0 { whole } else { size_at(std.path.join(root, "${h.to}.part")) }
+    }
+    n
+}
+
+/// Downloads one model at a time, in the order asked, until the channel closes.
+pub fn fetch_work(site: Site, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let line = Line { }
+    loop {
+        if line.queue.is_empty() {
+            let ask = asks.recv() catch { std.sync.ChannelClosed {} => return }
+            line.take_in(ask, news)
+            continue
+        }
+        let q = line.queue[0].clone()
+        let group = q.files[0].group()
+        let end = fetch_all(site, q, mut line, asks, news)
+        if end is .Closed { return }
+        // A stop takes it off the queue itself.
+        line.queue = line.queue.filter { x => x.files[0].group() != group }
+        let done: HubNews = match end {
+            .Whole => .Ended { group, whole: true, fault: "" }
+            .Failed(why) => .Ended { group, whole: false, fault: why }
+            _ => .Ended { group, whole: false, fault: "" }
+        }
+        if news.send(move done) is .Err(_) { return }
+    }
+}
+
+priv struct Queued { root: str, files: Vec<Half> }
+/// The downloads asked for, the one under way first.
+priv struct Line { queue: Vec<Queued> = [], stop: bool = false, closed: bool = false }
+
+priv enum End { Whole, Stopped, Closed, Failed(str) }
+
+priv fn Line.take_in(mut line: Line, ask: Fetch, news: std.sync.Channel<HubNews>) {
+    match ask {
+        .Get { root, files } => {
+            if files.is_empty() { return }
+            let group = files[0].group()
+            for q in line.queue { if q.files[0].group() == group { return } }
+            line.queue.push(Queued { root: root.clone(), files: files.clone() })
+        }
+        .Stop(group) => {
+            if line.queue.is_empty() { return }
+            if line.queue[0].files[0].group() == group { line.stop = true; return }
+            let before = line.queue.len()
+            line.queue = line.queue.filter { q => q.files[0].group() != group }
+            if line.queue.len() < before { let _ = news.try_send(.Ended { group: group.clone(), whole: false, fault: "" }) }
+        }
+    }
+}
+
+/// Takes in what was asked meanwhile. True means to leave what is under way.
+priv fn Line.look(mut line: Line, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews>) -> bool {
+    loop {
+        match asks.try_recv() {
+            .Ok(ask) => line.take_in(ask, news)
+            .Err(.Empty) => break
+            .Err(.Closed) => { line.closed = true; break }
+        }
+    }
+    if std.tasks.scope_cancelled() { line.closed = true }
+    line.stop || line.closed
+}
+
+priv fn Line.left(mut line: Line) -> End {
+    if line.closed || std.tasks.scope_cancelled() { return .Closed }
+    line.stop = false
+    .Stopped
+}
+
+priv fn fetch_all(site: Site, q: Queued, mut line: Line, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews>) -> End needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    // A note for each file first, so what is left is known even if this stops at the first.
+    let fault = try {
+        for h in q.files {
+            if !is_safe_path(h.to) || !std.text.lower(h.to).ends_with(".gguf") { return .Failed("${h.to} isn't a name to save a model under") }
+            let place = std.path.join(q.root, h.to)
+            if size_at(place) == h.size { continue }
+            // Some other file has the name. Replacing it is not this button's business.
+            if std.sys.Fs.exists(place)? { return .Failed("${h.to} is already there and is a different file") }
+            std.sys.Fs.make_dir_all(std.path.join(q.root, dir_of(h.to)))?
+            // Bytes of another file, or of an older version of this one, are no start for it.
+            if read_half(q.root, "${h.to}.part.json") != .Some(h.clone()) && size_at("$place.part") > 0 { std.sys.Fs.remove("$place.part")? }
+            std.sys.write_text("$place.part.json", std.json.encode(h))?
+        }
+        ""
+    } catch { std.sys.IoError { .. } => "Can't write to the models folder" }
+    if fault != "" { return .Failed(fault) }
+    let group = q.files[0].group()
+    let total: u64 = 0
+    for h in q.files { total += h.size }
+    for h in q.files {
+        let place = std.path.join(q.root, h.to)
+        if size_at(place) != h.size {
+            let end = fetch_file(site, file_url(site.base, h), place, h.size, h.sha, |got, speed, step| {
+                if step == .Checking {
+                    // Every 512 MB or so is enough to see.
+                    if got % 536_870_912 == 0 { let _ = news.try_send(.Moving { group: group.clone(), got, total: h.size, speed, step }) }
+                } else {
+                    let _ = news.try_send(.Moving { group: group.clone(), got: got_of(q.root, q.files), total, speed, step })
+                }
+                line.look(asks, news)
+            })
+            match end {
+                .Whole => {}
+                .Stopped => return line.left()
+                .Failed(why) => return .Failed(why)
+            }
+        }
+        // The note goes last, so a file that swapdeck was closed on is never forgotten.
+        std.sys.Fs.remove("$place.part.json") catch { std.sys.IoError { .. } => {} }
+    }
+    .Whole
+}
+
+priv const STEP_NS: u64 = 300_000_000
+/// How often a broken connection is tried again without getting any further.
+priv const TRIES: u64 = 8
+
+/// How a fetch ended.
+pub enum Fetched { Whole, Stopped, Failed(str) }
+
+/// Fetches `url` to `place`, going on from what `$place.part` already holds, and gives it its name
+/// only once it has the right size and SHA-256 (in hex, or "" when there is none to compare). The
+/// folder must exist. `tell` hears how many bytes are here, how many come in a second and what is
+/// going on, a few times a second, and answers true to stop. Closing the scope stops it too. The
+/// part file stays after a stop and after most failures.
+pub fn fetch_file(site: Site, url: str, place: str, size: u64, sha: str, tell: |u64, u64, Stage| -> bool) -> Fetched needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let part = "$place.part"
+    let tries: u64 = 0
+    let again = false
+    loop {
+        let had = size_at(part)
+        // Longer than it should be: this isn't the start of that file.
+        if had > size { std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => return .Failed("Can't replace a broken download") }; had = 0 }
+        if had == size && size > 0 { break }
+        let c = curl(site)
+        // Under 1 KB a second for a minute counts as stalled.
+        for a in ["--continue-at", "-", "--speed-limit", "1000", "--speed-time", "60", "--output", part.clone(), url.clone()] { std.sys.arg(mut c, a) }
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
+            std.sys.IoError { .. } => return .Failed(NO_CURL)
+        }
+        let speed: u64 = 0
+        let mark = had
+        let marked = std.sys.Clock.now()
+        loop {
+            let over = child.wait_within(STEP_NS) catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+            let now = std.sys.Clock.now()
+            let got = size_at(part)
+            if now - marked >= 2_000_000_000 {
+                speed = ((got - std.num.min(mark, got)).to_f64() * 1_000_000_000.0 / (now - marked).to_f64()).to_u64()
+                mark = got
+                marked = now
+            }
+            if tell(got, speed, if again && got == had { .Retrying } else { .Loading }) || std.tasks.scope_cancelled() {
+                child.abort()
+                return .Stopped
+            }
+            if over is .Some(_) { break }
+        }
+        let out = child.close() catch { std.sys.IoError { .. } => return .Failed("curl stopped unexpectedly") }
+        let code = code_of(out.status)
+        if code == 0 { break }
+        if !may_pass(code, out.stderr) { return .Failed(curl_fault(site.name, code, out.stderr)) }
+        tries = if size_at(part) > had { 1 } else { tries + 1 }
+        if tries > TRIES { return .Failed("${curl_fault(site.name, code, out.stderr)}. What is here is kept") }
+        again = true
+        // Wait longer each time, but still hear a stop.
+        for _ in 0..tries * 4 {
+            if tell(size_at(part), 0, .Retrying) { return .Stopped }
+            std.tasks.sleep(std.time.nanos(500_000_000)) catch { _ => return .Stopped }
+        }
+    }
+    if size_at(part) != size { return .Failed("${site.name} sent a file of the wrong size. Delete it and download it again") }
+    if sha != "" {
+        let hash = hash_of(part, size, tell) ?? return .Stopped
+        // A virus scanner can hold a new file for a moment. That is no reason to throw it away.
+        if hash == "" { return .Failed("Can't read the finished download to check it. What is here is kept") }
+        if hash != std.text.lower(sha) {
+            // Going on from here would never make it right.
+            std.sys.Fs.remove(part) catch { std.sys.IoError { .. } => {} }
+            return .Failed("What arrived doesn't match ${site.name}'s checksum, so it was deleted")
+        }
+    }
+    std.sys.Fs.rename(part, place) catch { std.sys.IoError { .. } => return .Failed("Can't rename the finished file") }
+    .Whole
+}
+
+/// The file's SHA-256 in hex, "" if it can't be read, or nothing when told to stop.
+priv fn hash_of(path: str, size: u64, tell: |u64, u64, Stage| -> bool) -> Option<str> needs { std.sys.Fs } {
+    let sum = std.crypto.Sha256.new()
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .Some("") }
+    let at: u64 = 0
+    let left = false
+    let room = std.bytes.Bytes.new()
+    loop {
+        if tell(at, 0, .Checking) || std.tasks.scope_cancelled() { left = true; break }
+        room.clear()
+        let n = std.sys.Fs.read_at(fd, at, 8_388_608, mut room) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { break }
+        sum.update(room.view_of())
+        at += n
+    }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
+    if left { return .None }
+    if at != size { return .Some("") }
+    let digest = sum.finish()
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for b in digest { out.push_byte(hex.byte((b >> 4).to_u64())); out.push_byte(hex.byte((b & 15).to_u64())) }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// The channels between the window and the tasks here.
+pub struct Hub { jobs: std.sync.Channel<HubJob>, asks: std.sync.Channel<Fetch>, news: std.sync.Channel<HubNews> }
+
+pub fn Hub.new() -> Hub { Hub { jobs: std.sync.Channel.new<HubJob>(0), asks: std.sync.Channel.new<Fetch>(0), news: std.sync.Channel.new<HubNews>(0) } }
+
+pub fn Hub.close(h: Hub) { h.jobs.close(); h.asks.close(); h.news.close() }
+
+pub fn Hub.release(move h: Hub) {
+    let Hub { jobs, asks, news } = move h
+    jobs.release(); asks.release(); news.release()
+}
+
+/// Sends what the window asked for and takes in what came back. True when there was any.
+pub fn Hub.turn(h: Hub, mut d: Deck) -> bool {
+    for j in std.mem.take(mut d.library.out) { let _ = h.jobs.try_send(j.clone()) }
+    for f in std.mem.take(mut d.library.asks) { let _ = h.asks.try_send(f.clone()) }
+    let any = false
+    while h.news.try_recv() is .Ok(n) { hear_library(mut d, n); any = true }
+    any
+}
+
+pub fn hub_base() -> str needs { std.sys.Env } {
+    let set = tidy_url(std.sys.Env.var("HF_ENDPOINT") ?? "")
+    if set == "" { HUB.clone() } else { set }
+}

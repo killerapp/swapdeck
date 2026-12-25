@@ -1,0 +1,238 @@
+/// The Library page: the models on disk, finding more, and downloads under way.
+namespace swapdeck
+
+priv fn library_page(d: Deck, mut v: ui.View<Msg>) {
+    let l = d.library
+    v.row("top", ui.Box { gap: 14.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        heading(mut v, "Library")
+        choices(mut v, "view", ["On this computer", "Find models"], if l.finding { 1 } else { 0 }, { n => .Library(.Finding(n == 1)) })
+        v.space()
+        if !l.finding && l.root != "" { button(mut v, "scan", if l.scanning { "Looking" } else { "Look again" }, .Ghost, l.scanning, .Library(.Scan)) }
+    }
+    if l.fault != "" { banner(mut v, "library_fault", rose(), l.fault, "Dismiss", false, .Library(.HideFault)) }
+    v.scroll("library", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        // Below the results, so that a new download doesn't push the buttons away from the pointer.
+        if l.finding { find_part(d, mut v); downloads(d, mut v) } else { downloads(d, mut v); shelf_part(d, mut v) }
+    }
+}
+
+// Downloads.
+
+/// Those under way first, then those that stopped before they were whole.
+priv fn downloads(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let l = d.library
+    let stopped: Vec<str> = []
+    for x in l.halves {
+        let g = x.half.group()
+        if !stopped.contains(g) && l.move_of(g) is .None { stopped.push(g) }
+    }
+    if l.moves.is_empty() && stopped.is_empty() { return }
+    let st = panel(mut v)
+    v.col("downloads", ui.Box { gap: 12.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Downloads")
+        for i in 0..l.moves.len() {
+            let m = l.moves[i]
+            v.row_at("move", i, ui.Box { gap: 14.0, align: .Center }) { mut v =>
+                v.col("about", ui.Box { gap: 6.0 }) { mut v =>
+                    v.text("name", file_of(m.group), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                    share(mut v, if m.total == 0 { 0.0 } else { (m.got.to_f64() / m.total.to_f64()).to_f32() })
+                    v.text("state", move_text(m), ink(mut v, 11.5, ui.FACE_REGULAR, if m.step == .Retrying { amber() } else { t.muted }))
+                }
+                button(mut v, "stop", "Stop", .Secondary, false, .Library(.Stop(m.group.clone())))
+            }
+        }
+        for i in 0..stopped.len() {
+            let g = stopped[i]
+            let got: u64 = 0
+            let total: u64 = 0
+            for x in l.halves { if x.half.group() == g { got += x.got; total += x.half.size } }
+            v.row_at("stopped", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+                    v.text("name", file_of(g), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                    v.text("state", "Stopped with ${size_text(got)} of ${size_text(total)} here", ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
+                }
+                button(mut v, "discard", "Delete", .Ghost, false, .Library(.Discard(g.clone())))
+                button(mut v, "continue", "Continue", .Secondary, false, .Library(.Continue(g.clone())))
+            }
+        }
+        if !l.moves.is_empty() { v.text("hint", "Closing this window stops a download. What has arrived is kept, and you can continue it next time.", ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }
+    }
+}
+
+priv fn move_text(m: Move) -> str {
+    let far = "${size_text(m.got)} of ${size_text(m.total)}"
+    match m.step {
+        .Waiting => "Waiting its turn · ${size_text(m.total)}"
+        .Checking => "Checking that it arrived intact"
+        .Retrying => "$far · The connection broke off, trying again"
+        .Loading => {
+            let pace = if m.speed == 0 { "" } else { " · ${size_text(m.speed)}/s" }
+            let left = m.left_text()
+            "$far$pace${if left == "" { "" } else { " · $left" }}"
+        }
+    }
+}
+
+// On this computer.
+
+priv fn shelf_part(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let l = d.library
+    let st = panel(mut v)
+    v.col("folder", ui.Box { gap: 8.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Models folder")
+        v.row("line", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let field = field_style(mut v, "path", l.folder.value == "")
+            v.text_field("path", "The folder your GGUF files are in", l.folder, .{ style: field }, { move c => .Library(.EditFolder(move c)) })
+            button(mut v, "use", "Use this folder", .Secondary, l.folder.value.trim() == l.root, .Library(.UseFolder))
+        }
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, if l.trouble != "" { rose() } else { t.subtle })
+        let told = if l.trouble != "" { "${l.trouble}." }
+            else if l.root == "" { "swapdeck reads the files where they are and never moves or renames them. Downloads go here too." }
+            else if !l.scanned { "Looking through the folder" }
+            else { folder_text(l) }
+        v.text_box("told", told, .Fill, .Hug, small)
+    }
+    if l.items.is_empty() { return }
+    let box = panel(mut v)
+    v.col("shelf", ui.Box { gap: 14.0, style: box }) { mut v =>
+        for i in 0..l.items.len() { item_row(d, l.items[i], i, mut v) }
+        v.text_box("hint", FIT_HINT, .Fill, .Hug, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
+    }
+}
+
+priv const FIT_HINT: str = "Whether a model fits is an estimate for the whole card with nothing else on it, together with the vision file and drafter beside it. How long a conversation can be depends on the engine's options."
+
+priv fn folder_text(l: Library) -> str {
+    if l.items.is_empty() { return "No GGUF files here." }
+    let all: u64 = 0
+    let models: u64 = 0
+    for m in l.items { all += m.size; if m.kind == .Model { models += 1 } }
+    let rest = l.items.len() - models
+    "${plural(models, "model", "models")}${if rest == 0 { "" } else { " and ${plural(rest, "file that goes", "files that go")} with them" }}, ${size_text(all)} in all"
+}
+
+priv fn kind_name(k: Kind) -> str { match k { .Model => "", .Vision => "Vision", .Drafter => "Drafter", .Adapter => "LoRA" } }
+
+priv fn fit_color(f: Fit) -> ui.Color {
+    match f { .Unknown => theme().subtle, .Room(n) => if n > 0 && n < 16_384 { amber() } else { green() }, .Over(_) => rose() }
+}
+
+priv fn item_row(d: Deck, m: Item, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let l = d.library
+    v.row_at("item", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("name", m.name, ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
+                if m.quant != "" { ui.kit.badge(mut v, "quant", m.quant, .Neutral, DARK) }
+                if m.kind != .Model { ui.kit.badge(mut v, "kind", kind_name(m.kind), .Neutral, DARK) }
+            }
+            v.row("facts", ui.Box { gap: 10.0 }) { mut v =>
+                let soft = ink(mut v, 11.5, ui.FACE_REGULAR, t.muted)
+                v.text("size", if m.files.len() == 1 { size_text(m.size) } else { "${size_text(m.size)} in ${m.files.len()} files" }, soft)
+                if m.missing > 0 {
+                    v.text("missing", "${plural(m.missing, "part is", "parts are")} missing", ink(mut v, 11.5, ui.FACE_REGULAR, rose()))
+                } else if m.kind == .Model {
+                    let fit = fit_of(weights_of(m, l.items), m.shape, d.card_bytes())
+                    if fit != .Unknown { v.text("fit", fit.text(), ink(mut v, 11.5, ui.FACE_REGULAR, fit_color(fit))) }
+                }
+                if d.conf.text != "" {
+                    let users = d.users(m)
+                    v.text("users", if users.is_empty() { "Not in llama-swap's config" } else { "Used by ${std.text.join(users, ", ")}" }, soft)
+                }
+            }
+            if m.dir != "" { v.text("dir", m.dir, ink(mut v, 11.0, ui.FACE_MONO, t.subtle)) }
+        }
+        if m.kind == .Model && m.missing == 0 && d.conf.text != "" && d.users(m).is_empty() {
+            button(mut v, "set_up", "Add to llama-swap", .Secondary, false, .Library(.SetUp(m.key.clone())))
+        }
+        button(mut v, "remove", "Delete", .Ghost, false, .Library(.Remove(m.key.clone())))
+    }
+}
+
+// Find models.
+
+priv fn find_part(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let l = d.library
+    let st = panel(mut v)
+    v.col("search", ui.Box { gap: 8.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Find GGUF models on Hugging Face")
+        v.row("line", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            let field = field_style(mut v, "words", l.words.value == "")
+            v.text_field("words", "Part of a model's name", l.words, .{ style: field }, { move c => .Library(.EditWords(move c)) })
+            v.key(.Enter, ui.Mods {}, .Library(.Find))
+            button(mut v, "find", if l.words.value.trim() == "" { "Show popular" } else { "Search" }, .Secondary, l.searching, .Library(.Find))
+        }
+        if l.find_fault != "" { v.text_box("fault", "${l.find_fault}.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, rose())) }
+        else if l.searching || l.opening { v.text("wait", "Asking Hugging Face", ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }
+        else if !l.searched { v.text_box("hint", "swapdeck goes online only when you search or download.", .Fill, .Hug, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }
+    }
+    if l.repo != "" { offers(d, mut v); return }
+    if !l.searched { return }
+    if l.repos.is_empty() {
+        if l.find_fault == "" && !l.searching { empty(mut v, "Nothing found", "Try fewer or other words.") }
+        return
+    }
+    let box = panel(mut v)
+    v.col("repos", ui.Box { gap: 9.0, style: box }) { mut v =>
+        for i in 0..l.repos.len() {
+            let r = l.repos[i]
+            v.row_at("repo", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                cell(mut v, "id", r.id, .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                if r.gated { ui.kit.badge(mut v, "gated", "Needs sign-in", .Neutral, DARK) }
+                let right = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right), color: .Some(t.muted) })
+                cell(mut v, "count", "${count_text(r.downloads.to_i64())} downloads", .Fixed(130.0), right)
+                button(mut v, "open", "See files", .Ghost, false, .Library(.Open(r.id.clone())))
+            }
+        }
+    }
+}
+
+priv fn offers(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let l = d.library
+    let st = panel(mut v)
+    v.col("offers", ui.Box { gap: 11.0, style: st }) { mut v =>
+        v.row("title", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.text("repo", l.repo, ink(mut v, 14.0, ui.FACE_SEMIBOLD, t.text))
+            v.space()
+            button(mut v, "back", "Back to results", .Ghost, false, .Library(.Back))
+        }
+        if l.opening { return }
+        if l.offers.is_empty() {
+            if l.find_fault == "" { v.text("none", "There are no GGUF files in it.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)) }
+            return
+        }
+        if l.root == "" { v.text_box("where", "Set the models folder under \"On this computer\" to download.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, amber())) }
+        for i in 0..l.offers.len() {
+            let o = l.offers[i]
+            v.row_at("offer", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.row("what", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("name", if o.quant == "" { o.name } else { o.quant }, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                    if o.kind != .Model { ui.kit.badge(mut v, "kind", kind_name(o.kind), .Neutral, DARK) }
+                    if o.kind == .Model {
+                        let (words, color) = offer_fit(d, o)
+                        v.text("fit", words, ink(mut v, 11.5, ui.FACE_REGULAR, color))
+                    }
+                }
+                let right = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right), color: .Some(t.muted) })
+                cell(mut v, "size", size_text(o.size), .Fixed(80.0), right)
+                if l.has(o) { button(mut v, "get", "On disk", .Ghost, true, .Library(.Get(i))) }
+                else if l.move_of(o.files[0].group()) is .Some(_) { button(mut v, "get", "Downloading", .Ghost, true, .Library(.Get(i))) }
+                else { button(mut v, "get", "Download", .Secondary, l.root == "" || o.missing > 0, .Library(.Get(i))) }
+            }
+        }
+        v.text_box("hint", "Whether a model fits is an estimate for the whole card with nothing else on it, before any vision file or drafter. Files go into a folder named after the model.", .Fill, .Hug, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
+    }
+}
+
+priv fn offer_fit(d: Deck, o: Offer) -> (str, ui.Color) {
+    let t = theme()
+    if o.missing > 0 { return ("${plural(o.missing, "part is", "parts are")} missing", rose()) }
+    if o.shape is .Some(s) && s.table { return ("Part of this model stays off the card, so its size doesn't tell whether it fits", t.muted) }
+    let fit = fit_of(o.size, o.shape, d.card_bytes())
+    (fit.text(), fit_color(fit))
+}

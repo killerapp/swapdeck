@@ -96,6 +96,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                     .Models => conf_page(d, mut v)
                     .Analytics => analytics_page(d, mut v)
                     .Activity => activity_page(d, mut v)
+                    .Library => library_page(d, mut v)
                     .Logs => logs_page(d, mut v)
                     .Settings => settings_page(d, mut v)
                 }
@@ -172,6 +173,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
             ("Models", .Models)
             ("Analytics", .Analytics)
             ("Activity", .Activity)
+            ("Library", .Library)
             ("Logs", .Logs)
             ("Settings", .Settings)
         ]

@@ -3,7 +3,7 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Models, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Models, Analytics, Activity, Library, Logs, Settings }
 
 pub enum Link {
     Connecting
@@ -22,7 +22,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Leave }
+pub enum Step { Ask(Job), Forget, Library(HubJob), Leave }
 
 /// What the person did.
 pub enum Msg {
@@ -54,6 +54,7 @@ pub enum Msg {
     Forget
     /// Turn the overlay on or off.
     Overlay
+    Library(LibraryMsg)
     /// Something on the page where models are set up.
     Conf(ConfMsg)
     Connect(ConnectMsg)
@@ -140,6 +141,7 @@ pub struct Deck {
     pub torn: bool = false
     pub keep_changed: bool = false
     pub forget: bool = false
+    pub library: Library = Library {}
     /// llama-swap's config file, and the edits to it.
     pub conf: Conf = Conf {}
     /// The "Connect an app" panel.
@@ -224,8 +226,9 @@ pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
         .Open(p) => {
             // The file may have changed since it was last looked at.
-            if p == .Models && d.conf.file != "" { d.conf.wish = .Read }
+            if (p == .Models || p == .Library) && d.conf.file != "" { d.conf.wish = .Read }
             d.page = p
+            if p == .Library { d.scan_library() }
         }
         .Conf(m) => on_conf(mut d, move m)
         .Load(id) => d.send(.Load(id))
@@ -311,6 +314,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 match q.step {
                     .Ask(job) => d.send(job.clone())
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
+                    .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
                 }
             }
@@ -337,6 +341,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.usage_stale = true
         }
         .Overlay => d.overlay_flip = true
+        .Library(m) => on_library(mut d, move m)
         .Connect(m) => on_connect(mut d.connect, move m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"

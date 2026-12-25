@@ -650,6 +650,9 @@ static ULONGLONG card_used(HANDLE process, BOOL lent) {
     return used;
 }
 
+/* The card's own memory in MiB, or 0 without a card. */
+int32_t sd_overlay_card_size(void) { find_card(); return (int32_t)(s_card_memory >> 20); }
+
 static unsigned long long ticks(FILETIME t) { return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime; }
 
 /* Card busy %, °C, memory used and total in MiB, then CPU busy %. -1 for what can't be read. */
@@ -790,6 +793,7 @@ void sd_overlay_show(const uint8_t *text, size_t len) { (void)text; (void)len; }
 int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) { (void)wait_ms; (void)place; (void)len; return SD_CLOSED; }
 int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
+int32_t sd_overlay_card_size(void) { return 0; }
 int32_t sd_overlay_lent_memory(uint32_t pid) { (void)pid; return 0; }
 void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len; }
 int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }

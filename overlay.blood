@@ -23,6 +23,8 @@ pub extern service Strip {
     fn programs(mut out: [u8]) -> i32 = "sd_overlay_programs"
     /// MiB of the card's own memory that a process holds.
     fn card_memory(pid: u32) -> i32 = "sd_overlay_card_memory"
+    /// MiB of memory the card has.
+    fn card_size() -> i32 = "sd_overlay_card_size"
     /// MiB of the computer's memory that the card uses for a process.
     fn lent_memory(pid: u32) -> i32 = "sd_overlay_lent_memory"
     /// Puts the logo on the main window. 0 until the window is there.
