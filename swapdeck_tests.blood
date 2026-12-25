@@ -78,10 +78,16 @@ test "losing the server clears what was shown" {
     assert !d.is_live() && d.models.is_empty() && d.flights.is_empty() && !d.pause.all
 }
 
-test "hides unlisted models until they run" {
+test "keeps unlisted models apart until they run" {
     let d = live()
     hear(mut d, .Told(.Models([Model { id: "x", state: "stopped", unlisted: true }, Model { id: "y", state: "ready", unlisted: true }])))
-    assert d.models.len() == 1 && d.models[0].id == "y"
+    assert d.models.len() == 1 && d.models[0].id == "y" && d.hidden.len() == 1 && d.hidden[0].id == "x"
+    on(mut d, .Load("x"))
+    assert d.is_busy(.Load("x"))
+    hear(mut d, .Told(.Models([Model { id: "x", state: "ready", unlisted: true }])))
+    assert d.models[0].id == "x" && d.hidden.is_empty()
+    hear(mut d, .Down { why: "gone", denied: false })
+    assert d.models.is_empty() && d.hidden.is_empty()
 }
 
 test "held logs wait" {

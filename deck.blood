@@ -25,7 +25,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order) }
+pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order), Drop(Build) }
 
 /// What the person did.
 pub enum Msg {
@@ -52,6 +52,8 @@ pub enum Msg {
     HideFault
     LogsFrom(u64)
     HoldLogs
+    /// Show the models the config leaves off its list, or put them away.
+    ShowHidden
     EditUrl(ui.FieldChange)
     EditKeyFile(ui.FieldChange)
     Save
@@ -79,6 +81,9 @@ pub struct Deck {
     pub computer: str = ""
     pub here: bool = false
     pub models: Vec<Model> = []
+    /// Models the config leaves off its list and that aren't loaded, and whether to show them.
+    pub hidden: Vec<Model> = []
+    pub show_hidden: bool = false
     pub engines: Vec<Engine> = []
     pub builds: Builds = Builds {}
     pub cards: Vec<Card> = []
@@ -183,7 +188,7 @@ pub fn Deck.reset(mut d: Deck) {
     d.link = .Connecting
     d.saved = []; d.seen = Set.new(); d.unsaved = []
     d.timed_from = 0; d.timed = false
-    d.engines = []; d.models = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
+    d.engines = []; d.models = []; d.hidden = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
     d.pause = Pause {}
     d.paused_here = false
     d.paused_models_here = []
@@ -342,6 +347,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
+                    .Drop(x) => d.builds.drop = .Some(x.clone())
                     .Fetch(o) => { d.builds.haul = .Some(Haul { number: o.number, got: 0, total: o.size() }); d.builds.order = .Some(o.clone()) }
                 }
             }
@@ -349,6 +355,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .No => d.ask = .None
         .HideFault => d.fault = ""
         .LogsFrom(n) => d.logs_from = n
+        .ShowHidden => d.show_hidden = !d.show_hidden
         .HoldLogs => {
             d.hold = !d.hold
             if !d.hold {
@@ -415,6 +422,7 @@ pub fn hear(mut d: Deck, move news: News) {
             // It may come back with other settings.
             d.remote = Remote {}
             d.models = []
+            d.hidden = []
             d.flights = []
             d.pause = Pause {}
             d.paused_here = false
@@ -435,6 +443,7 @@ pub fn hear(mut d: Deck, move news: News) {
                 if !started.is_empty() { d.send(.FetchEngines) }
                 // A config can leave a model off its list. It still matters while it holds the card.
                 d.models = m.filter { x => !x.unlisted || x.is_up() }
+                d.hidden = m.filter { x => x.unlisted && !x.is_up() }
                 d.models_at = d.now
             }
             .Paused(p) => {

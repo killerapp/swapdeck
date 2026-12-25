@@ -1,7 +1,7 @@
 /// Settings, the command line, and the loop that joins the window to the background tasks.
 namespace swapdeck
 
-const VERSION: str = "0.9.4"
+const VERSION: str = "0.9.7"
 const USAGE: str = """
 Usage: swapdeck [--url URL] [--key-file PATH]
 
@@ -21,6 +21,8 @@ pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str 
     pub config_url: str = "", pub config_by_hand: bool = false
     /// An address the person says is this computer's.
     pub here_url: str = ""
+    /// Ask GitHub about newer builds by itself.
+    pub check_builds: bool = false
 }
 
 priv struct BadUse { why: str }
@@ -96,7 +98,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }
 
-priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone(), config_url: d.url.clone(), config_by_hand: d.conf.by_hand && d.conf.file != "", here_url: if d.here && !is_here(d.url, d.computer) { d.url.clone() } else { "" } } }
+priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone(), config_url: d.url.clone(), config_by_hand: d.conf.by_hand && d.conf.file != "", here_url: if d.here && !is_here(d.url, d.computer) { d.url.clone() } else { "" }, check_builds: d.builds.auto } }
 
 /// The key to send (Windows editors can put a byte order mark in front), and why there isn't one if the file can't be read.
 pub fn read_key(file: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
@@ -186,8 +188,14 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             if why != "" { d.fault = why }
         }
         if hub.turn(mut d) { changed = true }
+        d.check_builds()
         if depot.turn(mut d) { changed = true }
-        if d.page == .Engines && d.builds.refresh(d.conf.text) { changed = true }
+        if (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
+        if d.builds.auto_changed {
+            d.builds.auto_changed = false
+            let why = save_settings(dir, settings_of(d))
+            if why != "" { d.fault = why }
+        }
         if d.library.changed {
             d.library.changed = false
             let why = save_settings(dir, settings_of(d))
@@ -228,6 +236,8 @@ pub fn main() -> u8 {
         let dir = settings_dir()
         if args.contains("--overlay") {
             if Strip.supported() == 0 { std.sys.Stdio.eprintln("swapdeck: the overlay only works on Windows"); return 1 }
+            // Windows gives it a hidden console, whose helper program takes about 1 MB for nothing.
+            Strip.hush()
             return run_overlay(dir)
         }
         let picked = read_args(load_settings(dir), args) catch {
@@ -241,6 +251,7 @@ pub fn main() -> u8 {
         d.here = is_here(s.url, d.computer) || s.here_url != "" && s.here_url == s.url
         if s.config_url == "" || s.config_url == s.url { d.conf.start(s.config_file); d.conf.by_hand = s.config_by_hand }
         d.library.use_folder(s.models_folder)
+        d.builds.auto = s.check_builds
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0
         // It was left on, so bring it back.
