@@ -1,0 +1,130 @@
+namespace swapdeck
+
+test "ssh is told to ask nothing and to give up without the port" {
+    let s = Server { ssh: "me@box", url: "http://127.0.0.1:8080/swap" }
+    let t = s.tunnel("ssh")
+    let a = t.args(4000)
+    let line = std.text.join(a, " ")
+    assert line.contains("-o BatchMode=yes") && line.contains("-o ExitOnForwardFailure=yes")
+    assert line.ends_with("-L 127.0.0.1:4000:127.0.0.1:8080 -s -- me@box sftp")
+    // Whether to trust a computer is the person's to say, in their own ssh config.
+    assert !line.contains("StrictHostKeyChecking") && !line.contains("UserKnownHostsFile")
+    assert Server { ssh: "box", url: "http://swap" }.tunnel("ssh").swap == "swap:80"
+    assert Server { ssh: "box", url: "http://[::1]:9000" }.tunnel("ssh").swap == "[::1]:9000"
+}
+
+test "what ssh says becomes a sentence that helps" {
+    let known = ssh_fault("No ED25519 host key is known for box and you have requested strict checking.\nHost key verification failed.\r\n", "box")
+    assert known.why.contains("Run ssh box once in a terminal") && !known.again
+    let changed = ssh_fault("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.", "box")
+    assert changed.why.contains("its SSH key has changed") && !changed.again
+    // Trying a refused key over and over gets a person locked out.
+    assert !ssh_fault("me@box: Permission denied (publickey,password).", "me@box").again
+    assert !ssh_fault("ssh: Could not resolve hostname box: Name or service not known", "box").again
+    assert ssh_fault("subsystem request failed on channel 0", "box").why.contains("SFTP")
+    assert ssh_fault("ssh: connect to host box port 22: Connection refused", "box").again
+    assert ssh_fault("ssh: connect to host box port 22: Connection timed out", "box").again
+    assert ssh_fault("", "box").again
+}
+
+test "nothing is sent before ssh holds the port" {
+    let door = std.sync.Atomic.new(0u64)
+    let to = Target { url: "http://127.0.0.1:8080/swap/a", key: "k", ssh: true }
+    assert to.through(door) is .None
+    door.store(4000, .Release)
+    let .Some(t) = to.through(door) else { assert false; return }
+    assert t.url == "http://127.0.0.1:4000/swap/a" && t.key == "k"
+    let .Some(plain) = Target { url: "https://box" }.through(door) else { assert false; return }
+    assert plain.url == "https://box"
+}
+
+test "a path is written the way its folder is" {
+    assert path_in("/home/me/models", "a.gguf") == "/home/me/models/a.gguf"
+    assert path_in("C:\\models", "a.gguf") == "C:\\models\\a.gguf"
+    assert path_in("C:/models/", "a.gguf") == "C:/models/a.gguf"
+}
+
+priv const YAML: str = "models:\n  a:\n    cmd: x -m /m/a.gguf\n"
+
+priv fn away() -> Deck {
+    let d = Deck { computer: "" }
+    d.servers = [Server {}, Server { ssh: "box", config_file: "/c/a.yaml", models_folder: "/m" }]
+    d.take_up(1)
+    d.reset()
+    d
+}
+
+/// Runs what the pages asked for on the files provided, as the task with the connection does.
+priv fn do_all(mut d: Deck, jobs: std.sync.Channel<FileJob>) needs { std.sys.Fs } {
+    d.send_files(jobs)
+    while jobs.try_recv() is .Ok(j) { hear(mut d, .Files(do_files(j))) }
+}
+
+test "files on another computer wait for the connection, then open" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/c")?
+        std.sys.write_text("/c/a.yaml", YAML)?
+        let jobs = std.sync.Channel.new<FileJob>(0)
+        defer jobs.release()
+        let d = away()
+        assert d.reach is .Opening && !d.manages()
+        do_all(mut d, jobs)
+        assert d.conf.text == ""
+        hear(mut d, .Reach(.Open))
+        assert d.manages()
+        do_all(mut d, jobs)
+        assert d.conf.is_open() && d.conf.entries.len() == 1
+        // A save keeps a copy, and stops when the file isn't what was shown.
+        d.conf.wish = .Write { text: "$YAML# b\n", at: 0 }
+        do_all(mut d, jobs)
+        assert !d.conf.saving && std.sys.Fs.read_text("/c/a.yaml")? == "$YAML# b\n"
+        let .Some(b) = d.conf.backup else { assert false; return }
+        assert std.sys.Fs.read_text(b.path)? == YAML
+        std.sys.write_text("/c/a.yaml", "$YAML# someone\n")?
+        d.conf.wish = .Write { text: "$YAML# mine\n", at: 0 }
+        do_all(mut d, jobs)
+        assert std.sys.Fs.read_text("/c/a.yaml")? == "$YAML# someone\n" && d.conf.wrong.contains("Nothing was saved")
+    }
+}
+
+test "a connection that breaks during a save leaves no doubt unsaid" {
+    let d = away()
+    hear(mut d, .Reach(.Open))
+    let news = FileJob.Conf(.Write { file: "/c/a.yaml", was: "", text: "x", at: 0 }).undone()
+    d.conf.saving = true
+    hear(mut d, .Files(move news))
+    assert !d.conf.saving && d.conf.wrong.contains("can't tell whether")
+    hear(mut d, .Reach(.Failed("Gone.")))
+    assert !d.manages() && d.link is .Down { .. }
+    // It reads the file again as soon as it can.
+    d.conf.wish = .Nothing
+    hear(mut d, .Reach(.Open))
+    assert d.conf.wish is .Read
+}
+
+test "news about another server's file is dropped" {
+    let d = away()
+    hear(mut d, .Files(.Conf(.Is(OnDisk { file: "/other.yaml", text: .Ok(YAML) }))))
+    assert d.conf.text == ""
+}
+
+test "nothing is downloaded for another computer" {
+    let d = away()
+    d.library.offers = [Offer { name: "a" }]
+    on(mut d, .Library(.Get(0)))
+    assert d.library.asks.is_empty() && d.library.fault == NOT_THERE
+}
+
+test "what SFTP says of a file" {
+    let bytes: [u8; 32] = [0, 0, 0, 15, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 232, 0, 0, 3, 233, 0, 0, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 2]
+    let r = std.bytes.Reader.new(bytes)
+    let a = read_attrs(mut r) ?? Attrs {}
+    assert a.size == 0x1_0000_0000 && a.uid == 1000 && a.gid == 1001 && a.modified == 2
+    assert a.kind() is .File && a.mode & 0x1FF == 0x180
+    // Cut short.
+    let part = std.bytes.Reader.new(bytes[0..20])
+    assert read_attrs(mut part) is .None
+    let none = Packet { kind: 101, id: 1, body: [0, 0, 0, 2] }
+    assert status_fault(none, "/a") is .Some(e) && e.kind is .NotFound
+    assert status_fault(Packet { kind: 101, id: 1, body: [0, 0, 0, 0] }, "/a") is .None
+}

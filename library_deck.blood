@@ -201,7 +201,8 @@ priv fn size_of(m: Option<Item>) -> u64 { if m is .Some(x) { x.size } else { 0 }
 
 /// Where a file is, the way this system writes it.
 priv fn Library.path_of(l: Library, rel: str) -> str {
-    if l.windows { std.path.join(l.root, rel).replace("/", "\\") } else { "${l.root}/$rel" }
+    let path = path_in(l.root, rel)
+    if l.windows { path.replace("/", "\\") } else { path }
 }
 
 /// Asks before deleting a model, and says who would miss it. A loaded one can't be deleted.

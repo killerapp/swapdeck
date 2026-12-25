@@ -8,7 +8,7 @@ namespace swapdeck
 pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl", pub ssh: bool = false }
 
 /// The way in while there is one. `door` is the port `keep_ssh` holds open, or 0.
-priv fn Target.through(to: Target, door: std.sync.Atomic<u64>) -> Option<Target> {
+pub fn Target.through(to: Target, door: std.sync.Atomic<u64>) -> Option<Target> {
     if !to.ssh { return .Some(Target { url: to.url.clone(), key: to.key.clone(), tool: to.tool.clone() }) }
     let port = door.load(.Acquire)
     if port == 0 { return .None }

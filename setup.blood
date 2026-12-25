@@ -523,6 +523,14 @@ pub fn ConfJob.undone(j: ConfJob, why: str) -> ConfNews {
     }
 }
 
+/// The connection a job went through is gone, and its news with it.
+pub fn Conf.give_up(mut c: Conf) {
+    if c.saving { c.wrong = "The connection ended during the save. This is the file as it is now." }
+    if c.saving || c.reading { c.wish = .Read }
+    c.saving = false
+    c.reading = false
+}
+
 /// The job the page asked for, once.
 pub fn Conf.job(mut c: Conf) -> Option<ConfJob> {
     if c.saving || c.file == "" { return .None }

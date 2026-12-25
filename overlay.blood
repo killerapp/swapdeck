@@ -312,6 +312,8 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
     let d = Deck.start(s.url, s.key_file)
     let r: [i32; 5] = [-1, -1, -1, -1, -1]
     d.me = "The overlay"
+    d.ssh = s.ssh.clone()
+    if d.ssh != "" { d.reach = .Opening }
     d.skim = true
     d.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     let side = Side {}

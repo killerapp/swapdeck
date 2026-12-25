@@ -28,7 +28,7 @@ pub fn Deck.waiting(d: Deck) -> Vec<Waiting> {
     for f in d.flights { if !d.is_waiting(f) && !busy.contains(f.model) && d.model_for(f) is .Some(_) { busy.push(f.model.clone()) } }
     let moving = d.models.filter { m => m.state == "starting" || m.state == "stopping" }
     // Without the config file, or with another scheduler, the order may be one swapdeck doesn't know of.
-    let sure = d.here && d.conf.is_open() && d.conf.scheduler == "fifo"
+    let sure = d.manages() && d.conf.is_open() && d.conf.scheduler == "fifo"
     let out: Vec<Waiting> = []
     let turn: u64 = 0
     while !left.is_empty() {

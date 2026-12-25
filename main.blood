@@ -220,7 +220,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         write_history(mut d, dir)
         if d.find_conf() { changed = true }
         if d.ssh != "" { d.send_files(files) } else if turn_file(mut d) { changed = true }
-        if (d.page == .Library || d.page == .Engines) && d.suggest_folder() { changed = true }
+        if (d.page == .Library || d.page == .Engines || d.page == .Server) && d.suggest_folder() { changed = true }
         if d.conf.file_changed || d.here_changed || d.servers_changed {
             d.servers_changed = false
             d.conf.file_changed = false
@@ -232,7 +232,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         d.check_builds()
         if depot.turn(mut d) { changed = true }
         if d.builds.models != d.library.root { d.builds.models = d.library.root.clone(); d.builds.look = true }
-        if d.ssh == "" && (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
+        if d.ssh == "" && (d.page == .Engines || d.page == .Server || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
         if d.builds.auto_changed {
             d.builds.auto_changed = false
             let why = save_settings(dir, settings_of(d))

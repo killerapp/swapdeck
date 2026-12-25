@@ -171,7 +171,7 @@ pub fn swaps_in_proc() -> Vec<(str, str, str)> needs { std.sys.Fs } {
 /// Opens the config file of the llama-swap this window is connected to, on the first look at Models after
 /// each connection: it may have been started with another file since. A file the person chose stays.
 pub fn Deck.find_conf(mut d: Deck) -> bool needs { Strip, std.sys.Fs } {
-    if d.conf.sought || d.conf.by_hand || !d.here || !d.page.is_models() || !d.is_live() { return false }
+    if d.conf.sought || d.conf.by_hand || !d.here || !d.page.shows_files() || !d.is_live() { return false }
     d.conf.sought = true
     d.adopt_conf(find_config(d.url))
 }

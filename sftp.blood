@@ -55,13 +55,13 @@ pub struct Wire {
 }
 
 /// One answer: what kind it is, which question it is to, and the rest.
-priv struct Packet { kind: u8, id: u32, body: Vec<u8> }
+struct Packet { kind: u8, id: u32, body: Vec<u8> }
 
 /// What SFTP tells of a file.
 @derive(Copy, std.Eq)
-priv struct Attrs { size: u64 = 0, uid: u32 = 0, gid: u32 = 0, owned: bool = false, mode: u32 = 0, modified: i64 = 0 }
+struct Attrs { size: u64 = 0, uid: u32 = 0, gid: u32 = 0, owned: bool = false, mode: u32 = 0, modified: i64 = 0 }
 
-priv fn Attrs.kind(a: Attrs) -> std.sys.FileKind {
+fn Attrs.kind(a: Attrs) -> std.sys.FileKind {
     match a.mode & 0xF000 { 0x8000 => .File, 0x4000 => .Dir, 0xA000 => .Symlink, _ => .Other }
 }
 
@@ -69,7 +69,7 @@ priv fn Attrs.stat(a: Attrs) -> std.sys.Stat {
     std.sys.Stat { kind: a.kind(), len: a.size, modified: std.time.Timestamp { ns: a.modified * 1_000_000_000 }, inode: 0, mode: (a.mode & 0xFFFF).to_u16() }
 }
 
-priv fn read_attrs(mut r: std.bytes.Reader) -> Option<Attrs> {
+fn read_attrs(mut r: std.bytes.Reader) -> Option<Attrs> {
     let a = Attrs {}
     let has = r.u32_be()?
     if has & 1 != 0 { a.size = r.u64_be()? }
@@ -96,7 +96,7 @@ priv fn std.bytes.Bytes.push_text(mut b: std.bytes.Bytes, text: [u8]) {
 priv fn gone(path: str) -> std.sys.IoError { std.sys.io(.BrokenPipe, path) }
 
 /// The failure in a status answer, or nothing when it says all went well.
-priv fn status_fault(p: Packet, path: str) -> Option<std.sys.IoError> {
+fn status_fault(p: Packet, path: str) -> Option<std.sys.IoError> {
     let r = std.bytes.Reader.new(p.body)
     let code = r.u32_be() ?? 4
     match code {
@@ -412,8 +412,8 @@ priv fn Wire.list(mut w: Wire, dir: str) -> Vec<std.sys.DirEntry> fails { std.sy
             let leaf = std.text.from_utf8_lossy(name)
             let _ = r.text()
             let a = read_attrs(mut r) ?? break
-            // A name with a slash in it would lead somewhere else.
-            if leaf != "." && leaf != ".." && !leaf.contains("/") { out.push(std.sys.DirEntry { name: leaf, kind: a.kind() }) }
+            // A name with a slash in it would lead somewhere else. So would one with a backslash, from Windows.
+            if leaf != "." && leaf != ".." && !leaf.contains("/") && !leaf.contains("\\") { out.push(std.sys.DirEntry { name: leaf, kind: a.kind() }) }
         }
     }
     let _ = w.ask(CLOSE, b.view_of(), STATUS, dir)?
