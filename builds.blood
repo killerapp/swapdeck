@@ -52,6 +52,10 @@ pub enum BuildsMsg {
     /// Ask whether to fetch the newest build of this kind.
     Get(str)
     StopGet
+    /// Ask whether to delete the build in this folder.
+    Drop(str)
+    /// Turn the check that needs no press on or off.
+    Auto
 }
 
 /// Everything the page about engines keeps.
@@ -77,7 +81,25 @@ pub struct Builds {
     /// The fetch under way, and how the last one ended.
     pub haul: Option<Haul> = .None
     pub told: str = ""
+    /// The number of the build that was fetched last, or 0.
+    pub arrived: u64 = 0
+    /// For `main`: delete this build.
+    pub drop: Option<Build> = .None
+    /// Ask GitHub once when the pages about models are first opened. Off until the person turns it on.
+    pub auto: bool = false
+    /// `auto` changed, so the settings need saving.
+    pub auto_changed: bool = false
 }
+
+/// Asks GitHub by itself, once, when the pages about models are looked at and the person wants that.
+pub fn Deck.check_builds(mut d: Deck) {
+    if !d.builds.auto || !(d.builds.newest is .Unasked) || !d.here || !d.page.is_models() { return }
+    d.builds.newest = .Asking
+    d.builds.ask = true
+}
+
+/// Whether there is something to do for the page while another one is open.
+pub fn Builds.is_due(b: Builds) -> bool { b.newest is .Known(_) || b.drop is .Some(_) }
 
 /// `7` for `b7` standing by itself in `text`, with four digits at least: build numbers have been
 /// that long since 2023, and shorter ones are other things. 0 when there is none.
@@ -208,6 +230,10 @@ pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
         b.plans = read_plans(text) catch { CantEdit { why } => { b.broken = why; [] } }
         b.look = true
     }
+    if std.mem.take(mut b.drop) is .Some(x) {
+        b.told = if b.broken != "" { "Nothing was removed: swapdeck can't read llama-swap's config" } else if b.users(x).is_empty() { remove_build(x.dir) } else { "Nothing was removed: a model uses it now" }
+        b.look = true
+    }
     if !b.look { return false }
     b.look = false
     b.found = find_builds(b.plans)
@@ -220,6 +246,30 @@ pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
     true
 }
 
+/// What a llama.cpp release is made of. A folder with anything else in it isn't swapdeck's to delete.
+priv const PARTS: [str; 7] = [".exe", ".dll", ".lib", ".so", ".metal", ".txt", ".md"]
+
+priv fn is_part(file: str) -> bool {
+    let n = std.text.lower(file)
+    if n.starts_with("license") || n.contains(".so.") || !n.contains(".") { return true }
+    for p in PARTS { if n.ends_with(p) { return true } }
+    false
+}
+
+/// Deletes a build's folder and says how it went. It is renamed first: Windows refuses that while a
+/// program in it runs, so a build in use is never left half deleted.
+pub fn remove_build(dir: str) -> str needs { std.sys.Fs } {
+    let name = last_part(dir)
+    if look_in(dir) is .None { return "$name isn't there any more" }
+    for e in entries(dir) {
+        if !(e.kind is .File) || !is_part(e.name) { return "Nothing was removed: ${e.name} in $name isn't part of llama.cpp. Remove the folder by hand" }
+    }
+    let gone = "$dir.removed.part"
+    std.sys.Fs.rename(dir, gone) catch { std.sys.IoError { .. } => return "$name can't be removed. A program may be using it" }
+    std.sys.Fs.remove_tree(gone) catch { std.sys.IoError { .. } => return "Some of $name is left in $gone" }
+    "$name is removed"
+}
+
 pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
     match move msg {
         .Check => {
@@ -228,12 +278,24 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
             d.builds.ask = true
         }
         .Look => d.builds.look = true
+        .Auto => { d.builds.auto = !d.builds.auto; d.builds.auto_changed = true }
+        .Drop(dir) => {
+            let .Some(x) = d.builds.found.find({ x => x.dir == dir }) else { return }
+            if !d.can_drop(x) { return }
+            d.ask = .Some(Question {
+                title: "Remove ${last_part(dir)}?"
+                body: "This deletes $dir (${size_text(x.bytes)}). No model in llama-swap's config uses it, but anything else that starts it will stop working. You can't go back to it without downloading it again."
+                verb: "Remove"
+                step: .Drop(x.clone())
+            })
+        }
         .StopGet => d.builds.stop = true
         .Get(on) => {
             if d.builds.haul is .Some(_) { return }
             let .Known(list) = d.builds.newest else { return }
             let .Some(b) = newest_for(list, on, d.overlay_can) else { return }
             d.builds.told = ""
+            d.builds.arrived = 0
             match order_of(b, on, d.builds.home(on)) {
                 .Ok(o) => d.ask = .Some(o.question())
                 .Err(why) => d.builds.told = why
@@ -246,6 +308,34 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
 /// The models whose command starts `build`.
 pub fn Builds.users(b: Builds, build: Build) -> Vec<str> {
     b.plans.filter({ p => same_path(p.exe, build.exe) }).map { p => p.model.clone() }
+}
+
+/// The models that could move to `x` from another build of its kind. A model on another kind of build
+/// was probably put there on purpose, so it only moves by itself.
+pub fn Builds.movers(b: Builds, x: Build) -> Vec<str> {
+    b.plans.filter({ p => b.others(p).contains(x) && b.found.find({ y => same_path(y.exe, p.exe) }) is .Some(y) && y.on == x.on }).map { p => p.model.clone() }
+}
+
+/// Whether nothing would miss `x`: no model names it, and none still runs on it.
+pub fn Deck.can_drop(d: Deck, x: Build) -> bool {
+    d.builds.users(x).is_empty() && d.engines.find({ e => same_path(program_word(e.cmd), x.exe) }) is .None
+}
+
+/// The config with all of `models` on the llama-server at `path`. A macro is changed where every model
+/// that uses it is moving, and a model's own command otherwise.
+pub fn with_engines(text: str, models: Vec<str>, path: str) -> str fails { CantEdit } {
+    let now = text.clone()
+    for m in models {
+        if same_path(engine_path(now, m), path) { continue }
+        let shared = with_engine(now, m, path, true) catch { CantEdit { .. } => "" }
+        if shared != "" {
+            for e in entries_of(now)? {
+                if !models.contains(e.id) && engine_path(shared, e.id) != engine_path(now, e.id) { shared = ""; break }
+            }
+        }
+        now = if shared != "" { shared } else { with_engine(now, m, path, false)? }
+    }
+    now
 }
 
 // What is newest.
@@ -277,6 +367,8 @@ pub struct NewBuild {
     pub runtime: Option<ReleaseFile> = .None
     pub day: str
 }
+
+pub fn NewBuild.size(n: NewBuild) -> u64 { n.file.size + if n.runtime is .Some(r) { r.size } else { 0 } }
 
 /// The newest build for `on`, or nothing when GitHub listed none.
 pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild> {
@@ -359,7 +451,15 @@ priv fn news_line(offer: Option<NewBuild>, on: str, have: u64) -> str {
     let .Some(o) = offer else { return "$on: none of the last few releases has a file for it." }
     if have == 0 { return "$on: the newest is b${o.number}, from ${o.day}. The builds here have no number to compare." }
     if o.number <= have { return "$on: you have the newest, b$have." }
-    "$on: b${o.number} is out, from ${o.day}. The newest here is b$have."
+    "$on: b${o.number} is out, from ${o.day} (${size_text(o.size())}). The newest here is b$have."
+}
+
+/// The highest build GitHub has that is newer than what is here, or 0.
+pub fn Builds.newer(b: Builds, windows: bool) -> u64 {
+    let .Known(list) = b.newest else { return 0 }
+    let n: u64 = 0
+    for on in b.kinds() { if newest_for(list, on, windows) is .Some(o) && o.number > b.best(on) { n = std.num.max(n, o.number) } }
+    n
 }
 
 /// The build `p`'s model is running on now, when the config has named another one since.

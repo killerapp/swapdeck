@@ -25,7 +25,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order) }
+pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order), Drop(Build) }
 
 /// What the person did.
 pub enum Msg {
@@ -331,6 +331,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
                     .Leave => d.leave = true
+                    .Drop(x) => d.builds.drop = .Some(x.clone())
                     .Fetch(o) => { d.builds.haul = .Some(Haul { number: o.number, got: 0, total: o.size() }); d.builds.order = .Some(o.clone()) }
                 }
             }

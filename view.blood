@@ -251,7 +251,8 @@ priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     heading(mut v, "Models")
     v.spacer("gap", .Fixed(6.0), .Fill)
     let at = match d.page { .Models => 2, .Engines => 3, _ => if d.library.finding { 1 } else { 0 } }
-    choices(mut v, "view", ["On this computer", "Find more", "Set up", "Engines"], at, { n => .View(n) })
+    let newer = d.builds.newer(d.overlay_can)
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", if newer == 0 { "Engines" } else { "Engines · b$newer" }], at, { n => .View(n) })
 }
 
 priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {

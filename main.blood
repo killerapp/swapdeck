@@ -16,7 +16,7 @@ when there is no key file.
 """
 
 @derive(std.Json)
-pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = "" }
+pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = "", pub check_builds: bool = false }
 
 priv struct BadUse { why: str }
 
@@ -180,8 +180,14 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             if why != "" { d.fault = why }
         }
         if hub.turn(mut d) { changed = true }
+        d.check_builds()
         if depot.turn(mut d) { changed = true }
-        if d.page == .Engines && d.builds.refresh(d.conf.text) { changed = true }
+        if (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
+        if d.builds.auto_changed {
+            d.builds.auto_changed = false
+            let why = save_settings(dir, settings_of(d))
+            if why != "" { d.fault = why }
+        }
         if d.library.changed {
             d.library.changed = false
             let why = save_settings(dir, settings_of(d))
@@ -233,6 +239,7 @@ pub fn main() -> u8 {
         d.keep = s.keep_history
         d.conf.start(s.config_file)
         d.library.use_folder(s.models_folder)
+        d.builds.auto = s.check_builds
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0
         // It was left on, so bring it back.

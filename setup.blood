@@ -23,6 +23,8 @@ pub enum ConfMsg {
     AddFile { path: str, vision: str, id: str, name: str }
     /// Start `model` with the llama-server at `path`. `whole_macro` also moves the models that share its macro.
     UseEngine { model: str, path: str, whole_macro: bool }
+    /// Start all of `models` with the llama-server at `path`. `name` is what to call it.
+    UseEngines { models: Vec<str>, path: str, name: str }
     EditId(ui.FieldChange)
     EditPath(ui.FieldChange)
     EditVision(ui.FieldChange)
@@ -332,6 +334,18 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             d.conf.fill()
             let text = with_engine(d.conf.draft, model, path, whole_macro) catch { CantEdit { why } => { d.conf.wrong = why; return } }
             propose(mut d, "Change the engine of $model?", "Save", text)
+        }
+        .UseEngines { models, path, name } => {
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            let text = with_engines(d.conf.draft, models, path) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Move ${plural(models.len(), "model", "models")} to $name?", "Save", text)
+            if d.conf.review is .Some(mut r) {
+                // They move because they were asked to, not because they share a macro.
+                r.notes = r.notes.filter { n => !n.starts_with("This changes the engine of ") }
+                r.notes.insert(0, "This changes the engine of ${std.text.join(models, ", ")}.")
+            }
         }
         .EditId(x) => { let _ = d.conf.id_field.apply_change(x) }
         .EditPath(x) => { let _ = d.conf.path_field.apply_change(x) }
