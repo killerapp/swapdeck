@@ -33,6 +33,11 @@ function run($name, $url, $argv, $c, $w, $kill) {
 }
 $a = '-q','--silent','--show-error','--include','--no-buffer','--globoff','--proto','=https','--noproxy','*','--connect-timeout','5','--user-agent','swapdeck','--request','GET','--config','-','--max-time','3','--url','https://localhost:9943/api/events'
 "header = `"Authorization: Bearer $k`"`n" | & $curl @a | Select-Object -First 8; "same call by hand: curl says $LASTEXITCODE"
-$env:PROBE_URL = 'https://localhost:9943'; $env:PROBE_OUT = "$t\probe.txt"
-blood test 'swapdeck.probe curl'; Get-Content "$t\probe.txt"
+Set-Content "$dir\settings.json" (@{ url = 'https://localhost:9943'; key_file = "$t\key" } | ConvertTo-Json)
+Get-Content "$dir\settings.json"
+foreach ($a in '--overlay', "--url https://localhost:9943 --key-file $t\key") {
+  $p = Start-Process $exe $a -PassThru -RedirectStandardError "$t\se" -RedirectStandardOutput "$t\so"
+  1..6 | ForEach-Object { Start-Sleep 1; "curls now: $(@(Get-Process curl -ErrorAction SilentlyContinue).Count)" }
+  $p.Kill(); $p.WaitForExit(); "== $a"; Get-Content "$t\se", "$t\so"
+}
 exit 0
