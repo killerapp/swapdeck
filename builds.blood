@@ -5,7 +5,12 @@ namespace swapdeck
 
 /// The program a model's command starts, as llama-swap's config has it.
 @derive(std.Eq)
-pub struct Plan { pub model: str, pub exe: str }
+pub struct Plan {
+    pub model: str
+    pub exe: str
+    /// Whether it can take pictures, or nothing when the command doesn't say.
+    pub sees: Option<bool> = .None
+}
 
 /// A folder holding a llama.cpp build.
 @derive(std.Eq)
@@ -136,8 +141,9 @@ pub fn build_of(cmd: str) -> u64 { build_number(program_word(cmd)) }
 pub fn read_plans(text: str) -> Vec<Plan> fails { CantEdit } {
     let out: Vec<Plan> = []
     for e in entries_of(text)? {
-        let exe = program_word(command_of(text, e.id))
-        if exe != "" { out.push(Plan { model: e.id.clone(), exe }) }
+        let cmd = command_of(text, e.id)
+        let exe = program_word(cmd)
+        if exe != "" { out.push(Plan { model: e.id.clone(), exe, sees: sees(cmd) }) }
     }
     out
 }
