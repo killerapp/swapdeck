@@ -289,6 +289,7 @@ test "tells engines apart by the program" {
     assert engine_of("docker run --rm ghcr.io/ggml-org/llama.cpp:server -m x") == "llama.cpp"
     assert engine_of("python -m vllm.entrypoints.openai.api_server") == "vLLM"
     assert engine_of("/opt/my-engine --key secret") == "my-engine"
+    assert engine_of("# For chats.\n  # Fast.\nllama-server --port 1") == "llama.cpp" && engine_of("C:\\bin\\blama-1\\blama.exe -m x.gguf") == "blama"
     assert engine_of("") == ""
 }
 

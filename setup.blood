@@ -21,7 +21,9 @@ pub enum ConfMsg {
     Add
     /// Start a new model from files on this computer. `vision` may be empty.
     AddFile { path: str, vision: str, id: str, name: str }
-    /// Start `model` with the llama-server at `path`. `whole_macro` also moves the models that share its macro.
+    /// Add a second entry for `model` that runs on the blama at `path`.
+    TryBlama { model: str, path: str }
+    /// Start `model` with the build of its engine at `path`. `whole_macro` also moves the models that share its macro.
     UseEngine { model: str, path: str, whole_macro: bool }
     EditId(ui.FieldChange)
     EditPath(ui.FieldChange)
@@ -333,6 +335,17 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             d.conf.fill()
             let text = with_engine(d.conf.draft, model, path, whole_macro) catch { CantEdit { why } => { d.conf.wrong = why; return } }
             propose(mut d, "Change the engine of $model?", "Save", text)
+        }
+        .TryBlama { model, path } => {
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            let (text, notes) = with_blama(d.conf.draft, model, path) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Try $model on blama?", "Add", text)
+            if std.mem.replace(mut d.conf.review, .None) is .Some(r) {
+                for n in notes { r.notes.push(n.clone()) }
+                d.conf.review = .Some(r)
+            }
         }
         .EditId(x) => { let _ = d.conf.id_field.apply_change(x) }
         .EditPath(x) => { let _ = d.conf.path_field.apply_change(x) }

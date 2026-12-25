@@ -1,0 +1,87 @@
+/// blama, a small engine written in Blood: which builds of it are on disk, and trying a model on it
+/// beside llama.cpp. blama has no releases to look up, so its builds go by their folders' names.
+namespace swapdeck
+
+pub fn is_blama(path: str) -> bool { program_of(path) == "blama" }
+
+/// Lists the blama builds beside the engines in use, the one built last first. It starts none.
+pub fn find_blamas(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
+    let out: Vec<(i64, Build)> = []
+    for home in homes_of(plans) {
+        for e in entries(home) {
+            if !(e.kind is .Dir) || e.name.ends_with(".part") { continue }
+            for name in ["blama.exe", "blama"] {
+                let exe = "$home/${e.name}/$name"
+                let s = std.sys.Fs.stat(exe) catch { std.sys.IoError { .. } => continue }
+                if !(s.kind is .File) { continue }
+                out.push((s.modified.ns, Build { dir: "$home/${e.name}", exe, on: "Vulkan", bytes: s.len }))
+                break
+            }
+        }
+    }
+    out.sort_by { a, b => b.0.cmp(a.0) }
+    out.map { x => x.1.clone() }
+}
+
+/// The most of a conversation a trial makes room for. blama keeps it in full precision, which takes
+/// about four times what llama.cpp needs for it in 8 bits.
+priv const TRIAL_ROOM: u64 = 16_384
+
+/// The file with a second entry for `id`'s model, on the blama at `exe`, and what to know about it.
+/// The entry it came from stays as it is.
+pub fn with_blama(text: str, id: str, exe: str) -> (str, Vec<str>) fails { CantEdit } {
+    let all = entries_of(text)?
+    let .Some(e) = all.find({ x => x.id == id }) else { fail CantEdit { why: "There is no model called $id in the file." } }
+    let cmd = command_of(text, id)
+    let model = word_after(cmd, ["-m", "--model"])
+    if model == "" { fail CantEdit { why: "$id's command doesn't name a model file with -m, so blama can't be told which one to run." } }
+    if model.contains("-of-0") { fail CantEdit { why: "$id's model is split over several files, which blama can't read." } }
+    let twin = "$id-blama"
+    if all.find({ x => x.id == twin }) is .Some(_) { fail CantEdit { why: "There is a model called $twin already." } }
+    let room = std.num.parse_u64(e.context) catch { _ => 0 }
+    room = if room == 0 { TRIAL_ROOM } else { std.num.min(room, TRIAL_ROOM) }
+    let new: Vec<str> = [path_word(exe), "--serve \u{24}{PORT} --gpu", "-m ${path_word(model)}", "--ctx $room"]
+    let lora = word_after(cmd, ["--lora"])
+    if lora != "" { new.push("--lora ${path_word(lora)}") }
+    let drafter = word_after(cmd, ["-md", "--model-draft", "--spec-draft-model"])
+    // It is the only kind of drafter blama knows.
+    if drafter != "" && word_after(cmd, ["--spec-type"]) == "draft-dflash" { new.push("--drafter ${path_word(drafter)}") }
+    let name = if e.name == "" { id.clone() } else { e.name.clone() }
+    let out = with_entry(text, twin, "$name on blama", new)?
+    let bad = clash(entries_of(out)?)
+    if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
+    (out, ["$id stays as it is. Apps can ask for $twin to use blama.", "blama runs Llama-style models and Muse Glimmer, with text only. Another kind of model won't start."])
+}
+
+/// The models that could be tried on blama: those llama-server runs from a file, without a trial yet.
+pub fn Builds.untried(b: Builds) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in b.plans {
+        if program_of(p.exe) != "llama-server" || word_after(command_of(b.text, p.model), ["-m", "--model"]) == "" { continue }
+        let twin = "${p.model}-blama"
+        if !(b.plans.find({ x => x.model == twin }) is .Some(_)) { out.push(p.model.clone()) }
+    }
+    out
+}
+
+/// The blama builds on this computer, and the models to try on the newest. Nothing without one.
+pub fn blama_panel(d: Deck, mut v: ui.View<Msg>) {
+    let b = d.builds
+    if b.blamas.is_empty() { return }
+    let t = theme()
+    let st = panel(mut v)
+    v.col("blama", ui.Box { gap: 10.0, style: st }) { mut v =>
+        subheading(mut v, "title", "blama on this computer")
+        for i in 0..b.blamas.len() { build_row(b, b.blamas[i], i, mut v) }
+        let models = b.untried()
+        if models.is_empty() { return }
+        v.text_box("hint", "Try a model on blama, as a new entry beside the one you have:", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        for i in 0..models.len() {
+            let id = models[i].clone()
+            v.row_at("try", i, ui.Box { gap: 12.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+                cell(mut v, "model", id, .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+                button(mut v, "go", "Try on blama", .Secondary, false, .Conf(.TryBlama { model: id.clone(), path: b.blamas[0].exe.clone() }))
+            }
+        }
+    }
+}

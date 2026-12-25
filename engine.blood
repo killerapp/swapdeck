@@ -3,11 +3,12 @@
 namespace swapdeck
 
 /// How a program's file name starts, and what to call it. The longer of two that match goes first.
-priv const ENGINES: [(str, str); 13] = [
+priv const ENGINES: [(str, str); 14] = [
     ("llama-server", "llama.cpp")
     ("llama.cpp", "llama.cpp")
     ("llama_cpp", "llama.cpp")
     ("llamafile", "llamafile")
+    ("blama", "blama")
     ("koboldcpp", "KoboldCpp")
     ("vllm", "vLLM")
     ("sglang", "SGLang")
@@ -64,13 +65,19 @@ pub fn program_of(word: str) -> str {
     if name.ends_with(".exe") { name[0..name.len() - 4].clone() } else { name }
 }
 
-/// Splits at spaces outside quotes.
+/// Splits at spaces outside quotes. Like llama-swap, it skips lines that start with `#`.
 priv fn words_of(cmd: str) -> Vec<str> {
     let out: Vec<str> = []
     let word = std.bytes.Bytes.new()
     let quote: u8 = 0
+    let fresh = true
+    let note = false
     for i in 0..cmd.len() {
         let b = cmd.byte(i)
+        if b == '\n' { fresh = true; note = false }
+        else if fresh && quote == 0 && b == '#' { note = true }
+        else if b != ' ' && b != '\t' && b != '\r' { fresh = false }
+        if note { continue }
         if quote != 0 && b == quote { quote = 0 }
         else if quote == 0 && (b == '"' || b == '\'') { quote = b }
         else if quote == 0 && (b == ' ' || b == '\n' || b == '\r' || b == '\t') {

@@ -1,0 +1,75 @@
+namespace swapdeck
+
+/// A llama.cpp model with a LoRA and a drafter, and one with nothing blama could use.
+priv const TRIAL_CONFIG: str = """
+macros:
+  muse: '/llm/bin/llama.cpp-b13678/llama-server'
+  models: '/llm/models'
+models:
+  "muse":
+    name: "Muse"
+    cmd: |
+      # The drafter guesses ahead.
+      $${muse} --host 127.0.0.1 --port $${PORT}
+      -m $${models}/muse.gguf --mmproj $${models}/eyes.gguf
+      --lora $${models}/free.gguf
+      --model-draft $${models}/dflash.gguf --spec-type draft-dflash --spec-draft-n-max 15
+      -c 196608 -np 1
+    aliases: ["glimmer"]
+    ttl: 60
+
+  "hub":
+    cmd: $${muse} --port $${PORT} -hf some/model
+"""
+
+test "a trial on blama is a second entry with what blama needs" {
+    let (text, notes) = with_blama(TRIAL_CONFIG, "muse", "/llm/bin/blama-1/blama")?
+    let all = entries_of(text)?
+    assert all.map({ e => e.id.clone() }) == ["muse", "hub", "muse-blama"] && all[2].name == "Muse on blama" && all[2].engine == "blama"
+    assert command_of(text, "muse-blama") == "/llm/bin/blama-1/blama\n--serve \u{24}{PORT} --gpu\n-m /llm/models/muse.gguf\n--ctx 16384\n--lora /llm/models/free.gguf\n--drafter /llm/models/dflash.gguf\n"
+    // Nothing that was there is touched.
+    for l in diff(TRIAL_CONFIG, text) { assert l.added }
+    assert notes.len() == 2
+    let twice = try { let _ = with_blama(text, "muse", "/llm/bin/blama-1/blama")?; "" } catch { CantEdit { why } => why }
+    assert twice.contains("muse-blama already")
+    let hub = try { let _ = with_blama(TRIAL_CONFIG, "hub", "/llm/bin/blama-1/blama")?; "" } catch { CantEdit { why } => why }
+    assert hub.contains("model file")
+}
+
+test "a drafter of another kind is left out, and a short context stays short" {
+    let text = TRIAL_CONFIG.replace("draft-dflash", "draft-simple").replace("196608", "4096")
+    let (after, _) = with_blama(text, "muse", "/b/blama")?
+    let cmd = command_of(after, "muse-blama")
+    assert !cmd.contains("--drafter") && cmd.contains("--ctx 4096")
+}
+
+test "a model on blama moves between blama builds only" {
+    let (text, _) = with_blama(TRIAL_CONFIG, "muse", "/llm/bin/blama-1/blama")?
+    let next = with_engine(text, "muse-blama", "/llm/bin/blama-2/blama", false)?
+    assert engine_path(next, "muse-blama") == "/llm/bin/blama-2/blama" && diff(text, next).len() == 2
+    let why = try { let _ = with_engine(text, "muse-blama", "/llm/bin/llama.cpp-b13678/llama-server", false)?; "" } catch { CantEdit { why } => why }
+    assert why.contains("can't change its engine")
+}
+
+test "finds blama beside llama.cpp, and the models to try on it" {
+    provide { std.sys.MemFs } {
+        let put = try {
+            for (dir, file) in [("llama.cpp-b13678", "llama-server"), ("blama-1", "blama"), ("blama-2", "blama.exe"), ("llama-swap-v286", "llama-swap")] {
+                std.sys.Fs.make_dir_all("/llm/bin/$dir")?
+                std.sys.write_text("/llm/bin/$dir/$file", "12345")?
+            }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        assert put
+        let b = Builds {}
+        let _ = b.refresh(TRIAL_CONFIG)
+        assert b.found.len() == 1 && b.blamas.len() == 2 && b.untried() == ["muse"]
+        let (text, _) = with_blama(TRIAL_CONFIG, "muse", "/llm/bin/blama-1/blama")?
+        let _ = b.refresh(text)
+        assert b.untried().is_empty() && b.missing.is_empty()
+        let p = b.plans.find({ x => x.model == "muse-blama" }) ?? Plan { model: "", exe: "" }
+        assert b.others(p).map({ x => last_part(x.dir) }) == ["blama-2"]
+        let of_one = b.blamas.filter { x => x.exe == "/llm/bin/blama-1/blama" }
+        assert of_one.len() == 1 && b.users(of_one[0]) == ["muse-blama"]
+    }
+}

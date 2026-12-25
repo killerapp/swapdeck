@@ -62,6 +62,8 @@ pub struct Builds {
     /// What is wrong with the config, or nothing.
     pub broken: str = ""
     pub found: Vec<Build> = []
+    /// The blama builds, newest first.
+    pub blamas: Vec<Build> = []
     /// Programs the config names by a full path that aren't there.
     pub missing: Vec<str> = []
     /// For `main`: look at the folders again.
@@ -164,16 +166,21 @@ priv fn leading_number(text: str) -> u64 {
 
 priv const SERVERS: [str; 2] = ["llama-server.exe", "llama-server"]
 
-/// Lists the llama.cpp builds in the folders `plans` point at, and in the folders beside those,
-/// newest first. It never starts one: that could wake the graphics card.
-pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
+/// The folders that hold the folders of the engines in use.
+pub fn homes_of(plans: Vec<Plan>) -> Vec<str> {
     let homes: Vec<str> = []
     for p in plans {
         let home = folder_of(folder_of(p.exe))
         if home != "" && !(homes.find({ h => same_path(h, home) }) is .Some(_)) { homes.push(home) }
     }
+    homes
+}
+
+/// Lists the llama.cpp builds in the folders `plans` point at, and in the folders beside those,
+/// newest first. It never starts one: that could wake the graphics card.
+pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
     let out: Vec<Build> = []
-    for home in homes {
+    for home in homes_of(plans) {
         for e in entries(home) {
             // A folder ending in .part is a download that isn't finished.
             if !(e.kind is .Dir) || e.name.ends_with(".part") { continue }
@@ -185,7 +192,7 @@ pub fn find_builds(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } {
 }
 
 /// What `dir` holds. A folder that can't be read counts as empty.
-priv fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } }
+pub fn entries(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } { std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } }
 
 priv fn look_in(dir: str) -> Option<Build> needs { std.sys.Fs } {
     let files: Vec<str> = []
@@ -211,6 +218,7 @@ pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
     if !b.look { return false }
     b.look = false
     b.found = find_builds(b.plans)
+    b.blamas = find_blamas(b.plans)
     b.missing = []
     for p in b.plans {
         if !is_full_path(p.exe) || b.missing.contains(p.exe) { continue }
@@ -313,8 +321,9 @@ pub fn Builds.kinds(b: Builds) -> Vec<str> {
     out
 }
 
-/// The builds `p`'s model could use instead. Only a model that starts llama-server itself has any.
+/// The builds `p`'s model could use instead. Only a model that starts llama-server or blama itself has any.
 pub fn Builds.others(b: Builds, p: Plan) -> Vec<Build> {
+    if is_full_path(p.exe) && is_blama(p.exe) { return b.blamas.filter { x => !same_path(x.exe, p.exe) } }
     if !is_full_path(p.exe) || program_of(p.exe) != "llama-server" { return [] }
     b.found.filter { x => !same_path(x.exe, p.exe) }
 }
