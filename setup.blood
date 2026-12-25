@@ -453,7 +453,8 @@ priv fn write_file(mut d: Deck, text: str) needs { std.sys.Fs } {
     let copy = "${d.conf.file}.bak-${stamp(at)}$MARK"
     try {
         while std.sys.Fs.exists(copy)? { at += 1; copy = "${d.conf.file}.bak-${stamp(at)}$MARK" }
-        std.sys.write_text(copy, now)?
+        // The file can hold keys, so its copy stays as private as it is.
+        let _ = std.sys.Fs.copy_file_with(std.sys.Fs.resolve(d.conf.file)?, copy, std.sys.CopyOptions {})?
     } catch { _ => { d.conf.wrong = "Nothing was saved: can't make a copy of the file next to it."; return } }
     // Written through a link, so the link stays.
     let failed = try { std.sys.write_text(std.sys.Fs.resolve(d.conf.file)?, text)?; false } catch { _ => true }

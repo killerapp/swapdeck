@@ -297,33 +297,33 @@ test "asks for engines when a model starts, and remembers them" {
 
 test "says what matters on the overlay" {
     let d = live()
-    let t = strip_text(d, [92, 64, 21_900, 24_564, 5], "")
+    let t = strip_text(d, [92, 64, 21_900, 24_564, 5], Side {})
     assert t.contains("92%") && t.contains("64 °C") && t.contains("21.4") && t.contains("5%")
     // Each number has room for its widest, and so have a loaded model's words.
     assert t.contains("100%") && t.contains("100 °C") && t.contains("24.0 GB") && t.contains("888.8")
     assert short("a-model") == "a-model" && short("é".repeat(30)).ends_with("é…") && short("é".repeat(30)).len() < 45
-    assert !t.contains("\u{3}") && strip_text(d, [92, 85, 21_900, 24_564, 5], "").contains("\u{3}85")
+    assert !t.contains("\u{3}64") && strip_text(d, [92, 85, 21_900, 24_564, 5], Side {}).contains("\u{3}85")
     d.engines = [Engine { model: "a", name: "vLLM" }]
     d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
     d.rows[0].tokens.tokens_per_second = 44.0
-    let u = strip_text(d, [-1, -1, -1, -1, -1], "")
+    let u = strip_text(d, [-1, -1, -1, -1, -1], Side {})
     assert u.contains("N/A") && u.contains("vLLM") && u.contains("44.0")
     d.pause.all = true
-    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Paused")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Paused")
     hear(mut d, .Down { why: "x", denied: false })
-    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("llama-swap is off")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("llama-swap is off")
 }
 
 test "names an engine that uses the card without llama-swap" {
-    let found = engines_in("4 dwm.exe\n812 Llama-Server.exe\n99 my app.exe\n1001 koboldcpp.exe\nbad\n")
-    assert found.len() == 2 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "KoboldCpp"
+    let found = engines_in("4 dwm.exe\n812 Llama-Server.exe\n99 my app.exe\n1001 koboldcpp.exe\nbad\n", [Engine { model: "a", name: "my app" }])
+    assert found.len() == 3 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "my app" && found[2].1 == "KoboldCpp"
     let d = live()
     d.models = [model("a", "stopped")]
     // Nothing loaded, so no room is held.
-    assert strip_text(d, [0, 0, 0, 0, 0], "").contains("Ready\u{14}")
-    assert strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside llama-swap")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Ready\u{14}")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side { other: "vLLM" }).contains("outside llama-swap")
     d.models = [model("a", "ready")]
-    assert !strip_text(d, [0, 0, 0, 0, 0], "vLLM").contains("outside")
+    assert !strip_text(d, [0, 0, 0, 0, 0], Side { other: "vLLM" }).contains("outside")
 }
 
 priv fn logged(mut d: Deck, line: str) { hear(mut d, .Told(.Log(LogText { source: "proxy", data: "$line\n" }))) }
@@ -373,4 +373,140 @@ test "a pause that ended before its answer came is not this window's" {
     d.out = []
     on(mut d, .Resume)
     assert d.out.is_empty() && d.ask is .Some(_)
+}
+
+/// The overlay's side of a running llama-swap, with a pause it was asked for `s` seconds ago at 1,000.
+priv fn paused_for(mut d: Deck, mut h: Hold, s: i64) {
+    hear(mut d, .Told(.Paused(Pause {})))
+    d.wall = 1_000
+    h.asked = s
+    on(mut d, .Pause)
+    assert !h.step(mut d) && h.asked == s
+    logged(mut d, "[INFO] inference paused")
+    hear(mut d, .Done { job: .Pause, fault: .None })
+    // The answer is here before the news.
+    assert h.step(mut d) && h.until == 1_000 + s
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    d.out = []
+}
+
+test "a timed pause ends by itself, once" {
+    let d = live()
+    let h = Hold {}
+    paused_for(mut d, mut h, 1_800)
+    d.wall = 2_799
+    assert !h.step(mut d) && d.out.is_empty()
+    assert strip_text(d, [0, 0, 0, 0, 0], Side { hold: Hold { until: h.until } }).contains("Paused, 1 min left")
+    d.wall = 2_800
+    let _ = h.step(mut d)
+    assert d.out == [.Resume]
+    hear(mut d, .Done { job: .Resume, fault: .Some("gone") })
+    d.out = []
+    let _ = h.step(mut d)
+    assert d.out.is_empty() && h.until == 2_800
+    logged(mut d, "[INFO] inference resumed")
+    hear(mut d, .Told(.Paused(Pause {})))
+    assert h.step(mut d) && h.until == 0
+}
+
+test "a timed pause that something else joined stays" {
+    let d = live()
+    let h = Hold {}
+    paused_for(mut d, mut h, 60)
+    logged(mut d, "[INFO] inference paused")
+    assert !strip_text(d, [0, 0, 0, 0, 0], Side { hold: Hold { until: h.until } }).contains("1 min left")
+    d.wall = 5_000
+    let _ = h.step(mut d)
+    assert d.out.is_empty()
+    assert strip_text(d, [0, 0, 0, 0, 0], Side { hold: Hold { until: h.until } }).contains("time is up")
+    // Resuming by hand asks, as in the window.
+    on(mut d, .Resume)
+    assert d.out.is_empty() && d.ask is .Some(_)
+}
+
+test "a pause the overlay can't vouch for never ends by itself" {
+    // The log says nothing about pauses.
+    let d = live()
+    let h = Hold {}
+    paused_for(mut d, mut h, 60)
+    d.pauses = []
+    d.wall = 5_000
+    let _ = h.step(mut d)
+    assert d.out.is_empty()
+    // The overlay was closed before time was up and has opened again.
+    let e = live()
+    let g = Hold { until: 1_060 }
+    e.wall = 5_000
+    assert !g.step(mut e) && g.until == 1_060
+    logged(mut e, "[INFO] inference paused")
+    hear(mut e, .Told(.Paused(Pause { all: true })))
+    assert !g.step(mut e) && e.out.is_empty()
+}
+
+test "no timer without a pause" {
+    let d = live()
+    let h = Hold { asked: 60 }
+    d.flights = [flight("1", "a")]
+    on(mut d, .Pause)
+    assert !h.step(mut d) && h.asked == 60
+    on(mut d, .No)
+    assert !h.step(mut d) && h.asked == 0 && h.until == 0
+    h.asked = 60
+    d.flights = []
+    on(mut d, .Pause)
+    hear(mut d, .Done { job: .Pause, fault: .Some("no") })
+    assert !h.step(mut d) && h.until == 0
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Pausing failed\u{14}")
+}
+
+priv fn no(id: u64) -> Row { Row { id, error_msg: "all inference is paused" } }
+
+test "counts who a pause turned away" {
+    let d = live()
+    let h = Hold {}
+    d.pause.all = true
+    h.count(d, [no(4)])
+    assert h.refused == 0
+    h.count(d, [no(6), Row { id: 5 }, no(4)])
+    assert h.refused == 1
+    h.count(d, [no(7), no(6)])
+    assert h.refused == 2
+    d.pause.all = false
+    let _ = h.step(mut d)
+    assert h.refused == 0
+}
+
+priv fn text(d: Deck, side: Side) -> str {
+    let all = ""
+    for (line, _) in menu_of(d, side) { all = "$all$line|" }
+    all
+}
+
+test "the overlay's menu follows llama-swap" {
+    let d = live()
+    d.pause_known = true
+    assert text(d, Side {}) == "Pause everything|\tUntil I resume|\tFor 30 minutes|\tFor 1 hour|\tFor 2 hours|Unload a|"
+    on(mut d, .Unload("a"))
+    assert text(d, Side { spilled: 3_300 }).ends_with("|!Unloading a|!3.2 GB didn't fit on the card. It's in RAM, which is slower|")
+    d.pause.all = true
+    d.models = []
+    d.wall = 0
+    assert text(d, Side { hold: Hold { until: 1_800 } }) == "Resume|!Set to end at 00:30, but it won't by itself|"
+    hear(mut d, .Down { why: "x", denied: false })
+    assert text(d, Side {}) == "!llama-swap can't be reached|"
+}
+
+test "warns of memory that didn't fit on the card" {
+    let d = live()
+    let t = strip_text(d, [0, 0, 24_000, 24_564, 0], Side { spilled: 3_300 })
+    assert t.contains("3.2 GB in RAM")
+    // There was room for it all along.
+    assert strip_text(d, [0, 0, 24_000, 24_564, 0], Side {}).contains("87.9 GB in RAM")
+}
+
+test "the overlay keeps no log lines" {
+    let d = live()
+    d.skim = true
+    logged(mut d, "[INFO] inference paused")
+    assert d.logs.is_empty() && d.pauses == [""]
 }

@@ -161,7 +161,10 @@ pub fn conf_review(r: Review, mut v: ui.View<Msg>) {
             v.key(.Escape, ui.Mods {}, .Conf(.No))
             v.text("title", r.title, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
             let well = v.style(ui.Style { bg: .Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 8.0) })
-            let tall = std.num.min(r.lines.len(), 14).to_f32() * 18.0 + 16.0
+            // Long commands wrap, so nothing that changes is out of sight. About 88 letters fit on a line.
+            let rows: u64 = 0
+            for l in r.lines { rows += l.text.len() / 88 + 1 }
+            let tall = std.num.min(rows, 16).to_f32() * 18.0 + 16.0
             v.scroll("lines", ui.Box { h: .Fixed(tall), style: well }) { mut v =>
                 for i in 0..r.lines.len() {
                     let l = r.lines[i]
@@ -170,7 +173,7 @@ pub fn conf_review(r: Review, mut v: ui.View<Msg>) {
                         let mono = ink(mut v, 11.5, ui.FACE_MONO, color)
                         v.text_box("at", "${l.at}", .Fixed(34.0), .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
                         v.text_box("sign", if l.added { "+" } else { "-" }, .Fixed(10.0), .Fixed(18.0), mono)
-                        cell(mut v, "text", l.text, .Fill, mono)
+                        v.text_box("text", l.text, .Fill, .Hug, mono)
                     }
                 }
             }
