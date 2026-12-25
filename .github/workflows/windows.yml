@@ -36,11 +36,19 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(LIB|INCLUDE|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' } | ForEach-Object { $_ >> $env:GITHUB_ENV }
       - run: blood pkg fetch
+      - run: blood test
       - run: blood build swapdeck.main -o swapdeck.exe
       - run: .\win\icon.ps1 swapdeck.exe
       - run: .\swapdeck.exe --version
-      - run: .\win\probe.ps1
-        timeout-minutes: 8
+      - name: Check that the icon is in it
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $icon = [Drawing.Icon]::ExtractAssociatedIcon("$PWD\swapdeck.exe").ToBitmap()
+          $blue = 0
+          for ($x = 0; $x -lt $icon.Width; $x++) { for ($y = 0; $y -lt $icon.Height; $y++) {
+            $c = $icon.GetPixel($x, $y); if ($c.B -gt 200 -and $c.R -lt 100) { $blue++ }
+          } }
+          if ($blue -lt 20) { throw "swapdeck.exe doesn't have its icon" }
       - name: Pack it with the licences
         run: |
           $ErrorActionPreference = 'Stop'
