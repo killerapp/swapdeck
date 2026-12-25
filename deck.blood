@@ -22,7 +22,7 @@ pub enum Measure { Written, Read, Requests, Speed, Time }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget, Library(HubJob) }
+pub enum Step { Ask(Job), Forget, Library(HubJob), Leave }
 
 /// What the person did.
 pub enum Msg {
@@ -122,6 +122,12 @@ pub struct Deck {
     pub overlay_can: bool = false
     pub overlay: bool = false
     pub overlay_flip: bool = false
+    /// What questions call the part of swapdeck that asks them.
+    pub me: str = "This window"
+    /// Log lines are only read for pauses, not kept.
+    pub skim: bool = false
+    /// The overlay may close although its pause won't end by itself then.
+    pub leave: bool = false
     /// swapdeck keeps its own usage history. Off until the person turns it on.
     pub keep: bool = false
     pub saved: Vec<Saved> = []
@@ -189,7 +195,7 @@ pub fn Deck.is_paused(d: Deck, model: str) -> bool { d.pause.all || d.pause.mode
 
 pub fn Deck.is_busy(d: Deck, job: Job) -> bool { d.busy.contains(job) }
 
-priv fn Deck.send(mut d: Deck, move job: Job) {
+fn Deck.send(mut d: Deck, move job: Job) {
     if job.is_fetch() {
         if d.out.contains(job) { return }
     } else {
@@ -262,7 +268,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if d.paused_here && !joined { d.send(.Resume); return }
             d.ask = .Some(Question {
                 title: "Resume llama-swap?"
-                body: "${if d.paused_here { "Something else has paused it too." } else { "This window didn't start the pause." }} Another program may be using the graphics card and counting on it staying free."
+                body: "${if d.paused_here { "Something else has paused it too." } else { "${d.me} didn't start the pause." }} Another program may be using the graphics card and counting on it staying free."
                 verb: "Resume"
                 step: .Ask(.Resume)
             })
@@ -272,7 +278,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if here && !d.pause_joined(id) { d.send(.ResumeModel(id)); return }
             d.ask = .Some(Question {
                 title: "Resume $id?"
-                body: "${if here { "Something else has paused it too, and" } else { "This window didn't pause it. Something else" }} may be counting on it staying unloaded."
+                body: "${if here { "Something else has paused it too, and" } else { "${d.me} didn't pause it. Something else" }} may be counting on it staying unloaded."
                 verb: "Resume"
                 step: .Ask(.ResumeModel(id))
             })
@@ -309,6 +315,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                     .Ask(job) => d.send(job.clone())
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
                     .Library(job) => d.library.out.push(job.clone())
+                    .Leave => d.leave = true
                 }
             }
         }
@@ -403,7 +410,8 @@ pub fn hear(mut d: Deck, move news: News) {
             .Finished => { d.send(.FetchRows); d.usage_stale = true }
             .Log(l) => {
                 if l.source == "proxy" { for line in l.data.lines() { note_pause(mut d, plain(line)); note_config(mut d, plain(line)) } }
-                if d.hold {
+                if d.skim {
+                } else if d.hold {
                     add_log(mut d.held, l)
                     trim_logs(mut d.held)
                 } else {
@@ -578,6 +586,10 @@ priv const RESUMED: str = " inference resumed"
 /// Whether more than one ask is behind the pause of `id`, or of all when it is "".
 priv fn Deck.pause_joined(d: Deck, id: str) -> bool { d.pauses.filter({ p => p == id }).len() > 1 }
 
+/// The pause of everything is this window's and nobody else's, going by llama-swap's log. Without the
+/// log there is no telling.
+pub fn Deck.pause_is_mine(d: Deck) -> bool { d.paused_here && d.pauses.filter({ p => p == "" }).len() == 1 }
+
 /// Adds a chunk of log text, one entry a line.
 priv fn add_log(mut logs: Vec<LogLine>, l: LogText) {
     for line in l.data.lines() {
@@ -662,7 +674,7 @@ pub fn span_text(ms: u64) -> str {
 /// `45 s`, `3 min`, `2 h 5 min`.
 pub fn uptime_text(ms: u64) -> str { if ms < 60_000 { "${ms / 1_000} s" } else { span_text(ms) } }
 
-priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// The time of day where the person is, from an RFC 3339 time.
 pub fn clock_text(stamp: str, zone: i64) -> str {

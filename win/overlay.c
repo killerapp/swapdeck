@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* What sd_overlay_poll says happened. */
-enum { SD_NOTHING, SD_MOVED, SD_CLOSED };
+/* What sd_overlay_poll says happened, one at a time and in this order. */
+enum { SD_NOTHING, SD_MOVED, SD_YES, SD_NO, SD_PICKED, SD_CLOSED };
 
 #ifdef _WIN32
 #include <windows.h>
@@ -21,7 +21,7 @@ typedef LONG NTSTATUS;
 static const wchar_t CLASS_NAME[] = L"swapdeck.overlay";
 
 static HWND s_wnd;
-static int s_event;
+static unsigned s_events;               /* a bit for each that poll has yet to tell */
 static int s_size = 1;                 /* 0 small, 1 medium, 2 large */
 static int s_x, s_y, s_right;          /* a top corner: the right one when s_right */
 enum { TEXT = 8192 };
@@ -37,7 +37,20 @@ static int32_t s_past[PAST];
 
 static const int FONT_PX[3] = { 15, 19, 26 };
 
-enum { MENU_OPEN = 1, MENU_SMALL, MENU_MEDIUM, MENU_LARGE, MENU_HIDE };
+enum { MENU_OPEN = 1, MENU_SMALL, MENU_MEDIUM, MENU_LARGE, MENU_HIDE, MENU_LINES = 100 };
+
+/* The menu's lines from sd_overlay_menu, and which one was picked. */
+static wchar_t s_menu[2048];
+static int s_picked;
+
+/* The question on screen: its thread, or 0, and which question it is. Answers come as ANSWER with
+ * that number, so one to a question taken away counts for nothing. */
+enum { ANSWER = WM_APP };
+static HANDLE s_asker;
+static DWORD s_asker_id;
+static WPARAM s_question;
+static int s_unask;
+static wchar_t s_words[1024];
 
 static BOOL launch(const wchar_t *args) {
     wchar_t path[1024], line[1100];
@@ -73,10 +86,28 @@ static void note_place(void) {
     s_y = r.top;
 }
 
+/* Adds s_menu's lines to `m`. */
+static void add_lines(HMENU m) {
+    static wchar_t copy[2048];
+    HMENU sub = NULL;
+    int id = MENU_LINES;
+    wcscpy(copy, s_menu);
+    for (wchar_t *line = copy, *end; (end = wcschr(line, L'\n')); line = end + 1, id++) {
+        *end = 0;
+        int inner = *line == L'\t', grey = *line == L'!';
+        const wchar_t *text = line + (inner || grey);
+        /* A line followed by inner ones opens them. */
+        if (!inner && end[1] == L'\t' && (sub = CreatePopupMenu())) { AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, text); continue; }
+        AppendMenuW(inner && sub ? sub : m, MF_STRING | (grey ? MF_GRAYED : 0), id, text);
+    }
+}
+
 static void show_menu(void) {
     HMENU m = CreatePopupMenu();
     POINT p;
     AppendMenuW(m, MF_STRING, MENU_OPEN, L"Open swapdeck");
+    if (s_menu[0]) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    add_lines(m);
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (s_size == 0 ? MF_CHECKED : 0), MENU_SMALL, L"Small");
     AppendMenuW(m, MF_STRING | (s_size == 1 ? MF_CHECKED : 0), MENU_MEDIUM, L"Medium");
@@ -92,9 +123,10 @@ static void show_menu(void) {
     if (pick >= MENU_SMALL && pick <= MENU_LARGE) {
         s_size = pick - MENU_SMALL;
         s_stale = 1;
-        s_event = SD_MOVED;
+        s_events |= 1u << SD_MOVED;
     }
-    if (pick == MENU_HIDE) s_event = SD_CLOSED;
+    if (pick == MENU_HIDE) s_events |= 1u << SD_CLOSED;
+    if (pick >= MENU_LINES) { s_picked = pick - MENU_LINES; s_events |= 1u << SD_PICKED; }
 }
 
 static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -114,14 +146,21 @@ static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_LBUTTONUP:
-        if (GetCapture() == w) { ReleaseCapture(); s_event = SD_MOVED; }
+        if (GetCapture() == w) { ReleaseCapture(); s_events |= 1u << SD_MOVED; }
         return 0;
     case WM_LBUTTONDBLCLK: open_swapdeck(); return 0;
-    case WM_RBUTTONUP: show_menu(); return 0;
+    /* Not in the middle of a drag. */
+    case WM_RBUTTONUP: if (GetCapture() != w) show_menu(); return 0;
+    case ANSWER:
+        CloseHandle(s_asker);
+        s_asker = NULL;
+        if (wp == s_question && !s_unask) s_events |= 1u << (lp == IDYES ? SD_YES : SD_NO);
+        s_unask = 0;
+        return 0;
     case WM_SETCURSOR: SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEALL)); return TRUE;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_DPICHANGED: case WM_DISPLAYCHANGE: s_stale = 1; return 0;
-    case WM_CLOSE: s_event = SD_CLOSED; return 0;
+    case WM_CLOSE: s_events |= 1u << SD_CLOSED; return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
@@ -381,17 +420,53 @@ void sd_overlay_show(const uint8_t *text, size_t len) {
     SetWindowPos(s_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+/* What the menu says between "Open swapdeck" and the sizes. See `Strip.menu`. */
+void sd_overlay_menu(const uint8_t *lines, size_t len) {
+    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)lines, (int)len, s_menu, 2047) : 0;
+    s_menu[n] = 0;
+}
+
+static DWORD WINAPI ask(void *question) {
+    int pick = MessageBoxW(NULL, s_words, L"swapdeck", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND);
+    PostMessageW(s_wnd, ANSWER, (WPARAM)question, pick);
+    return 0;
+}
+
+/* Asks on a thread of its own, so the strip goes on meanwhile. 0 if a question is still up. */
+int32_t sd_overlay_ask(const uint8_t *text, size_t len) {
+    if (s_asker) return 0;
+    s_words[MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, s_words, 1023)] = 0;
+    s_unask = 0;
+    s_asker = CreateThread(NULL, 0, ask, (void *)++s_question, 0, &s_asker_id);
+    return s_asker != NULL;
+}
+
+static BOOL CALLBACK close_question(HWND w, LPARAM unused) {
+    (void)unused;
+    PostMessageW(w, WM_COMMAND, IDNO, 0);
+    return TRUE;
+}
+
+/* Takes the question away. */
+void sd_overlay_unask(void) {
+    s_unask = 1;
+    if (s_asker) EnumThreadWindows(s_asker_id, close_question, 0);
+}
+
 /* Sleeps until there is input or `wait_ms` has passed, deals with the input, and says what happened.
- * `place` gets x, y, right and size. */
+ * `place` gets x, y, right, size and the menu's line that was picked. */
 int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) {
     MSG m;
-    MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
+    if (!s_events) MsgWaitForMultipleObjects(0, NULL, FALSE, (DWORD)wait_ms, QS_ALLINPUT);
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    /* It may not have been on screen yet the last time. */
+    if (s_asker && s_unask) EnumThreadWindows(s_asker_id, close_question, 0);
     if (s_stale && s_text[0]) s_stale = !paint();
+    if (len >= 5) place[4] = s_picked;
     if (len >= 4) { place[0] = s_x; place[1] = s_y; place[2] = s_right; place[3] = s_size; }
-    int e = s_event;
-    s_event = SD_NOTHING;
-    return e;
+    for (int e = SD_MOVED; e <= SD_CLOSED; e++)
+        if (s_events & 1u << e) { s_events &= ~(1u << e); return e; }
+    return SD_NOTHING;
 }
 
 int32_t sd_overlay_supported(void) { return 1; }
@@ -554,8 +629,9 @@ static int32_t card_busy(void) {
     return mean > 99.5 ? 100 : (int32_t)(mean + 0.5);
 }
 
-/* Bytes of the card's own memory in use, by everything or by one process. */
-static ULONGLONG card_used(HANDLE process) {
+/* Bytes of the card's own memory in use, by everything or by one process. With `lent` it is the
+ * computer's memory that the card uses. */
+static ULONGLONG card_used(HANDLE process, BOOL lent) {
     ULONGLONG used = 0;
     for (ULONG i = 0; i < s_segments; i++) {
         D3DKMT_QUERYSTATISTICS q;
@@ -563,7 +639,7 @@ static ULONGLONG card_used(HANDLE process) {
         q.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
         q.QuerySegment.SegmentId = i;
         /* An aperture is the computer's memory lent to the card. */
-        if (!statistics(&q) || q.QueryResult.SegmentInformation.Aperture) continue;
+        if (!statistics(&q) || (q.QueryResult.SegmentInformation.Aperture != 0) != (lent != 0)) continue;
         if (!process) { used += q.QueryResult.SegmentInformation.BytesResident; continue; }
         ZeroMemory(&q, sizeof q);
         q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
@@ -591,7 +667,7 @@ void sd_overlay_readings(int32_t *out, size_t len) {
         out[0] = card_busy();
         if (card_info(s_card, KMTQAITYPE_ADAPTERPERFDATA, &heat, sizeof heat) && heat.Temperature > 0)
             out[1] = (int32_t)((heat.Temperature + 5) / 10);
-        out[2] = (int32_t)(card_used(NULL) >> 20);
+        out[2] = (int32_t)(card_used(NULL, FALSE) >> 20);
         out[3] = (int32_t)(s_card_memory >> 20);
     }
     static unsigned long long last_idle, last_all;
@@ -637,15 +713,18 @@ int32_t sd_overlay_programs(uint8_t *out, size_t len) {
     return (int32_t)at;
 }
 
-/* MiB of the card's own memory that a process holds. */
-int32_t sd_overlay_card_memory(uint32_t pid) {
+static int32_t process_memory(uint32_t pid, BOOL lent) {
     find_card();
     HANDLE p = s_card ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid) : NULL;
     if (!p) return 0;
-    ULONGLONG used = card_used(p);
+    ULONGLONG used = card_used(p, lent);
     CloseHandle(p);
     return (int32_t)(used >> 20);
 }
+
+/* MiB of the card's own memory that a process holds, and of the computer's that it uses for the card. */
+int32_t sd_overlay_card_memory(uint32_t pid) { return process_memory(pid, FALSE); }
+int32_t sd_overlay_lent_memory(uint32_t pid) { return process_memory(pid, TRUE); }
 
 static HICON make_icon(int size) {
     BITMAPINFO bi;
@@ -715,6 +794,10 @@ int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) { (void)wai
 int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
 int32_t sd_overlay_card_size(void) { return 0; }
+int32_t sd_overlay_lent_memory(uint32_t pid) { (void)pid; return 0; }
+void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len; }
+int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }
+void sd_overlay_unask(void) {}
 int32_t sd_overlay_brand(void) { return 1; }
 int32_t sd_overlay_shown(void) { return 1; }
 void sd_overlay_hush(void) {}
