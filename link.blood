@@ -245,7 +245,7 @@ pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
             e => .Some((explain(e), false))
         }
         let .Some((why, denied)) = end else { return }
-        std.sys.Stdio.eprintln("PROBE $path: $why")
+        std.sys.Stdio.eprintln("PROBE $path: $why, key of ${to.key.len()}")
         if main && !std.tasks.scope_cancelled() {
             if news.send(.Down { why, denied }) is .Err(_) { return }
         }

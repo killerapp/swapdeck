@@ -33,11 +33,15 @@ function run($name, $url, $argv, $c, $w, $kill) {
 }
 $a = '-q','--silent','--show-error','--include','--no-buffer','--globoff','--proto','=https','--noproxy','*','--connect-timeout','5','--user-agent','swapdeck','--request','GET','--config','-','--max-time','3','--url','https://localhost:9943/api/events'
 "header = `"Authorization: Bearer $k`"`n" | & $curl @a | Select-Object -First 8; "same call by hand: curl says $LASTEXITCODE"
-Set-Content "$dir\settings.json" (@{ url = 'https://localhost:9943'; key_file = "$t\key" } | ConvertTo-Json)
-Get-Content "$dir\settings.json"
-foreach ($a in '--overlay', "--url https://localhost:9943 --key-file $t\key") {
+Format-Hex "$t\key"; Get-Content "$t\c.yaml"
+foreach ($u in 'http://localhost:9980', 'https://localhost:9943') { foreach ($a in '--overlay', "--url $u --key-file $t\key") {
+  Set-Content "$dir\settings.json" (@{ url = $u; key_file = "$t\key" } | ConvertTo-Json)
   $p = Start-Process $exe $a -PassThru -RedirectStandardError "$t\se" -RedirectStandardOutput "$t\so"
-  1..6 | ForEach-Object { Start-Sleep 1; "curls now: $(@(Get-Process curl -ErrorAction SilentlyContinue).Count)" }
-  $p.Kill(); $p.WaitForExit(); "== $a"; Get-Content "$t\se", "$t\so"
+  Start-Sleep 4; "curls now: $(@(Get-Process curl -ErrorAction SilentlyContinue).Count)"
+  $p.Kill(); $p.WaitForExit(); "== $u $a"; Get-Content "$t\se", "$t\so" | Select-Object -First 3
+} }
+foreach ($x in 'NUL', "$t\cfg") {
+  "header = `"Authorization: Bearer $k`"`n" | Set-Content "$t\cfg"
+  & $curl -q --silent --include --max-time 2 --config $x --url https://localhost:9943/api/events | Select-Object -First 1
 }
 exit 0
