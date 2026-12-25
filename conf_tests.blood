@@ -176,3 +176,20 @@ test "a diff shows the lines that differ" {
     ]
     assert diff("a\nb", "a\nb").is_empty()
 }
+
+test "an engine changes for one model or for all that share its macro" {
+    let two = CONF.replace("cmd: llama-server --port", "cmd: \u{24}{engine} --port")
+    let path = "C:/new builds/b13700/llama-server.exe"
+    let one = with_engine(two, "small", "C:\\new builds\\b13700\\llama-server.exe", false)?
+    assert engine_path(one, "small") == path && engine_path(one, "big") == "C:/llama/llama-server.exe"
+    assert diff(two, one).len() == 2 && lost_notes(two, one).is_empty()
+    let both = with_engine(two, "small", path, true)?
+    assert engine_path(both, "small") == path && engine_path(both, "big") == path
+    assert diff(two, both).len() == 2 && lost_notes(two, both).is_empty()
+    // A command without a macro has only itself to change.
+    assert engine_path(with_engine(CONF, "big", path, false)?, "big") == path
+    let why = try { let _ = with_engine(CONF, "big", path, true)?; "" } catch { CantEdit { why } => why }
+    assert refused(why, "through a macro")
+    let other = try { let _ = with_engine(CONF, "other", path, false)?; "" } catch { CantEdit { why } => why }
+    assert refused(other, "isn't started with llama.cpp")
+}

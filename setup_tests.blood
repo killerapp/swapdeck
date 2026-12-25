@@ -124,9 +124,9 @@ test "the page knows whether llama-swap took the file" {
     let d = live()
     d.conf.applied = .Waiting
     note_config(mut d, "[WARN] failed to reload config: models: oops")
-    assert d.conf.applied == .Waiting && d.fault.contains("models: oops")
+    assert d.conf.applied == .Refused && d.fault.contains("models: oops")
     note_config(mut d, "[INFO] configuration reloaded")
-    assert d.conf.applied == .Done
+    assert d.conf.applied == .Done && d.fault == ""
     d.conf.applied = .Waiting
     hear(mut d, .Down { why: "gone", denied: false })
     hear(mut d, .Up)
@@ -147,4 +147,21 @@ test "the warning names the clients that lose their model" {
 test "times read back as they are written" {
     for n in [1u64, 59, 60, 90, 600, 3600, 5400, 7200] { assert read_stay(stay_text(n)) == .Some(n) }
     assert read_stay("15") == .Some(900) && read_stay("2 days") == .None && read_stay("") == .None
+}
+
+test "changing a shared engine names every model it moves" {
+    provide { std.sys.MemFs } {
+        let d = opened()?
+        let two = CONF.replace("cmd: llama-server --port", "cmd: \u{24}{engine} --port")
+        std.sys.write_text("/c/config.yaml", two)?
+        d.conf.wish = .Read
+        let _ = turn_file(mut d)
+        on(mut d, .Conf(.UseEngine { model: "big", path: "C:/b2/llama-server.exe", whole_macro: true }))
+        let _ = turn_file(mut d)
+        let .Some(r) = d.conf.review else { assert false; return }
+        assert r.notes[0] == "This changes the engine of small, big, because they share it."
+        assert on_disk() == two
+        on(mut d, .Conf(.No))
+        assert !d.conf.is_edited()
+    }
 }

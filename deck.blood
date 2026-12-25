@@ -336,7 +336,8 @@ pub fn hear(mut d: Deck, move news: News) {
         .Up => {
             d.link = .Live
             // It has started since the file was saved.
-            if d.conf.applied == .Waiting { d.conf.applied = .Done }
+            if d.conf.applied == .Refused { d.fault = "" }
+            if d.conf.applied != .Unasked { d.conf.applied = .Done }
             d.send(.FetchCards)
             d.send(.FetchRows)
             d.send(.FetchGauges(0))
