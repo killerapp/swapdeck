@@ -1,0 +1,97 @@
+namespace swapdeck
+
+priv fn named(agent: str) -> App { app_of(Headers { agent: agent.clone() }) }
+
+test "names the app behind a request" {
+    assert named("claude-cli/2.1.0 (external, cli)") == App { name: "Claude Code", named: true }
+    assert named("opencode/1.2.3 ai-sdk/provider-utils/3.0") == App { name: "opencode", named: true }
+    assert named("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Cherry/1.0 Chrome/140.0 Electron/38.0 Safari/537.36").name == "Cherry"
+    assert app_of(Headers { agent: "Python/3.11 aiohttp/3.12", title: " Open WebUI " }) == App { name: "Open WebUI", named: true }
+}
+
+test "says when only the library is known" {
+    assert named("Python/3.11 aiohttp/3.12.15") == App { name: "Python (aiohttp)", named: false }
+    assert named("Python-urllib/3.12") == App { name: "Python (urllib)", named: false }
+    assert named("OpenAI/Python 2.8.0") == App { name: "Python (OpenAI library)", named: false }
+    assert named("") == App { name: "Unknown app", named: false }
+    assert named("(((") == App { name: "Unknown app", named: false }
+}
+
+test "a browser is named by its page" {
+    let chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+    assert app_of(Headers { agent: chrome.clone(), origin: "http://localhost:3000" }) == App { name: "localhost:3000 in Chrome", named: true }
+    assert named(chrome) == App { name: "Chrome", named: false }
+    assert named("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0").name == "Edge"
+}
+
+test "a long or odd name stays on one line" {
+    let a = app_of(Headers { title: "é".replace("é", "éééééééééééééééééééééééééééééé\n\x1b[31m") })
+    assert a.name.len() <= 42 && !a.name.contains("\n") && a.name.ends_with("…")
+}
+
+test "reads the app out of a running request" {
+    let e = parse_event(r#"{"type":"inflight","data":"{\"operation\":\"upsert\",\"request\":{\"id\":\"1\",\"model\":\"a\",\"req_headers\":{\"Accept\":\"*/*\",\"Authorization\":\"[REDACTED]\",\"User-Agent\":\"curl/8.5.0\"},\"resp_headers\":{}}}"}"#) catch { _ => { assert false; return } }
+    let .Flights(f) = e else { assert false; return }
+    let .Some(r) = f.request else { assert false; return }
+    assert app_of(r.req_headers).name == "curl"
+}
+
+priv fn connecting(g: Guide, windows: bool, key: str) -> Deck {
+    let d = live()
+    d.key_file = key.clone()
+    d.overlay_can = windows
+    on(mut d, .Connect(.Show))
+    on(mut d, .Connect(.Pick(g)))
+    d
+}
+
+test "settings name the loaded model until another is picked" {
+    let d = connecting(.Any, true, "")
+    d.models = [model("a", "stopped"), model("b", "ready")]
+    assert settings_for(d)[0].text == "http://127.0.0.1:8100/v1" && settings_for(d)[1].text == "b"
+    on(mut d, .Connect(.Model(next_model(d))))
+    assert settings_for(d)[1].text == "a"
+    // It went away, so fall back.
+    d.models = [model("b", "ready")]
+    assert settings_for(d)[1].text == "b"
+}
+
+test "settings read the key from its file" {
+    let p = settings_for(connecting(.ClaudeCode, true, "C:\\it's\\key.txt"))[0].text
+    assert p.contains("$$env:ANTHROPIC_BASE_URL = 'http://127.0.0.1:8100'\n")
+    assert p.contains("$$env:ANTHROPIC_AUTH_TOKEN = (Get-Content -Raw 'C:\\it''s\\key.txt').Trim()\n")
+    let s = settings_for(connecting(.ClaudeCode, false, "/it's/key"))[0].text
+    assert s.contains("export ANTHROPIC_AUTH_TOKEN=\"$$(cat '/it'\\''s/key')\"\n") && s.ends_with("\nclaude")
+    let y = settings_for(connecting(.Python, true, "C:\\key.txt"))[0].text
+    assert y.contains("api_key=open(\"C:\\\\key.txt\").read().strip(),")
+    assert settings_for(connecting(.OpenWebUi, true, ""))[0].text == "http://host.docker.internal:8100/v1"
+}
+
+test "copying hands the text over once" {
+    let d = connecting(.Any, true, "")
+    on(mut d, .Connect(.Copy("x")))
+    assert d.connect.clip == "x" && d.connect.copied == "x"
+    on(mut d, .Connect(.Pick(.Python)))
+    assert d.connect.copied == ""
+}
+
+priv fn show(d: Deck, mut w: ui.Scene<Msg>) -> u64 {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+    w.node_count()
+}
+
+test "the panel and running requests draw" {
+    for g in GUIDES {
+        let d = connecting(g, true, "k")
+        d.flights = [flight("1", "a"), Flight { id: "2", model: "b", req_headers: Headers { agent: "curl/8" } }]
+        let w = ui.Scene.open<Msg>(512, 1040.0, 700.0)
+        let open = show(d, mut w)
+        w.input_with(mut d, .Key { key: .Escape }, { d, mut v => draw(d, mut v) }, { mut d, move m, move c => { on(mut d, move m); move c } })
+        assert !d.connect.open
+        w.close()
+        let bare = ui.Scene.open<Msg>(512, 1040.0, 700.0)
+        assert show(d, mut bare) < open
+        bare.close()
+    }
+}

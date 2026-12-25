@@ -100,7 +100,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if d.ask is .Some(q) { confirm(q, mut v) }
+        if d.ask is .Some(q) { confirm(q, mut v) } else if d.connect.open { connect_panel(d, mut v) }
     }
 }
 
@@ -412,7 +412,11 @@ priv fn models(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let st = panel(mut v)
     v.col("models", ui.Box { gap: 12.0, style: st }) { mut v =>
-        subheading(mut v, "title", "Models")
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            subheading(mut v, "title", "Models")
+            v.space()
+            button(mut v, "connect", "Connect an app", .Ghost, false, .Connect(.Show))
+        }
         if d.models.is_empty() {
             v.text("none", "Models in llama-swap's config.yaml show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
@@ -505,10 +509,16 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
             v.row_at("flight", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
                 let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
-                cell(mut v, "model", f.model, .Fixed(190.0), strong)
-                cell(mut v, "engine", d.engine(f.model), .Fixed(90.0), soft)
-                cell(mut v, "path", f.req_path, .Fill, soft)
-                cell(mut v, "from", f.remote_ip, .Fixed(110.0), soft)
+                let app = app_of(f.req_headers)
+                let engine = d.engine(f.model)
+                v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
+                    cell(mut v, "model", if engine == "" { f.model } else { "${f.model} on $engine" }, .Fill, soft)
+                }
+                v.col("where", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "path", f.req_path, .Fill, soft)
+                    cell(mut v, "from", if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, .Fill, soft)
+                }
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
                 button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
             }
@@ -519,7 +529,7 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
 // Analytics.
 
 priv const SPANS: [Span; 5] = [.Hour, .HalfDay, .Day, .Week, .Month]
-priv const MEASURES: [Measure; 4] = [.Written, .Read, .Requests, .Speed]
+priv const MEASURES: [Measure; 5] = [.Written, .Read, .Requests, .Speed, .Time]
 
 priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
@@ -545,7 +555,7 @@ priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
         return
     }
     v.scroll("numbers", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
-        v.row("tiles", ui.Box { gap: 12.0 }) { mut v =>
+        if d.measure == .Time { time_tiles(u.spent, mut v) } else { v.row("tiles", ui.Box { gap: 12.0 }) { mut v =>
             let failed = if all.http_errors == 0 { "none failed" } else { "${all.http_errors} failed" }
             let cached = if all.input_tokens <= 0 { "" } else { "${all.cache_tokens * 100 / all.input_tokens}% from cache" }
             tile(mut v, "requests", "Requests", count_text(all.requests), failed)
@@ -553,9 +563,32 @@ priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
             tile(mut v, "written", "Tokens written", count_text(all.output_tokens), "")
             tile(mut v, "wspeed", "Writing speed", tenths(all.write_speed()), "tokens a second")
             tile(mut v, "rspeed", "Reading speed", count_text((all.read_speed() + 0.5).to_i64()), "tokens a second")
-        }
+        } }
         bars(d, u, mut v)
-        by_model(d, u, mut v)
+        if d.measure == .Time { times_by_model(d, u, mut v) } else { by_model(d, u, mut v) }
+    }
+}
+
+// The time view's three parts, told apart by order as well as colour.
+priv fn wait_ink() -> ui.Color { ui.Color.from_rgb(0xd95926, 1.0) }
+priv fn read_ink() -> ui.Color { ui.Color.from_rgb(0x199e70, 1.0) }
+
+priv fn time_tiles(s: Spent, mut v: ui.View<Msg>) {
+    v.row("tiles", ui.Box { gap: 12.0 }) { mut v =>
+        tile(mut v, "waiting", "Waiting", s.wait_text(), "of request time")
+        tile(mut v, "typical", "Typical answer", took_text(s.typical_ms), "half are faster")
+        tile(mut v, "slow", "Slow answer", took_text(s.slow_ms), "1 in 20 takes longer")
+        tile(mut v, "drafter", "Drafter hits", s.draft_text(), if s.drafted > 0 { "guessed tokens kept" } else { "no guesses made" })
+    }
+}
+
+priv fn legend(mut v: ui.View<Msg>, key: str, color: ui.Color, name: str) {
+    let t = theme()
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(color), radius: 2.0 })
+        v.rect("mark", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: st })
+        v.decorative()
+        v.text("name", name, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
     }
 }
 
@@ -583,13 +616,21 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             let at: u64 = 0
             for i in 0..MEASURES.len() { if MEASURES[i] == d.measure { at = i } }
-            choices(mut v, "measure", ["Written", "Read", "Requests", "Speed"], at, { n => .Chart(MEASURES[n]) })
+            choices(mut v, "measure", ["Written", "Read", "Requests", "Speed", "Time"], at, { n => .Chart(MEASURES[n]) })
             v.space()
             let said = if over is .Some(i) {
                 let b = u.buckets[i]
-                "${slice_text(b.start, d.span, d.zone)}: ${d.measure.text(d.measure.of(b))}"
+                let split = if d.measure == .Time && b.spent.requests > 0 { ", ${b.spent.wait_text()} waiting" } else { "" }
+                "${slice_text(b.start, d.span, d.zone)}: ${d.measure.text(d.measure.of(b))}$split"
             } else { "Highest: ${d.measure.text(high)}" }
             v.text("said", said, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+        }
+        if d.measure == .Time {
+            v.row("legend", ui.Box { gap: 16.0 }) { mut v =>
+                legend(mut v, "wait", wait_ink(), "Waiting")
+                legend(mut v, "read", read_ink(), "Reading the prompt")
+                legend(mut v, "write", blue(), "Writing the answer")
+            }
         }
         let floor = v.style(ui.Style { bg: .Some(t.border) })
         v.col("graph", ui.Box { }) { mut v =>
@@ -602,6 +643,10 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
                     v.col_at("slot", i, ui.Box { h: .Fill, style: slot }) { mut v =>
                         v.on_click(.Pick(i))
                         v.spacer("air", .Fill, .Fill)
+                        if d.measure == .Time && x > 0.0 {
+                            time_bar(u.buckets[i].spent, tall, mut v)
+                            return
+                        }
                         let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }), transition: .Curve(ui.motion.SETTLE.enter) })
                         v.rect("bar", ui.Box { h: .Fixed(tall), style: bar })
                     }
@@ -619,7 +664,60 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
     }
 }
 
+priv const TIME_COLUMNS: [ui.GridTrack; 6] = [.Fr(2.0), .Fixed(80.0), .Fixed(80.0), .Fixed(100.0), .Fixed(100.0), .Fixed(90.0)]
+
+/// Each model's times, the one that took the longest in all first.
+priv fn times_by_model(d: Deck, u: Usage, mut v: ui.View<Msg>) {
+    let t = theme()
+    let list = u.models.filter { m => m.spent.requests > 0 }
+    list.sort_by_key { m => 0 - m.spent.all_ms().to_i64() }
+    let st = panel(mut v)
+    v.col("by_model", ui.Box { gap: 10.0, style: st }) { mut v =>
+        let head = ink(mut v, 11.5, ui.FACE_MEDIUM, t.subtle)
+        let right = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Right), color: .Some(t.subtle) })
+        v.grid("head", ui.Box { gap: 12.0 }, TIME_COLUMNS) { mut v =>
+            cell(mut v, "model", "Model", .Fill, head)
+            cell(mut v, "requests", "Requests", .Fill, right)
+            cell(mut v, "waiting", "Waiting", .Fill, right)
+            cell(mut v, "typical", "Typical", .Fill, right)
+            cell(mut v, "slow", "Slow", .Fill, right)
+            cell(mut v, "drafter", "Drafter hits", .Fill, right)
+        }
+        let number = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Right), color: .Some(t.text) })
+        let name = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text), hover_color: .Some(blue()) })
+        for m in list {
+            v.grid("m_${m.model}", ui.Box { gap: 12.0 }, TIME_COLUMNS) { mut v =>
+                cell(mut v, "model", m.model, .Fill, name)
+                if d.only == "" { v.on_click(.Only(m.model.clone())) }
+                cell(mut v, "requests", count_text(m.spent.requests), .Fill, number)
+                cell(mut v, "waiting", m.spent.wait_text(), .Fill, number)
+                cell(mut v, "typical", took_text(m.spent.typical_ms), .Fill, number)
+                cell(mut v, "slow", took_text(m.spent.slow_ms), .Fill, number)
+                cell(mut v, "drafter", m.spent.draft_text(), .Fill, number)
+            }
+        }
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)
+        v.text("means", "Waiting is loading, swapping and queueing.", small)
+        let left = total(u.buckets).requests - u.spent.requests
+        if left > 0 { v.text("left", "${plural(left.to_u64(), "request isn't", "requests aren't")} counted: failed, or without full times.", small) }
+    }
+}
+
 priv const USE_COLUMNS: [ui.GridTrack; 6] = [.Fr(2.0), .Fr(1.6), .Fixed(80.0), .Fixed(80.0), .Fixed(80.0), .Fixed(80.0)]
+
+/// One bar of the time view, waiting on top. The gaps come out of the parts, so it stays as tall as its total.
+priv fn time_bar(s: Spent, tall: f32, mut v: ui.View<Msg>) {
+    let gap: f32 = if tall > 6.0 { 2.0 } else { 0.0 }
+    let scale = (tall - gap * 2.0).to_f64() / s.all_ms()
+    let waiting = v.style(ui.Style { bg: .Some(wait_ink()) })
+    let reading = v.style(ui.Style { bg: .Some(read_ink()) })
+    let writing = v.style(ui.Style { bg: .Some(blue()) })
+    v.rect("wait", ui.Box { h: .Fixed((s.wait_ms * scale).to_f32()), style: waiting })
+    v.spacer("gap1", .Fill, .Fixed(gap))
+    v.rect("read", ui.Box { h: .Fixed((s.read_ms * scale).to_f32()), style: reading })
+    v.spacer("gap2", .Fill, .Fixed(gap))
+    v.rect("write", ui.Box { h: .Fixed((s.write_ms * scale).to_f32()), style: writing })
+}
 
 /// The same measure per model as bars, with every number beside them.
 priv fn by_model(d: Deck, u: Usage, mut v: ui.View<Msg>) {

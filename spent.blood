@@ -1,0 +1,87 @@
+/// Where the time of finished requests went: waiting, reading the prompt or writing the answer.
+namespace swapdeck
+
+/// The time of some requests added up, in milliseconds.
+@derive(std.Json, std.Eq, Copy)
+pub struct Spent {
+    /// Requests whose time is known. Only these count here.
+    pub requests: i64 = 0
+    /// Before the model started on them: loading, swapping, and queueing behind other requests.
+    pub wait_ms: f64 = 0.0
+    pub read_ms: f64 = 0.0
+    pub write_ms: f64 = 0.0
+    /// Half the requests took at most this long, and 19 in 20 at most that.
+    pub typical_ms: i64 = 0
+    pub slow_ms: i64 = 0
+    /// Tokens a drafter guessed, and those the model kept.
+    pub drafted: i64 = 0
+    pub accepted: i64 = 0
+}
+
+/// `s`'s own time, or nothing when llama-swap didn't say enough to split it.
+pub fn Saved.spent(s: Saved) -> Option<Spent> {
+    // A refused, failed or cut off request has no tokens, and its time isn't an answer's.
+    if s.took <= 0 || s.status >= 400 || s.input + s.output <= 0 { return .None }
+    let took = s.took.to_f64()
+    let worked = s.read_ms + s.write_ms
+    // Two rounded parts can come out a little longer than the whole. Any more, and they are guesses. So
+    // is a part exactly as long as the whole: `saved_of` puts that when the model's server didn't say.
+    if worked > took * 1.02 + 2.0 || s.read_ms == took || s.write_ms == took { return .None }
+    .Some(Spent {
+        requests: 1, wait_ms: std.num.max(took - worked, 0.0), read_ms: s.read_ms, write_ms: s.write_ms
+        typical_ms: s.took, slow_ms: s.took, drafted: s.drafted, accepted: s.accepted
+    })
+}
+
+/// Adds `x`, all but the typical and slow times, which don't add up.
+pub fn Spent.add(mut t: Spent, x: Spent) {
+    t.requests += x.requests
+    t.wait_ms += x.wait_ms; t.read_ms += x.read_ms; t.write_ms += x.write_ms
+    t.drafted += x.drafted; t.accepted += x.accepted
+}
+
+/// Works out the typical and slow times from every request's.
+pub fn Spent.rank(mut t: Spent, move each: Vec<i64>) {
+    if each.is_empty() { return }
+    each.sort()
+    t.typical_ms = each[(each.len() - 1) / 2]
+    t.slow_ms = each[(each.len() * 95 + 99) / 100 - 1]
+}
+
+pub fn Spent.all_ms(t: Spent) -> f64 { t.wait_ms + t.read_ms + t.write_ms }
+
+/// How much of the time went on waiting: `20%`.
+pub fn Spent.wait_text(t: Spent) -> str { share_text(t.wait_ms, t.all_ms()) }
+
+/// How many of the drafter's guesses were kept: `58%`.
+pub fn Spent.draft_text(t: Spent) -> str { share_text(t.accepted.to_f64(), t.drafted.to_f64()) }
+
+priv fn share_text(part: f64, whole: f64) -> str { if whole <= 0.0 { "–" } else { "${(part * 100.0 / whole + 0.5).to_i64()}%" } }
+
+/// A stretch of time in words, or a dash.
+pub fn took_text(ms: i64) -> str { if ms <= 0 { "–" } else { span_text(ms.to_u64()) } }
+
+/// The analytics are reading llama-swap's own records request by request, because the time view
+/// needs more than its totals and swapdeck keeps no history.
+pub fn Deck.is_timing(d: Deck) -> bool { !d.keep && d.measure == .Time }
+
+/// Shows the times once the requests are in, and asks for those that are missing.
+pub fn Deck.ask_times(mut d: Deck) {
+    let start = d.wall - d.span.sizes().0
+    if d.timed_from == 0 || start < d.timed_from {
+        d.timed_from = start
+        d.timed = false
+        d.usage = .None
+        let job = Job.FetchHistory { since: start }
+        if !d.out.contains(job) { d.out.push(job) }
+    } else if d.timed {
+        d.usage = .Some(usage_of(d.saved, d.span, d.only, d.wall, d.zone))
+    }
+}
+
+/// Lets go of requests read for the time view alone.
+pub fn Deck.drop_times(mut d: Deck) {
+    d.timed_from = 0
+    d.timed = false
+    if !d.keep { d.saved = []; d.seen = Set.new() }
+}
