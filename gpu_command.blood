@@ -341,7 +341,7 @@ priv fn run_once(r: Rules, t: Typed, dir: str) -> (u8, bool) needs { std.sys.Fs,
     let code: u8 = match over { .Code { code } => code, _ => 1 }
     let text = match over { .Code { code } => "exit code $code", .Signal { number } => "stopped by signal $number", .Unknown => "it's unknown how it ended" }
     let paused = at_book(dir, { mut b, mut news, now =>
-        let asked = code == PAUSE && one(b, id) is .Some(x) && x.should_pause()
+        let asked = code == PAUSE && one(b, id) is .Some(x) && (x.told || x.should_pause())
         give_back(mut b, id, now, code != 0 && !asked, if asked { "paused, and asks again" } else { text }, mut news)
         asked
     }) catch { Trouble { why } => { complain(why); false } }

@@ -191,9 +191,14 @@ test "asks a job that gives way to pause, and takes it back if the reason leaves
     let urgent = add(mut b, move speed, 2)
     assert b.turns[0].pause_for == urgent && has(b, a)
     let news: Vec<Event> = []
+    assert !b.turns[0].told
+    beat(mut b, a, 3, mut news)
     give_back(mut b, urgent, 3, false, "", mut news)
     settle(rules(), mut b, 3)
     assert b.turns[0].pause_for == 0 && !has(b, same)
+    // It may be stopping already, so that it was told is kept.
+    beat(mut b, a, 4, mut news)
+    assert b.turns[0].told && !b.turns[0].should_pause()
 }
 
 test "asks nobody to pause when that wouldn't help" {
