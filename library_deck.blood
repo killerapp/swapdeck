@@ -56,7 +56,6 @@ pub struct Library {
     pub repo: str = ""
     pub opening: bool = false
     pub offers: Vec<Offer> = []
-    pub shape: Option<Shape> = .None
     pub find_fault: str = ""
     pub moves: Vec<Move> = []
     /// For `main` to send.
@@ -140,7 +139,6 @@ pub fn on_library(mut d: Deck, move msg: LibraryMsg) {
             d.library.repo = id.clone()
             d.library.opening = true
             d.library.offers = []
-            d.library.shape = .None
             d.library.find_fault = ""
             d.library.out.push(.Open(id))
         }
@@ -249,11 +247,10 @@ pub fn hear_library(mut d: Deck, news: HubNews) {
             d.library.repos = repos.clone()
             d.library.find_fault = fault.clone()
         }
-        .Opened { repo, offers, shape, fault } => {
+        .Opened { repo, offers, fault } => {
             if repo != d.library.repo { return }
             d.library.opening = false
             d.library.offers = offers.clone()
-            d.library.shape = shape
             d.library.find_fault = fault.clone()
         }
         .Moving { group, got, total, speed, step } => {

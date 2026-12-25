@@ -405,10 +405,17 @@ priv fn is_edge(b: u8) -> bool { b == '/' || b == '\\' || b == ' ' || b == '"' |
 /// their names.
 pub fn goes_with(m: Item, extra: Item) -> bool {
     if extra.kind != .Vision && extra.kind != .Drafter || extra.dir != m.dir { return false }
-    let a = std.text.lower(m.name).split("-")
-    let b = std.text.lower(extra.name).split("-").filter { p => p != "mmproj" && p != "dflash" && p != "draft" }
-    if a.len() < 2 || b.len() < 2 { return a[0] == (if b.is_empty() { "" } else { b[0].clone() }) }
-    a[0] == b[0] && a[1] == b[1]
+    let plain = extra.name.clone()
+    for word in ["mmproj", "dflash", "draft"] { plain = std.text.lower(plain).replace("$word-", "").replace("-$word", "") }
+    akin(m.name, plain)
+}
+
+/// Whether two names start with the same two words, as the sizes of one model do.
+pub fn akin(a: str, b: str) -> bool {
+    let x = std.text.lower(a).split("-")
+    let y = std.text.lower(b).split("-")
+    if x.len() < 2 || y.len() < 2 { return x[0] == y[0] }
+    x[0] == y[0] && x[1] == y[1]
 }
 
 /// The bytes `m` puts on the card along with the largest vision file and drafter that go with it.

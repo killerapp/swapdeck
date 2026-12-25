@@ -232,7 +232,7 @@ priv fn offers(d: Deck, mut v: ui.View<Msg>) {
 priv fn offer_fit(d: Deck, o: Offer) -> (str, ui.Color) {
     let t = theme()
     if o.missing > 0 { return ("${plural(o.missing, "part is", "parts are")} missing", rose()) }
-    if d.library.shape is .Some(s) && s.table { return ("Part of this model stays off the card, so its size doesn't tell whether it fits", t.muted) }
-    let fit = fit_of(o.size, d.library.shape, d.card_bytes())
+    if o.shape is .Some(s) && s.table { return ("Part of this model stays off the card, so its size doesn't tell whether it fits", t.muted) }
+    let fit = fit_of(o.size, o.shape, d.card_bytes())
     (fit.text(), fit_color(fit))
 }

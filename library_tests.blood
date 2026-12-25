@@ -52,6 +52,18 @@ test "finds the models that use a file" {
     assert users_of(CONFIG.replace("\n", "\r\n"), "my-small-Q4_K.gguf") == ["other"]
 }
 
+test "tells which files belong together" {
+    let m = Item { key: "a", name: "Qwen4-8B-Tuned", dir: "x" }
+    let eyes = Item { key: "b", name: "mmproj-Qwen4-8B", dir: "x", kind: .Vision, size: 5 }
+    assert goes_with(m, eyes)
+    assert goes_with(m, Item { key: "c", name: "Qwen4-8B-dflash", dir: "x", kind: .Drafter })
+    assert !goes_with(m, Item { key: "d", name: "Qwen4-8B-dflash", dir: "y", kind: .Drafter })
+    assert !goes_with(m, Item { key: "e", name: "mmproj-Qwen4-14B", dir: "x", kind: .Vision })
+    assert !goes_with(m, Item { key: "f", name: "Qwen4-8B-Base", dir: "x" })
+    assert weights_of(m, [m.clone(), eyes]) == 5
+    assert akin("stories15M", "stories15M") && !akin("stories15M", "stories260K")
+}
+
 test "estimates what fits a card" {
     let gb: u64 = 1_000_000_000
     let s = Shape { trained: 131_072, long: 100_000 }
@@ -247,8 +259,12 @@ test "talks to the real Hugging Face" {
         assert fault == "" && repos.len() > 5
         let .Found { repos: popular, .. } = hub_do(site, .Find("")) else { assert false; return }
         assert popular.len() > 5
-        let .Opened { offers, shape, fault: odd, .. } = hub_do(site, .Open("ggml-org/models")) else { assert false; return }
-        assert odd == "" && shape is .Some(_)
+        let .Opened { offers: sizes, fault: fine, .. } = hub_do(site, .Open("ggml-org/tinygemma3-GGUF")) else { assert false; return }
+        assert fine == "" && sizes.len() == 2
+        assert sizes[0].shape is .Some(_)
+        assert sizes[1].kind == .Vision && sizes[1].shape is .None
+        let .Opened { offers, fault: odd, .. } = hub_do(site, .Open("ggml-org/models")) else { assert false; return }
+        assert odd == ""
         let .Some(o) = offers.find { x => x.files.len() == 3 && x.quant == "Q8_0" } else { assert false; return }
         assert o.missing == 0 && o.files[0].sha.len() == 64
         std.r#test.with_temp_dir("swapdeck", |root| {

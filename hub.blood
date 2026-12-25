@@ -43,6 +43,7 @@ pub struct Offer {
     pub files: Vec<Half> = []
     /// Parts Hugging Face doesn't have.
     pub missing: u64 = 0
+    pub shape: Option<Shape> = .None
 }
 
 /// Which download a file belongs to: its place without the numbering of its parts.
@@ -143,7 +144,7 @@ pub enum HubNews {
     /// Files are gone, or `fault` says why not.
     Removed { what: str, fault: str }
     Found { words: str, repos: Vec<Repo>, fault: str }
-    Opened { repo: str, offers: Vec<Offer>, shape: Option<Shape>, fault: str }
+    Opened { repo: str, offers: Vec<Offer>, fault: str }
     Moving { group: str, got: u64, total: u64, speed: u64, step: Stage }
     /// A download is done, or stopped when `fault` is empty and `whole` is false.
     Ended { group: str, whole: bool, fault: str }
@@ -269,11 +270,13 @@ priv fn hub_do(site: Site, job: HubJob) -> HubNews needs { std.sys.Process, std.
             }
             let (offers, fault) = got
             // Every size of a model has the same shape, so the start of one file serves them all.
-            let shape: Option<Shape> = .None
+            // Some repositories hold unrelated models, which it says nothing about.
             if offers.find({ o => o.kind == .Model }) is .Some(o) {
-                shape = try { shape_of(fetch_bytes(site, file_url(site.base, first_part(o)), "0-${HEAD - 1}", HEAD)?.view_of()) } catch { NoAnswer { .. } => .None }
+                let shape = try { shape_of(fetch_bytes(site, file_url(site.base, first_part(o)), "0-${HEAD - 1}", HEAD)?.view_of()) } catch { NoAnswer { .. } => .None }
+                let of = o.name.clone()
+                for i in 0..offers.len() { if offers[i].kind == .Model && akin(offers[i].name, of) { offers[i].shape = shape } }
             }
-            .Opened { repo: repo.clone(), offers, shape, fault }
+            .Opened { repo: repo.clone(), offers, fault }
         }
     }
 }
