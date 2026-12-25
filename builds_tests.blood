@@ -294,9 +294,9 @@ test "a build that runs is left whole" {
             std.sys.write_text("$dir/ggml.dll", "1")?
             let c = std.sys.command("$dir/llama-server.exe")
             for a in ["-n", "60", "127.0.0.1"] { std.sys.arg(mut c, a) }
-            let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null })?
+            let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
             let said = remove_build(dir)
-            let whole = std.sys.Fs.exists("$dir/ggml.dll")?
+            let whole = std.sys.Fs.exists("$dir/ggml.dll") catch { std.sys.IoError { .. } => false }
             child.abort()
             assert said.contains("may be using it") && whole
         })?; true } catch { _ => false }
