@@ -12,13 +12,12 @@ test "finds the folder the models share" {
 test "suggests the folder and leaves what was typed" {
     let d = Deck.start("http://127.0.0.1:1", "")
     d.engines = [Engine { model: "a", name: "llama.cpp", cmd: "llama-server -m /run/a.gguf" }]
-    assert d.suggest_folder() && d.library.folder.value.contains("run") && !d.library.hint_config
+    assert d.suggest_folder() && d.library.folder.value.contains("run")
     assert !d.suggest_folder()
     // The config names every model, so it knows better than what happens to run.
     d.conf.load("macros:\n  m: /all\nmodels:\n  a:\n    cmd: llama-server -m \u{24}{m}/x/a.gguf\n  b:\n    cmd: llama-server -m \u{24}{m}/y/b.gguf\n")
-    assert d.suggest_folder() && d.library.folder.value.ends_with("all") && d.library.hint_config
-    // Nothing is used before a yes.
-    assert d.library.root == "" && d.library.out.is_empty()
+    assert d.suggest_folder() && d.library.root.ends_with("all") && d.library.changed
+    d.library.use_folder("")
     d.library.folder.set("mine")
     d.engines = []
     assert !d.suggest_folder() && d.library.folder.value == "mine"
@@ -28,4 +27,26 @@ test "works out where llama-swap's config is" {
     assert config_places("C:\\ls\\llama-swap.exe", "\"C:\\ls\\llama-swap.exe\" --config \"D:\\my cfg\\c.yaml\" -listen :1", "") == ["D:\\my cfg\\c.yaml"]
     assert config_places("C:\\ls\\llama-swap.exe", "llama-swap.exe -config=c.yaml", "") == ["C:\\ls\\c.yaml"]
     assert config_places("/usr/bin/llama-swap", "llama-swap -listen :1", "/home/a") == ["/home/a/config.yaml", "/usr/bin/config.yaml"]
+}
+
+test "knows whether llama-swap is on this computer" {
+    for url in ["http://127.0.0.1:8080", "http://localhost", "http://[::1]:9", "http://MyPC:8080", "http://mypc.local/x"] { assert is_here(url, "MYPC") }
+    for url in ["http://192.168.1.5:8080", "http://localhost.example.com", "http://other:127", "http://a/localhost"] { assert !is_here(url, "MYPC") && !is_here(url, "") }
+    assert host_of("http://A.b:8080/c") == "a.b" && host_of("http://[::1]:9/") == "[::1]"
+    assert serves("ls -listen 0.0.0.0:8111", "http://127.0.0.1:8111") && serves("ls", "http://localhost:8080")
+    assert !serves("ls --listen=:8111", "http://127.0.0.1:8080") && serves("ls --listen :80", "http://localhost")
+}
+
+test "opens the found config, and only for its own llama-swap" {
+    let d = Deck.start("http://127.0.0.1:1", "")
+    assert d.adopt_conf("/a.yaml") && d.conf.file == "/a.yaml" && d.conf.file_changed && !d.conf.by_hand
+    d.conf.load("models:\n  a:\n    cmd: llama-server\n")
+    d.conf.name_field.set("typed")
+    assert !d.adopt_conf("/b.yaml")
+    // Another address is another llama-swap, whose file this isn't.
+    d.url_field.set("http://192.168.1.5:8080")
+    on(mut d, .Save)
+    assert d.conf.file == "" && d.conf.text == "" && !d.here
+    on(mut d, .Here)
+    assert d.here
 }

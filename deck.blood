@@ -30,6 +30,8 @@ pub enum Step { Ask(Job), Forget, Library(HubJob), Leave, Fetch(Order) }
 /// What the person did.
 pub enum Msg {
     Open(Page)
+    /// The address leads to this computer, although it doesn't look like it.
+    Here
     /// Show one of the views of Models: files here, finding more, setting up, engines.
     View(u64)
     Load(str)
@@ -73,6 +75,9 @@ pub struct Deck {
     pub link: Link = .Connecting
     pub url: str = ""
     pub key_file: str = ""
+    /// This computer's name, and whether llama-swap runs on it. Only then are its files here.
+    pub computer: str = ""
+    pub here: bool = false
     pub models: Vec<Model> = []
     pub engines: Vec<Engine> = []
     pub builds: Builds = Builds {}
@@ -159,12 +164,13 @@ pub struct Deck {
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
     pub redial: bool = false
+    pub here_changed: bool = false
 }
 
 pub const LOG_LINES: u64 = 500
 
 pub fn Deck.start(url: str, key_file: str) -> Deck {
-    let d = Deck { url: url.clone(), key_file: key_file.clone() }
+    let d = Deck { url: url.clone(), key_file: key_file.clone(), here: is_here(url, "") }
     d.url_field.set(url)
     d.key_field.set(key_file)
     d
@@ -233,6 +239,7 @@ pub fn tidy_url(typed: str) -> str {
 
 pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
+        .Here => { d.here = true; d.here_changed = true }
         .View(n) => {
             if n < 2 { d.library.finding = n == 1 }
             on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else { .Engines }))
@@ -367,7 +374,13 @@ pub fn on(mut d: Deck, move msg: Msg) {
             step: .Forget
         })
         .Save => {
-            d.url = tidy_url(d.url_field.value)
+            let url = tidy_url(d.url_field.value)
+            if url != d.url {
+                // The file belongs to the llama-swap at the old address.
+                d.conf = Conf {}
+                d.here = is_here(url, d.computer)
+            }
+            d.url = url
             // Explorer's "Copy as path" adds quotes.
             d.key_file = d.key_field.value.trim().replace("\"", "")
             d.url_field.set(d.url)
@@ -382,6 +395,7 @@ pub fn hear(mut d: Deck, move news: News) {
     match move news {
         .Up => {
             d.link = .Live
+            d.conf.sought = false
             // It has started since the file was saved.
             if d.conf.applied == .Refused { d.fault = "" }
             if d.conf.applied != .Unasked { d.conf.applied = .Done }

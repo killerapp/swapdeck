@@ -49,7 +49,7 @@ priv fn next_model(d: Deck) -> str {
 }
 
 /// Whether only programs on this computer can reach `url`.
-pub fn is_local(url: str) -> bool { url.contains("://127.0.0.1") || url.contains("://localhost") || url.contains("://[::1]") }
+pub fn is_local(url: str) -> bool { let h = host_of(url); h == "localhost" || h == "[::1]" || h.starts_with("127.") }
 
 /// What to copy for the chosen kind of program. The key itself never appears: the settings read it
 /// from its file, and swapdeck only knows where that is.

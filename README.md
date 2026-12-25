@@ -76,7 +76,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 - The overlay can name an engine that uses the card without llama-swap, but not one inside WSL or Docker.
 - The overlay's "GB in RAM" is what an engine keeps in the computer's memory once the card is full. It can't see engines that run as `python`.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
-- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and suggests both. It uses neither until you say so.
+- llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, the Models page says so and shows nothing: open swapdeck on that computer instead.
 - Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search or download. Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.

@@ -91,6 +91,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
             let main = v.style(ui.Style { pad: ui.Insets.xy(24.0, 20.0) })
             v.col("main", ui.Box { h: .Fill, gap: 14.0, style: main }) { mut v =>
                 notices(d, mut v)
+                if d.page.is_models() && !d.here { away_page(d, mut v); return }
                 match d.page {
                     .Live => live_page(d, mut v)
                     .Models => conf_page(d, mut v)
@@ -252,6 +253,20 @@ priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     v.spacer("gap", .Fixed(6.0), .Fill)
     let at = match d.page { .Models => 2, .Engines => 3, _ => if d.library.finding { 1 } else { 0 } }
     choices(mut v, "view", ["On this computer", "Find more", "Set up", "Engines"], at, { n => .View(n) })
+}
+
+/// Instead of the pages under Models when llama-swap runs on another computer. What they show and change is
+/// on that computer's disk, and this one's files would pass for them.
+priv fn away_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => heading(mut v, "Models") }
+    let st = panel(mut v)
+    v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
+        subheading(mut v, "title", "llama-swap runs on another computer")
+        v.text_box("why", "Model files, settings and engines are on the disk of ${host_of(d.url)}, and llama-swap doesn't pass them on. Open swapdeck there to manage them. Live, Analytics, Activity and Logs work from here.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
+        v.row("act", ui.Box { }) { mut v => button(mut v, "here", "It's this computer", .Secondary, false, .Here) }
+    }
+    downloads(d, mut v)
 }
 
 priv fn empty(mut v: ui.View<Msg>, title: str, detail: str) {
