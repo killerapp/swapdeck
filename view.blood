@@ -190,7 +190,7 @@ priv fn overlay_switch(d: Deck, mut v: ui.View<Msg>) {
     v.col("overlay", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         toggle(mut v, "flip", "Overlay", d.overlay, .Overlay)
         let small = ink(mut v, 11.5, ui.FACE_REGULAR, theme().subtle)
-        let hint = if d.overlay { "Drag it anywhere. Right-click it for its size." } else { "A small strip over your other windows. It uses no GPU." }
+        let hint = if d.overlay { "Drag it anywhere. Right-click it to pause or resize it." } else { "A small strip over your other windows. It uses no GPU." }
         v.text_box("hint", hint, .Fill, .Hug, small)
     }
 }

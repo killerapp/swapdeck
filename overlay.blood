@@ -7,12 +7,24 @@ namespace swapdeck
 pub extern service Strip {
     fn open(x: i32, y: i32, right: i32, size: i32) -> i32 = "sd_overlay_open"
     fn show(text: [u8]) = "sd_overlay_show"
+    /// Waits for something to happen. `place` gets where the strip is, its size, and for `PICKED`
+    /// the line of the menu.
     fn poll(wait_ms: i32, mut place: [i32]) -> i32 = "sd_overlay_poll"
+    /// What the right-click menu says between "Open swapdeck" and the sizes, a line each. A line that
+    /// starts with a tab belongs to the submenu of the one above, one with "!" is only there to
+    /// read, and an empty one is a divider.
+    fn menu(lines: [u8]) = "sd_overlay_menu"
+    /// Puts up a yes or no question, while the strip goes on. 0 if one is still up.
+    fn ask(text: [u8]) -> i32 = "sd_overlay_ask"
+    /// Takes the question away. No answer comes.
+    fn unask() = "sd_overlay_unask"
     fn readings(mut out: [i32]) = "sd_overlay_readings"
     /// Every program running, a line each: process id, space, file name. Says how many bytes it wrote.
     fn programs(mut out: [u8]) -> i32 = "sd_overlay_programs"
     /// MiB of the card's own memory that a process holds.
     fn card_memory(pid: u32) -> i32 = "sd_overlay_card_memory"
+    /// MiB of the computer's memory that the card uses for a process.
+    fn lent_memory(pid: u32) -> i32 = "sd_overlay_lent_memory"
     /// Puts the logo on the main window. 0 until the window is there.
     fn brand() -> i32 = "sd_overlay_brand"
     /// 0 while the main window is minimised.
@@ -27,12 +39,16 @@ pub extern service Strip {
 
 /// What `Strip.poll` says happened.
 priv const MOVED: i32 = 1
-priv const CLOSED: i32 = 2
+priv const YES: i32 = 2
+priv const NO: i32 = 3
+priv const PICKED: i32 = 4
+priv const CLOSED: i32 = 5
 
 /// Whether the overlay is wanted, and where. `x` is its right edge when `right` is 1. A `size` of -1
-/// means it hasn't been placed yet.
+/// means it hasn't been placed yet. `until` is when the pause of everything at `url` should end, in
+/// unix seconds, or 0.
 @derive(std.Json, std.Eq)
-pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1 }
+pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "" }
 
 pub fn load_place(dir: str) -> Place needs { std.sys.Fs } {
     try { std.json.decode<Place>(std.sys.Fs.read_text(std.path.join(dir, "overlay.json"))?)? } catch { _ => Place {} }
@@ -68,13 +84,21 @@ priv fn number(shown: str, widest: str) -> str { "$NUMBER$STRONG$shown$OR$STRONG
 
 priv fn percent(n: i32) -> str { number(if n < 0 { "N/A" } else { "$n%" }, "100%") }
 
-/// What the strip says. `r` is what `Strip.readings` gives, and `other` an engine using the card
-/// without llama-swap.
-pub fn strip_text(d: Deck, r: [i32], other: str) -> str {
+/// What the strip shows besides the card's readings and what llama-swap says.
+pub struct Side {
+    /// An engine using the card without llama-swap.
+    pub other: str = ""
+    /// MiB of the computer's memory that engines use because the card is full.
+    pub spilled: i32 = 0
+    pub hold: Hold = Hold {}
+}
+
+/// What the strip says. `r` is what `Strip.readings` gives.
+pub fn strip_text(d: Deck, r: [i32], side: Side) -> str {
     let heat = if r[1] < 0 { "" } else { "  ${number("${if r[1] >= HOT { AMBER } else { "" }}${r[1]} °C", "100 °C")}" }
     let memory = if r[3] <= 0 { "" } else { "  $METER  ${number("${gib(r[2])} GB", "${gib(r[3])} GB")}" }
     let graph = if r[0] < 0 && r[3] <= 0 { "" } else { "  $GRAPH" }
-    let words = "$WORDS${swap_text(d, other)}$END"
+    let words = "$WORDS${swap_text(d, side)}$END"
     "$LOGO\t${QUIET}GPU ${percent(r[0])}$graph$heat$memory\t${QUIET}CPU ${percent(r[4])}\t$words"
 }
 
@@ -83,12 +107,14 @@ priv const HOT: i32 = 83
 
 priv fn gib(mib: i32) -> str { tenths(mib.to_f64() / 1_024.0) }
 
-priv fn loaded(name: str, engine: str, doing: str) -> str {
+priv fn loaded(dot: str, name: str, engine: str, doing: str) -> str {
     let on = if engine == "" { "" } else { "$QUIET  $engine" }
-    "$GREEN_DOT$STRONG$name$on$doing"
+    "$dot$STRONG$name$on$doing"
 }
 
 priv fn last_speed(n: str) -> str { "$QUIET  last $STRONG$n$QUIET tok/s" }
+
+priv fn in_ram(mib: i32) -> str { "$AMBER  ${gib(mib)} GB in RAM" }
 
 /// A model's name with a long tail cut off.
 pub fn short(name: str) -> str {
@@ -100,15 +126,17 @@ pub fn short(name: str) -> str {
 }
 
 /// What llama-swap is doing, in a few words.
-priv fn swap_text(d: Deck, other: str) -> str {
+priv fn swap_text(d: Deck, side: Side) -> str {
+    let other = side.other
     let up = d.models.filter { m => m.is_up() }
     if up.is_empty() && other != "" {
-        let paused = if d.pause.all { "$QUIET, llama-swap is paused" } else { "$QUIET  outside llama-swap" }
+        let paused = if d.pause.all { "$QUIET, llama-swap is paused${side.hold.left(d)}" } else { "$QUIET  outside llama-swap" }
         return "$GREEN_DOT$STRONG$other$paused"
     }
     if d.link is .Down { denied, .. } { return if denied { "$AMBER_DOT${AMBER}API key refused" } else { "$GREY_DOT${QUIET}llama-swap is off" } }
     if !d.is_live() { return "$GREY_DOT${QUIET}Connecting" }
-    if d.pause.all { return "$AMBER_DOT${AMBER}Paused" }
+    if d.fault != "" { return "$AMBER_DOT$AMBER${short(plain(d.fault[0..std.text.find(d.fault, ": ") catch { _ => d.fault.len() }]))}" }
+    if d.pause.all { return paused_text(side.hold, d) }
     // llama-swap loads a model when a request asks for one, so nothing is wrong.
     if up.is_empty() { return "$GREY_DOT${QUIET}Ready" }
     let m = up[0]
@@ -116,14 +144,111 @@ priv fn swap_text(d: Deck, other: str) -> str {
     let name = "${short(m.id)}$more"
     let engine = d.engine(m.id)
     // As wide while it loads, answers and waits, so requests don't change the strip's size.
-    let room = "$OR${loaded(name, if engine == "" { "llama.cpp" } else { engine }, last_speed("888.8"))}"
+    let on = if engine == "" { "llama.cpp" } else { engine }
+    let room = "$OR${loaded(GREEN_DOT, name, on, last_speed("888.8"))}$OR${loaded(GREEN_DOT, name, on, in_ram(90_000))}"
     if m.state == "starting" { return "$AMBER_DOT${QUIET}Loading $STRONG$name$room" }
     let running = d.flying("")
-    let doing = if running > 0 { "$STRONG  $running running" }
+    let doing = if side.spilled > 0 { in_ram(side.spilled) }
+        else if running > 0 { "$STRONG  $running running" }
         else if d.rows.find({ x => x.model == m.id && x.tokens.tokens_per_second > 0.0 }) is .Some(x) {
             last_speed(tenths(x.tokens.tokens_per_second))
         } else { "$QUIET  no speed yet" }
-    "${loaded(name, engine, doing)}$room"
+    "${loaded(if side.spilled > 0 { AMBER_DOT } else { GREEN_DOT }, name, engine, doing)}$room"
+}
+
+priv fn paused_text(h: Hold, d: Deck) -> str {
+    let widest = if h.until == 0 { "" } else { ", 120 min left" }
+    let refused = if h.refused > 99 { "99+" } else { "${h.refused}" }
+    "$AMBER_DOT${AMBER}Paused${h.left(d)}$QUIET  $refused refused$OR$AMBER_DOT${AMBER}Paused$widest$QUIET  99+ refused"
+}
+
+/// The overlay's part in a pause of everything: when it should end, and who was turned away.
+pub struct Hold {
+    /// When it should end, in unix seconds, or 0.
+    pub until: i64 = 0
+    /// Seconds a pause should last that llama-swap hasn't confirmed yet.
+    pub asked: i64 = 0
+    /// The overlay has asked llama-swap to resume because time was up.
+    pub ended: bool = false
+    pub refused: u64 = 0
+    /// The newest request looked at. Nothing until llama-swap has told of any there were already.
+    pub counted: Option<u64> = .None
+}
+
+/// `, 24 min left` for a pause that will end by itself, `, time is up` for one that should have.
+priv fn Hold.left(h: Hold, d: Deck) -> str {
+    if h.until > 0 && d.wall >= h.until { return ", time is up" }
+    if h.until > 0 && d.pause_is_mine() { ", ${(h.until - d.wall + 59) / 60} min left" } else { "" }
+}
+
+/// Starts, ends and drops the timer. Only a pause that is the overlay's own and nobody else's ends by
+/// itself. True when `until` changed.
+pub fn Hold.step(mut h: Hold, mut d: Deck) -> bool {
+    let before = h.until
+    if h.asked > 0 && d.ask is .None && !d.is_busy(.Pause) {
+        if d.paused_here { h.until = d.wall + h.asked; h.ended = false }
+        h.asked = 0
+    }
+    // llama-swap's answer to a pause can come before the news that it's on.
+    if d.is_live() && d.pause_known && !d.pause.all && !d.paused_here { h.until = 0 }
+    if !d.pause.all { h.refused = 0 }
+    if h.until > 0 && d.wall >= h.until && !h.ended && d.is_live() && d.pause_is_mine() {
+        h.ended = true
+        d.send(.Resume)
+    }
+    h.until != before
+}
+
+/// Counts the requests among the latest that llama-swap turned away because of the pause.
+pub fn Hold.count(mut h: Hold, d: Deck, rows: Vec<Row>) {
+    let newest = h.counted ?? 0
+    for x in rows {
+        if h.counted is .Some(last) && x.id > last && d.pause.all && x.error_msg == REFUSED { h.refused += 1 }
+        newest = std.num.max(newest, x.id)
+    }
+    h.counted = .Some(newest)
+}
+
+priv const REFUSED: str = "all inference is paused"
+
+/// What a line of the menu does.
+pub enum Pick { Nothing, Do(Msg), PauseFor(i64) }
+
+/// The menu's own lines, as `Strip.menu` takes them, and what each does.
+pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
+    let out: Vec<(str, Pick)> = []
+    if d.fault != "" { out.push(("!${plain(d.fault)}", .Nothing)) }
+    if d.link is .Down { .. } { out.push(("!llama-swap can't be reached", .Nothing)) }
+    if d.is_live() && d.pause_known {
+        if d.is_busy(.Pause) { out.push(("!Pausing", .Nothing)) }
+        else if d.is_busy(.Resume) { out.push(("!Resuming", .Nothing)) }
+        else if d.pause.all {
+            out.push(("Resume", .Do(.Resume)))
+            if side.hold.until > d.wall {
+                let at = clock_of(side.hold.until, d.zone)
+                out.push((if d.pause_is_mine() { "!It resumes by itself at $at" } else { "!Set to end at $at, but it won't by itself" }, .Nothing))
+            }
+        } else {
+            out.push(("Pause everything", .Nothing))
+            out.push(("\tUntil I resume", .Do(.Pause)))
+            out.push(("\tFor 30 minutes", .PauseFor(1_800)))
+            out.push(("\tFor 1 hour", .PauseFor(3_600)))
+            out.push(("\tFor 2 hours", .PauseFor(7_200)))
+        }
+        for m in d.models {
+            if !m.is_up() { continue }
+            if d.is_busy(.Unload(m.id.clone())) { out.push(("!Unloading ${short(plain(m.id))}", .Nothing)) }
+            else { out.push(("Unload ${short(plain(m.id))}", .Do(.Unload(m.id.clone())))) }
+        }
+        if side.spilled > 0 { out.push(("!${gib(side.spilled)} GB didn't fit on the card. It's in RAM, which is slower", .Nothing)) }
+    }
+    out
+}
+
+/// `14:30`.
+priv fn clock_of(at: i64, zone: i64) -> str {
+    let s = ((at + zone) % 86_400 + 86_400) % 86_400
+    "${two(s / 3600)}:${two(s % 3600 / 60)}"
 }
 
 /// How often the numbers are read, and how often Settings is checked for a new address.
@@ -156,11 +281,13 @@ priv fn overlay_session(s: Settings, to: Target, mut p: Place, dir: str) -> bool
     let news = std.sync.Channel.new<News>(0)
     let again = scope {
         let states = fork { follow(to, "/api/events", true, news) }
+        // It tells when something else asks for the pause too.
+        let logs = fork { follow(to, "/api/events/logs?stream=proxy", false, news) }
         let a = fork { work(to, jobs, news) }
         let again = overlay_loop(s, jobs, news, mut p, dir)
         jobs.close()
         news.close()
-        states.cancel(); a.cancel()
+        states.cancel(); logs.cancel(); a.cancel()
         again
     }
     jobs.release()
@@ -173,44 +300,130 @@ priv fn overlay_loop(s: Settings, jobs: std.sync.Channel<Job>, news: std.sync.Ch
 {
     let d = Deck.start(s.url, s.key_file)
     let r: [i32; 5] = [-1, -1, -1, -1, -1]
-    let place: [i32; 4] = [0, 0, 0, 0]
+    d.me = "The overlay"
+    d.skim = true
+    d.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    let side = Side {}
+    // The overlay closed, or lost sight of llama-swap, before a pause ended.
+    if p.url == s.url { side.hold.until = p.until }
+    let place: [i32; 5] = [0, 0, 0, 0, 0]
+    let lines: Vec<(str, Pick)> = []
+    let said = ""
+    let asking = false
+    let event: i32 = 0
+    let fault_at: u64 = 0
     let checked = std.sys.Clock.now()
     let read: u64 = 0
-    let other = ""
     let looked: u64 = 0
     loop {
         d.now = std.sys.Clock.now()
+        d.wall = std.sys.Clock.wall().ns / 1_000_000_000
         loop {
             match news.try_recv() {
-                .Ok(n) => hear(mut d, move n)
+                .Ok(n) => {
+                    // llama-swap counts from 1 again after a restart.
+                    if n is .Down { .. } { side.hold.counted = .None; side.hold.refused = 0 }
+                    if n is .Rows(r) { side.hold.count(d, r) }
+                    hear(mut d, move n)
+                }
                 .Err(_) => break
             }
         }
+        // Only now, so a click is judged by what is true and not by what was when the menu opened.
+        if (event == YES || event == NO) && asking { asking = false; on(mut d, if event == YES { .Yes } else { .No }) }
+        if event == PICKED && place[4].to_u64() < lines.len() {
+            // This takes the place of a question that is still open, whose yes would now mean this.
+            if asking { Strip.unask(); asking = false }
+            d.ask = .None
+            side.hold.asked = 0
+            match lines[place[4].to_u64()].1 {
+                .Nothing => {}
+                .Do(m) => on(mut d, m.clone())
+                .PauseFor(s) => { side.hold.asked = s; on(mut d, .Pause) }
+            }
+        }
+        if event == CLOSED {
+            // Nobody would end the pause.
+            let coming = side.hold.asked > 0 && d.is_busy(.Pause)
+            if !coming && (side.hold.until <= d.wall || !d.pause_is_mine()) { return false }
+            let at = if coming { "" } else { " at ${clock_of(side.hold.until, d.zone)}" }
+            d.ask = .Some(Question {
+                title: "Turn off the overlay?"
+                body: "The overlay is what ends the pause$at. Without it, llama-swap stays paused until you resume it."
+                verb: "Turn off"
+                step: .Leave
+            })
+            if asking { Strip.unask(); asking = false }
+        }
+        if d.leave { return false }
+        if side.hold.step(mut d) {
+            p.until = side.hold.until
+            p.url = s.url.clone()
+            save_place(dir, p)
+        }
+        if d.ask is .Some(q) {
+            if !asking { asking = Strip.ask(bytes_of("${q.title}\n\n${q.body}").view_of()) != 0 }
+        } else if asking { Strip.unask(); asking = false }
+        if d.fault == "" { fault_at = d.now }
+        else if d.now - fault_at > FAULT_NS { d.fault = "" }
         for j in std.mem.replace(mut d.out, []) { if j.is_for_strip() { let _ = jobs.try_send(j.clone()) } }
         if d.now - read >= READ_NS {
             read = d.now
             Strip.readings(mut r)
-            let text = std.bytes.Bytes.new()
-            // Asking who is using the card is only worth it when llama-swap isn't.
-            if d.models.find({ m => m.is_up() }) is .Some(_) || r[2] < BIG { other = "" }
-            else if d.now - looked >= LOOK_NS { looked = d.now; other = other_engine() }
-            text.push_str(strip_text(d, r, other))
-            Strip.show(text.view_of())
+            look_around(d, r, mut side, mut looked)
+            Strip.show(bytes_of(strip_text(d, r, side)).view_of())
         }
+        lines = menu_of(d, side)
+        let menu = ""
+        // Windows underlines the letter after a lone "&".
+        for (line, _) in lines { menu = "$menu${line.replace("&", "&&")}\n" }
+        if menu != said { Strip.menu(bytes_of(menu).view_of()); said = menu }
         // Sleep until the next reading. A click or a drag wakes it sooner.
         let since = std.sys.Clock.now() - read
-        let event = Strip.poll(if since >= READ_NS { 0 } else { ((READ_NS - since) / 1_000_000).to_i32() + 1 }, mut place)
+        event = Strip.poll(if since >= READ_NS { 0 } else { ((READ_NS - since) / 1_000_000).to_i32() + 1 }, mut place)
         if event == MOVED {
-            p = Place { on: true, x: place[0], y: place[1], right: place[2], size: place[3] }
+            p.x = place[0]; p.y = place[1]; p.right = place[2]; p.size = place[3]
             save_place(dir, p)
         }
-        if event == CLOSED { return false }
         if d.now - checked >= CHECK_NS {
             checked = d.now
             let now = load_settings(dir)
-            if now.url != s.url || now.key_file != s.key_file { return true }
+            if now.url != s.url || now.key_file != s.key_file {
+                if asking { Strip.unask() }
+                return true
+            }
         }
     }
+}
+
+priv fn bytes_of(text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(text)
+    b
+}
+
+/// How long the strip and its menu tell of a step that failed.
+priv const FAULT_NS: u64 = 20_000_000_000
+
+/// Finds an engine outside llama-swap when no model is up, and memory that didn't fit on the card
+/// when one is. Listing programs takes a moment, so only when the card says it's worth it.
+priv fn look_around(d: Deck, r: [i32], mut side: Side, mut looked: u64) needs { Strip } {
+    let up = d.models.find({ m => m.is_up() }) is .Some(_)
+    // Engines use some of the computer's memory anyway, so it means nothing until the card is full.
+    // What has spilled can stay out after others leave the card.
+    let full = side.spilled > 0 || r[3] > 0 && r[2].to_i64() * 10 >= r[3].to_i64() * 9
+    if up || r[2] < BIG { side.other = "" }
+    if !up || !full { side.spilled = 0 }
+    if d.now - looked < LOOK_NS || (if up { !full } else { r[2] < BIG }) { return }
+    looked = d.now
+    let found = engines_now(d)
+    if !up {
+        side.other = if found.find({ e => Strip.card_memory(e.0) >= BIG }) is .Some(e) { e.1.clone() } else { "" }
+        return
+    }
+    let lent: i32 = 0
+    for (pid, _) in found { lent += Strip.lent_memory(pid) }
+    side.spilled = if lent >= BIG { lent } else { 0 }
 }
 
 priv const LOOK_NS: u64 = 15_000_000_000
@@ -218,25 +431,24 @@ priv const LOOK_NS: u64 = 15_000_000_000
 /// Some engines run all the time without a model, so only one holding this many MiB counts.
 priv const BIG: i32 = 512
 
-/// The first known engine with a model on the card, or nothing.
-priv fn other_engine() -> str needs { Strip } {
+/// The engines running now.
+priv fn engines_now(d: Deck) -> Vec<(u32, str)> needs { Strip } {
     let names: Vec<u8> = Vec.filled<u8>(65_536, 0)
     let n = Strip.programs(mut names)
-    if n <= 0 { return "" }
-    for (pid, name) in engines_in(std.text.from_utf8_lossy(names[0..n.to_u64()])) {
-        if Strip.card_memory(pid) >= BIG { return name.clone() }
-    }
-    ""
+    if n <= 0 { return [] }
+    engines_in(std.text.from_utf8_lossy(names[0..n.to_u64()]), d.engines)
 }
 
-/// The known engines among `Strip.programs`' lines.
-pub fn engines_in(programs: str) -> Vec<(u32, str)> {
+/// The engines among `Strip.programs`' lines: the known ones, and those llama-swap has started.
+pub fn engines_in(programs: str, started: Vec<Engine>) -> Vec<(u32, str)> {
     let out: Vec<(u32, str)> = []
     for line in programs.lines() {
         let at: u64 = 0
         while at < line.len() && line.byte(at) != ' ' { at += 1 }
         if at == line.len() { continue }
-        let name = known_engine(program_of(line[at + 1..line.len()]))
+        let program = program_of(line[at + 1..line.len()])
+        let name = known_engine(program)
+        if name == "" && started.find({ e => e.name == program }) is .Some(_) { name = program }
         let pid = std.num.parse_u64(line[0..at]) ?? 0
         if name != "" && pid > 0 { out.push((pid.to_u32(), name)) }
     }
@@ -244,4 +456,4 @@ pub fn engines_in(programs: str) -> Vec<(u32, str)> {
 }
 
 /// The strip shows no charts, so it doesn't ask for what they need.
-priv fn Job.is_for_strip(job: Job) -> bool { job is .FetchRows || job is .FetchEngines }
+priv fn Job.is_for_strip(job: Job) -> bool { !job.is_fetch() || job is .FetchRows || job is .FetchEngines }
