@@ -100,7 +100,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if d.ask is .Some(q) { confirm(q, mut v) }
+        if d.ask is .Some(q) { confirm(q, mut v) } else if d.connect.open { connect_panel(d, mut v) }
     }
 }
 
@@ -412,7 +412,11 @@ priv fn models(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let st = panel(mut v)
     v.col("models", ui.Box { gap: 12.0, style: st }) { mut v =>
-        subheading(mut v, "title", "Models")
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            subheading(mut v, "title", "Models")
+            v.space()
+            button(mut v, "connect", "Connect an app", .Ghost, false, .Connect(.Show))
+        }
         if d.models.is_empty() {
             v.text("none", "Models in llama-swap's config.yaml show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
@@ -505,10 +509,16 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
             v.row_at("flight", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 let strong = ink(mut v, 12.5, ui.FACE_REGULAR, t.text)
                 let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
-                cell(mut v, "model", f.model, .Fixed(190.0), strong)
-                cell(mut v, "engine", d.engine(f.model), .Fixed(90.0), soft)
-                cell(mut v, "path", f.req_path, .Fill, soft)
-                cell(mut v, "from", f.remote_ip, .Fixed(110.0), soft)
+                let app = app_of(f.req_headers)
+                let engine = d.engine(f.model)
+                v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
+                    cell(mut v, "model", if engine == "" { f.model } else { "${f.model} on $engine" }, .Fill, soft)
+                }
+                v.col("where", ui.Box { gap: 1.0 }) { mut v =>
+                    cell(mut v, "path", f.req_path, .Fill, soft)
+                    cell(mut v, "from", if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, .Fill, soft)
+                }
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
                 button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
             }
