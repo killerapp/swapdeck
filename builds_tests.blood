@@ -171,3 +171,12 @@ test "GitHub lists builds for the usual cards" {
         }
     }
 }
+
+test "offers other builds only to a model that starts llama-server" {
+    let old = Build { dir: "/x/b13494", exe: "/x/b13494/llama-server", number: 13494 }
+    let new = Build { dir: "/x/b13678", exe: "/x/b13678/llama-server", number: 13678 }
+    let b = Builds { found: [new.clone(), old.clone()] }
+    assert b.others(Plan { model: "a", exe: "/x/b13678/llama-server" }) == [old.clone()]
+    assert b.others(Plan { model: "a", exe: "/opt/vllm" }).is_empty()
+    assert b.others(Plan { model: "a", exe: "ghcr.io/ggml-org/llama.cpp:server-b13500" }).is_empty()
+}

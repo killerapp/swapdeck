@@ -35,12 +35,13 @@ pub struct Release {
 pub enum Newest { Unasked, Asking, Known(Vec<Release>), Failed(str) }
 
 /// What the person did on the page about engines.
-@derive(Copy)
 pub enum BuildsMsg {
     /// Ask GitHub what is newest.
     Check
     /// Look at the folders again.
     Look
+    /// Show or hide the builds this model could use instead.
+    Switch(str)
 }
 
 /// Everything the page about engines keeps.
@@ -55,6 +56,8 @@ pub struct Builds {
     pub missing: Vec<str> = []
     /// For `main`: look at the folders again.
     pub look: bool = true
+    /// The model whose other builds are on show, or nothing.
+    pub switching: str = ""
     pub newest: Newest = .Unasked
     /// For `main`: ask GitHub now.
     pub ask: bool = false
@@ -200,14 +203,15 @@ pub fn Builds.refresh(mut b: Builds, text: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-pub fn on_builds(mut d: Deck, msg: BuildsMsg) {
-    match msg {
+pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
+    match move msg {
         .Check => {
             if d.builds.newest is .Asking { return }
             d.builds.newest = .Asking
             d.builds.ask = true
         }
         .Look => d.builds.look = true
+        .Switch(id) => d.builds.switching = if d.builds.switching == id { "" } else { id }
     }
 }
 
@@ -267,6 +271,12 @@ pub fn Builds.kinds(b: Builds) -> Vec<str> {
     let out: Vec<str> = []
     for x in if used.is_empty() { b.found.clone() } else { used } { if !out.contains(x.on) { out.push(x.on.clone()) } }
     out
+}
+
+/// The builds `p`'s model could use instead. Only a model that starts llama-server itself has any.
+pub fn Builds.others(b: Builds, p: Plan) -> Vec<Build> {
+    if !is_full_path(p.exe) || program_of(p.exe) != "llama-server" { return [] }
+    b.found.filter { x => !same_path(x.exe, p.exe) }
 }
 
 /// The highest build number on disk for `on`.

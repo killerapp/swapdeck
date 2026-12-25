@@ -321,7 +321,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.usage_stale = true
         }
         .Overlay => d.overlay_flip = true
-        .Builds(m) => on_builds(mut d, m)
+        .Builds(m) => on_builds(mut d, move m)
         .Library(m) => on_library(mut d, move m)
         .Connect(m) => on_connect(mut d.connect, move m)
         .Forget => d.ask = .Some(Question {
