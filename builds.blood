@@ -256,14 +256,20 @@ priv fn is_part(file: str) -> bool {
     false
 }
 
-/// Deletes a build's folder and says how it went. It is renamed first: Windows refuses that while a
-/// program in it runs, so a build in use is never left half deleted.
+/// Whether nothing runs `file`: the system refuses to open a running program for writing.
+priv fn is_idle(file: str) -> bool needs { std.sys.Fs } {
+    try { let fd = std.sys.Fs.open(file, .Append)?; std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Deletes a build's folder and says how it went. Every file is tried first, because Windows would
+/// delete the rest of a build while its program runs.
 pub fn remove_build(dir: str) -> str needs { std.sys.Fs } {
     let name = last_part(dir)
     if look_in(dir) is .None { return "$name isn't there any more" }
     for e in entries(dir) {
         if !(e.kind is .File) || !is_part(e.name) { return "Nothing was removed: ${e.name} in $name isn't part of llama.cpp. Remove the folder by hand" }
     }
+    for e in entries(dir) { if !is_idle("$dir/${e.name}") { return "$name can't be removed. A program may be using it" } }
     let gone = "$dir.removed.part"
     std.sys.Fs.rename(dir, gone) catch { std.sys.IoError { .. } => return "$name can't be removed. A program may be using it" }
     std.sys.Fs.remove_tree(gone) catch { std.sys.IoError { .. } => return "Some of $name is left in $gone" }

@@ -283,23 +283,25 @@ test "checks by itself only when asked to, once, and only for this computer" {
     assert !d.builds.ask
 }
 
-/// Windows only: elsewhere a running program's folder can be deleted.
 test "a build that runs is left whole" {
-    if !(std.os.target() is .Windows) { return }
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        let windows = std.os.target() is .Windows
+        let program = if windows { "${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/System32/PING.EXE" } else { "/bin/sleep" }
+        let args: Vec<str> = if windows { ["-n", "60", "127.0.0.1"] } else { ["60"] }
         let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
             let dir = "$root/b13494"
+            let server = if windows { "$dir/llama-server.exe" } else { "$dir/llama-server" }
             std.sys.Fs.make_dir_all(dir)?
-            let _ = std.sys.Fs.copy_file_with("${std.sys.Env.var("SystemRoot") ?? "C:/Windows"}/System32/PING.EXE", "$dir/llama-server.exe", std.sys.CopyOptions {})?
+            let _ = std.sys.Fs.copy_file_with(program, server, std.sys.CopyOptions {})?
             std.sys.write_text("$dir/ggml.dll", "1")?
-            let c = std.sys.command("$dir/llama-server.exe")
-            for a in ["-n", "60", "127.0.0.1"] { std.sys.arg(mut c, a) }
+            let c = std.sys.command(server)
+            for a in args { std.sys.arg(mut c, a) }
             let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
             let said = remove_build(dir)
             let whole = std.sys.Fs.exists("$dir/ggml.dll") catch { std.sys.IoError { .. } => false }
             child.abort()
-            std.sys.Stdio.eprintln("SAID $said, whole $whole")
             assert said.contains("may be using it") && whole
+            assert remove_build(dir) == "b13494 is removed" && !std.sys.Fs.exists("$dir.removed.part")?
         })?; true } catch { _ => false }
         assert fine
     }
