@@ -154,6 +154,7 @@ test "a failed ask says why" {
         let gone = ask_github(Site { tool: "curl", base: "file:///nowhere", name: "GitHub" })
         assert gone is .Failed(why) && why != ""
     }
+    assert curl_fault("GitHub", 22, "curl: (22) The requested URL returned error: 403").contains("hour")
 }
 
 /// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
