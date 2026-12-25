@@ -211,7 +211,7 @@ fn refusal(status: u16) -> (str, bool) {
 
 /// Reads one stream of events until it ends, passing on each.
 priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) -> Option<(str, bool)>
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, http.HostLookup }
     fails { http.ClientError, BadKey }
 {
     let req = request(to, .Get, path)?
@@ -236,7 +236,7 @@ priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) 
 /// Keeps one stream open, trying again after a pause when it ends. Only the `main` one reports
 /// that llama-swap is up or down.
 pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
-    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, http.HostLookup, std.tasks.Tasks }
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.HostLookup, std.tasks.Tasks }
 {
     while !std.tasks.scope_cancelled() {
         let end: Option<(str, bool)> = try { if is_secure(to.url) { listen_secure(to, path, main, news)? } else { listen(to, path, main, news)? } } catch {
@@ -245,7 +245,7 @@ pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
             e => .Some((explain(e), false))
         }
         let .Some((why, denied)) = end else { return }
-        provide { std.sys.Host } { std.sys.Stdio.eprintln("PROBE $path: $why") }
+        std.sys.Stdio.eprintln("PROBE $path: $why")
         if main && !std.tasks.scope_cancelled() {
             if news.send(.Down { why, denied }) is .Err(_) { return }
         }
