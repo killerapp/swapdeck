@@ -55,6 +55,8 @@ pub enum Msg {
     SaveServer { index: u64, server: Server }
     /// Take a server off the list.
     DropServer(u64)
+    /// Connect again now.
+    Reconnect
     HideFault
     LogsFrom(u64)
     HoldLogs
@@ -385,6 +387,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .UseServer(at) => d.use_server(at)
         .SaveServer { index, server } => d.save_server(index, move server)
         .DropServer(at) => d.drop_server(at)
+        .Reconnect => d.redial = true
         .HideFault => d.fault = ""
         .LogsFrom(n) => d.logs_from = n
         .ShowHidden => d.show_hidden = !d.show_hidden
@@ -454,7 +457,9 @@ pub fn hear(mut d: Deck, move news: News) {
             d.ask_version()
         }
         .Down { why, denied } => {
-            d.link = .Down { why, denied }
+            // ssh hangs up when nothing listens over there, which looks like this from here.
+            let hung_up = d.reach is .Open && why == "The connection broke off"
+            d.link = .Down { why: if hung_up { "llama-swap isn't answering on ${d.ssh}" } else { why }, denied }
             // It may come back with other settings, or as another version.
             d.remote = Remote {}
             d.version = ""
@@ -510,6 +515,7 @@ pub fn hear(mut d: Deck, move news: News) {
             if r is .Failed(why) && !(d.link is .Down { .. }) { d.link = .Down { why: "The SSH connection didn't open", denied: false } }
             d.reach = r
         }
+        .Files(n) => hear_files(mut d, move n)
         .Cards(c) => d.cards = c
         .Engines(e) => d.hear_engines(move e)
         .Settings(r) => d.remote = r

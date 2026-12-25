@@ -62,7 +62,7 @@ pub fn Deck.suggest_folder(mut d: Deck) -> bool {
     let config = found != ""
     if !config { found = folder_in(d.engines.map { e => e.cmd.clone() }) }
     if found == "" || (d.library.folder.value != "" && d.library.folder.value != d.library.hint) { return false }
-    if std.path.host_flavor() is .Windows { found = found.replace("/", "\\") }
+    if d.library.windows { found = found.replace("/", "\\") }
     d.library.hint = found.clone()
     if config { d.library.use_folder(found); d.library.changed = true; d.scan_library() } else { d.library.folder.set(found) }
     true
@@ -127,8 +127,11 @@ pub fn serves(cmd: str, url: str) -> bool {
 }
 
 /// The config file of the llama-swap on this computer that answers at `url`, or "".
-priv fn find_config(url: str) -> str needs { Strip, std.sys.Fs } {
-    for x in swaps_here() {
+priv fn find_config(url: str) -> str needs { Strip, std.sys.Fs } { config_in(swaps_here(), url) }
+
+/// The config file of the one of `swaps` that answers at `url`, or "".
+pub fn config_in(swaps: Vec<(str, str, str)>, url: str) -> str needs { std.sys.Fs } {
+    for x in swaps {
         let (exe, cmd, dir) = x
         if !serves(cmd, url) { continue }
         for place in config_places(exe, cmd, dir) {
@@ -147,7 +150,13 @@ priv fn swaps_here() -> Vec<(str, str, str)> needs { Strip, std.sys.Fs } {
         let lines = std.text.from_utf8_lossy(room[0..n.to_u64()]).split("\n")
         for i in 0..lines.len() / 2 { out.push((lines[i * 2].clone(), lines[i * 2 + 1].clone(), "")) }
     }
-    if !(std.os.target() is .Linux) { return out }
+    if std.os.target() is .Linux { for x in swaps_in_proc() { out.push(x.clone()) } }
+    out
+}
+
+/// The same, going by what Linux keeps in `/proc`. A system without that has none.
+pub fn swaps_in_proc() -> Vec<(str, str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str, str)> = []
     for e in entries("/proc") {
         if e.name.byte(0) < '0' || e.name.byte(0) > '9' { continue }
         let raw = std.sys.Fs.read_text("/proc/${e.name}/cmdline") catch { _ => continue }

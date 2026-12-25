@@ -59,7 +59,7 @@ pub struct Backup { pub path: str, pub when: str }
 pub enum Applied { Unasked, Waiting, Refused, Done }
 
 /// What `main` should do with the file.
-pub enum Wish { Nothing, Read, ReadBackup, Write(str) }
+pub enum Wish { Nothing, Read, ReadBackup, Write { text: str, at: i64 } }
 
 pub struct Conf {
     /// Where llama-swap's config file is, or "" when nobody has said.
@@ -93,6 +93,9 @@ pub struct Conf {
     /// llama-swap said that it reloads by itself when the file changes.
     pub watched: bool = false
     pub wish: Wish = .Nothing
+    /// The file is being read for the first time, or saved. On another computer that takes a moment.
+    pub reading: bool = false
+    pub saving: bool = false
     pub file_field: ui.TextField = ui.TextField {}
     pub name_field: ui.TextField = ui.TextField {}
     pub aliases_field: ui.TextField = ui.TextField {}
@@ -321,6 +324,8 @@ priv fn Conf.keep(mut c: Conf) -> bool {
 }
 
 pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
+    // What is typed now would be lost when the saved file comes back.
+    if d.conf.saving { return }
     d.conf.wrong = ""
     match move msg {
         .EditFile(x) => { let _ = d.conf.file_field.apply_change(x) }
@@ -426,7 +431,7 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             let text = d.conf.text.clone()
             d.conf.redraft(text) catch { CantEdit { why } => d.conf.wrong = why }
         }
-        .Yes => if std.mem.replace(mut d.conf.review, .None) is .Some(r) { d.conf.wish = .Write(r.text) }
+        .Yes => if std.mem.replace(mut d.conf.review, .None) is .Some(r) { d.conf.wish = .Write { text: r.text.clone(), at: d.wall + d.zone } }
         .No => d.conf.review = .None
     }
 }
@@ -489,55 +494,129 @@ priv fn last_backup(file: str) -> Option<Backup> needs { std.sys.Fs } {
     .Some(Backup { path: "$folder$best", when: "${s[9..11]}:${s[11..13]}, $day ${MONTHS[month - 1]}" })
 }
 
+/// What to do with the file named first.
+pub enum ConfJob {
+    Read(str)
+    /// Read the newest copy as well.
+    ReadBackup(str)
+    /// Save `text` if the file still holds `was`. `at` is the time where the person is, to name the copy after.
+    Write { file: str, was: str, text: str, at: i64 }
+}
+
+/// A file as it is on disk, or why it can't be read.
+pub struct OnDisk { pub file: str, pub text: Result<str, str>, pub backup: Option<Backup> = .None }
+
+pub enum ConfNews {
+    Is(OnDisk)
+    /// The file and its newest copy's text.
+    Copy { now: OnDisk, copy: Result<str, str> }
+    Saved(OnDisk)
+    /// Nothing was saved, or not everything. `now` is there when the file isn't what it was.
+    Unsaved { why: str, now: Option<OnDisk> }
+}
+
+pub fn ConfJob.undone(j: ConfJob, why: str) -> ConfNews {
+    match j {
+        .Read(file) | .ReadBackup(file) => .Is(OnDisk { file: file.clone(), text: .Err("Can't read $file: $why") })
+        // It may have broken off after the new file was in place.
+        .Write { file, .. } => .Unsaved { why: "swapdeck can't tell whether $file was saved: $why. It shows here as it is once the connection is back.", now: .None }
+    }
+}
+
+/// The job the page asked for, once.
+pub fn Conf.job(mut c: Conf) -> Option<ConfJob> {
+    if c.saving || c.file == "" { return .None }
+    match std.mem.replace(mut c.wish, .Nothing) {
+        .Nothing => .None
+        .Read => { c.reading = true; .Some(.Read(c.file.clone())) }
+        .ReadBackup => .Some(.ReadBackup(c.file.clone()))
+        .Write { text, at } => { c.saving = true; .Some(.Write { file: c.file.clone(), was: c.text.clone(), text, at }) }
+    }
+}
+
 /// Reads or writes the config file when the page asked for it. True when that may have changed the page.
 pub fn turn_file(mut d: Deck) -> bool needs { std.sys.Fs } {
-    match std.mem.replace(mut d.conf.wish, .Nothing) {
-        .Nothing => return false
-        .Read => read_file(mut d.conf)
-        .ReadBackup => {
-            read_file(mut d.conf)
-            let .Some(b) = d.conf.backup else { return true }
-            let text = std.sys.Fs.read_text(b.path) catch { _ => { d.conf.wrong = "Can't read ${b.path}"; return true } }
-            propose(mut d, "Undo the save from ${b.when}?", "Undo", text)
-        }
-        .Write(text) => write_file(mut d, text)
-    }
+    let .Some(j) = d.conf.job() else { return false }
+    hear_conf(mut d, do_conf(j))
     true
 }
 
-priv fn read_file(mut c: Conf) needs { std.sys.Fs } {
-    if c.file == "" { return }
-    let text = std.sys.Fs.read_text(c.file) catch {
-        std.sys.IoError { .. } => { c.unread("Can't read ${c.file}"); return }
-        std.Malformed { .. } => { c.unread("${c.file} isn't a text file"); return }
+pub fn do_conf(j: ConfJob) -> ConfNews needs { std.sys.Fs } {
+    match j {
+        .Read(file) => .Is(read_file(file))
+        .ReadBackup(file) => {
+            let now = read_file(file)
+            let .Some(b) = now.backup else { return .Is(move now) }
+            let copy: Result<str, str> = try { .Ok(std.sys.Fs.read_text(b.path)?) } catch { _ => .Err("Can't read ${b.path}") }
+            .Copy { now, copy }
+        }
+        .Write { file, was, text, at } => write_file(file, was, text, at)
     }
-    c.load(text)
-    c.backup = last_backup(c.file)
 }
 
-priv fn write_file(mut d: Deck, text: str) needs { std.sys.Fs } {
-    // Someone may have edited it since, by hand or from another window.
-    let now = std.sys.Fs.read_text(d.conf.file) catch { _ => { d.conf.wrong = "Nothing was saved: can't read ${d.conf.file}"; return } }
-    if now != d.conf.text {
-        d.conf.load(now)
-        d.conf.wrong = "Nothing was saved. The file was changed by something else in the meantime, and this is how it is now."
-        return
+priv fn read_file(file: str) -> OnDisk needs { std.sys.Fs } {
+    let text: Result<str, str> = try { .Ok(std.sys.Fs.read_text(file)?) } catch {
+        std.sys.IoError { .. } => .Err("Can't read $file")
+        std.Malformed { .. } => .Err("$file isn't a text file")
     }
-    let at = d.wall + d.zone
-    let copy = "${d.conf.file}.bak-${stamp(at)}$MARK"
+    let backup: Option<Backup> = if text is .Ok(_) { last_backup(file) } else { .None }
+    OnDisk { file: file.clone(), text, backup }
+}
+
+priv fn write_file(file: str, was: str, text: str, at: i64) -> ConfNews needs { std.sys.Fs } {
+    // Someone may have edited it since, by hand or from another window.
+    let now = read_file(file)
+    if now.text is .Err(_) { return .Unsaved { why: "Nothing was saved: can't read $file", now: .None } }
+    if now.text != .Ok(was.clone()) {
+        return .Unsaved { why: "Nothing was saved. The file was changed by something else in the meantime, and this is how it is now.", now: .Some(move now) }
+    }
+    let when = at
+    let copy = "$file.bak-${stamp(when)}$MARK"
     try {
-        while std.sys.Fs.exists(copy)? { at += 1; copy = "${d.conf.file}.bak-${stamp(at)}$MARK" }
+        while std.sys.Fs.exists(copy)? { when += 1; copy = "$file.bak-${stamp(when)}$MARK" }
         // The file can hold keys, so its copy stays as private as it is.
-        let _ = std.sys.Fs.copy_file_with(std.sys.Fs.resolve(d.conf.file)?, copy, std.sys.CopyOptions {})?
-    } catch { _ => { d.conf.wrong = "Nothing was saved: can't make a copy of the file next to it."; return } }
+        let _ = std.sys.Fs.copy_file_with(std.sys.Fs.resolve(file)?, copy, std.sys.CopyOptions {})?
+    } catch { _ => return .Unsaved { why: "Nothing was saved: can't make a copy of the file next to it.", now: .None } }
     // Written through a link, so the link stays.
-    let failed = try { std.sys.write_text(std.sys.Fs.resolve(d.conf.file)?, text)?; false } catch { _ => true }
-    if failed { d.conf.wrong = "The file couldn't be saved. A copy from before is in $copy"; return }
-    let added = if d.conf.adding { d.conf.id_field.value.trim().clone() } else { "" }
-    d.conf.adding = false
-    d.conf.draft = d.conf.text.clone()
-    if added != "" { d.conf.picked = added }
-    d.conf.applied = .Waiting
-    d.conf.load(text)
-    d.conf.backup = last_backup(d.conf.file)
+    let failed = try { std.sys.write_text(std.sys.Fs.resolve(file)?, text)?; false } catch { _ => true }
+    if failed { return .Unsaved { why: "The file couldn't be saved. A copy from before is in $copy", now: .None } }
+    .Saved(OnDisk { file: file.clone(), text: .Ok(text.clone()), backup: last_backup(file) })
+}
+
+/// Takes in the file as it is on disk now.
+priv fn Conf.take_in(mut c: Conf, now: OnDisk) {
+    match now.text {
+        .Ok(text) => { c.load(text); c.backup = now.backup.clone() }
+        .Err(why) => c.unread(why)
+    }
+}
+
+pub fn hear_conf(mut d: Deck, move n: ConfNews) {
+    match move n {
+        .Is(now) => if now.file == d.conf.file { d.conf.reading = false; d.conf.take_in(now) }
+        .Copy { now, copy } => {
+            if now.file != d.conf.file { return }
+            d.conf.take_in(now)
+            let .Some(b) = now.backup else { return }
+            match copy {
+                .Ok(text) => propose(mut d, "Undo the save from ${b.when}?", "Undo", text)
+                .Err(why) => d.conf.wrong = why
+            }
+        }
+        .Unsaved { why, now } => {
+            d.conf.saving = false
+            if now is .Some(x) && x.file == d.conf.file { d.conf.take_in(x) }
+            d.conf.wrong = why
+        }
+        .Saved(now) => {
+            d.conf.saving = false
+            if now.file != d.conf.file { return }
+            let added = if d.conf.adding { d.conf.id_field.value.trim().clone() } else { "" }
+            d.conf.adding = false
+            d.conf.draft = d.conf.text.clone()
+            if added != "" { d.conf.picked = added }
+            d.conf.applied = .Waiting
+            d.conf.take_in(now)
+        }
+    }
 }

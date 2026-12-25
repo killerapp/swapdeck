@@ -95,6 +95,8 @@ pub fn Deck.take_up(mut d: Deck, at: u64) {
     d.conf.start(s.config_file)
     d.library.use_folder(s.models_folder)
     d.library.hint = ""; d.library.hint_from = ""
+    d.library.out = []
+    d.library.windows = on_windows()
     // What GitHub said and a download under way have nothing to do with the server.
     let b = std.mem.replace(mut d.builds, Builds {})
     d.builds.auto = b.auto

@@ -536,10 +536,20 @@ pub fn Hub.release(move h: Hub) {
 
 /// Sends what the window asked for and takes in what came back. True when there was any.
 pub fn Hub.turn(h: Hub, mut d: Deck) -> bool {
-    for j in std.mem.take(mut d.library.out) { let _ = h.jobs.try_send(j.clone()) }
+    // With SSH, whatever is about files goes out with `Deck.send_files`.
+    let later: Vec<HubJob> = []
+    for j in std.mem.take(mut d.library.out) {
+        if d.ssh != "" && (j is .Scan(_) || j is .Remove { .. }) { later.push(j.clone()) } else { let _ = h.jobs.try_send(j.clone()) }
+    }
+    d.library.out = later
     for f in std.mem.take(mut d.library.asks) { let _ = h.asks.try_send(f.clone()) }
     let any = false
-    while h.news.try_recv() is .Ok(n) { hear_library(mut d, n); any = true }
+    while h.news.try_recv() is .Ok(n) {
+        // This computer's folder, from before the person went to another.
+        if d.ssh != "" && (n is .Shelf { .. } || n is .Removed { .. }) { continue }
+        hear_library(mut d, n)
+        any = true
+    }
     any
 }
 

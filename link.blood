@@ -3,8 +3,21 @@
 namespace swapdeck
 
 /// Where llama-swap is. The key is only ever sent to `url`; it is not saved or shown. `tool` is the curl
-/// that `https://` addresses go through.
-pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl" }
+/// that `https://` addresses go through. With `ssh`, `url` is its address over there, and requests go to the
+/// port here that ssh carries there.
+pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl", pub ssh: bool = false }
+
+/// The way in while there is one. `door` is the port `keep_ssh` holds open, or 0.
+priv fn Target.through(to: Target, door: std.sync.Atomic<u64>) -> Option<Target> {
+    if !to.ssh { return .Some(Target { url: to.url.clone(), key: to.key.clone(), tool: to.tool.clone() }) }
+    let port = door.load(.Acquire)
+    if port == 0 { return .None }
+    // Whatever follows the host and port stays.
+    let rest = to.url["http://".len()..to.url.len()]
+    let at = rest.find("/") catch { std.NotFound { .. } => rest.len() }
+    let path = rest[at..rest.len()]
+    .Some(Target { url: "http://127.0.0.1:$port$path", key: to.key.clone(), tool: to.tool.clone() })
+}
 
 /// Something to ask of llama-swap.
 @derive(std.Eq)
@@ -47,6 +60,8 @@ pub enum News {
     Down { why: str, denied: bool }
     /// How the SSH connection is doing.
     Reach(Reach)
+    /// Something about the files on llama-swap's computer, over SSH.
+    Files(FileNews)
     Told(Event)
     Cards(Vec<Card>)
     Rows(Vec<Row>)
@@ -204,11 +219,20 @@ fn perform(to: Target, job: Job) -> News needs { http.Client, std.sys.Process } 
     .Done { job: job.clone(), fault: .Some(fault) }
 }
 
+/// What to say of a job that there was no connection for.
+priv fn missed(job: Job) -> News {
+    let why = "The SSH connection isn't open"
+    if job is .FetchSettings { return .Settings(Remote { why }) }
+    if job is .FetchVersion { return .Version("") }
+    .Done { job: job.clone(), fault: .Some(why) }
+}
+
 /// Takes jobs until the channel closes.
-pub fn work(to: Target, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Process } {
+pub fn work(to: Target, door: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
-        if news.send(perform(to, job)) is .Err(_) { return }
+        let done = if to.through(door) is .Some(t) { perform(t, job) } else { missed(job) }
+        if news.send(move done) is .Err(_) { return }
     }
 }
 
@@ -244,10 +268,15 @@ priv fn listen(to: Target, path: str, main: bool, news: std.sync.Channel<News>) 
 
 /// Keeps one stream open, trying again after a pause when it ends. Only the `main` one reports
 /// that llama-swap is up or down.
-pub fn follow(to: Target, path: str, main: bool, news: std.sync.Channel<News>)
+pub fn follow(way: Target, door: std.sync.Atomic<u64>, path: str, main: bool, news: std.sync.Channel<News>)
     needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, http.HostLookup, std.tasks.Tasks }
 {
     while !std.tasks.scope_cancelled() {
+        let .Some(to) = way.through(door) else {
+            // `keep_ssh` tells how that is going.
+            std.tasks.sleep(std.time.nanos(200_000_000)) catch { _ => return }
+            continue
+        }
         let end: Option<(str, bool)> = try { if is_secure(to.url) { listen_secure(to, path, main, news)? } else { listen(to, path, main, news)? } } catch {
             BadKey {} => .Some(("The API key has characters that can't be sent", true))
             NoAnswer { why } => .Some((why, false))

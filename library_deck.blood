@@ -32,6 +32,8 @@ pub struct Library {
     /// The models folder. Empty until the person sets it.
     pub root: str = ""
     pub folder: ui.TextField = ui.TextField {}
+    /// The folder is on a Windows computer.
+    pub windows: bool = on_windows()
     /// The folder swapdeck suggests, and what it was worked out from.
     pub hint: str = ""
     pub hint_from: str = ""
@@ -77,7 +79,7 @@ pub fn Library.use_folder(mut l: Library, typed: str) {
 
 pub fn Deck.scan_library(mut d: Deck) {
     if d.library.root == "" { return }
-    let whole = std.path.is_abs_in(std.path.host_flavor(), d.library.root)
+    let whole = std.path.is_abs_in(if d.library.windows { .Windows } else { .Posix }, d.library.root)
     if !whole { d.library.trouble = "Type the whole path of the folder"; return }
     d.library.scanning = true
     d.library.out.push(.Scan(d.library.root.clone()))
@@ -119,6 +121,7 @@ priv fn Library.get(mut l: Library, files: Vec<Half>) {
 }
 
 pub fn on_library(mut d: Deck, move msg: LibraryMsg) {
+    if d.ssh != "" && (msg is .Get(_) || msg is .Continue(_)) { d.library.fault = NOT_THERE; return }
     match move msg {
         .Finding(yes) => d.library.finding = yes
         .EditFolder(c) => { let _ = d.library.folder.apply_change(c) }
@@ -198,8 +201,7 @@ priv fn size_of(m: Option<Item>) -> u64 { if m is .Some(x) { x.size } else { 0 }
 
 /// Where a file is, the way this system writes it.
 priv fn Library.path_of(l: Library, rel: str) -> str {
-    let path = std.path.join(l.root, rel)
-    if std.path.host_flavor() is .Windows { path.replace("/", "\\") } else { path }
+    if l.windows { std.path.join(l.root, rel).replace("/", "\\") } else { "${l.root}/$rel" }
 }
 
 /// Asks before deleting a model, and says who would miss it. A loaded one can't be deleted.
@@ -286,3 +288,5 @@ pub fn Move.left_text(m: Move) -> str {
     if mins < 60 { return "$mins min left" }
     "${mins / 60} h ${mins % 60} min left"
 }
+
+pub fn on_windows() -> bool { std.path.host_flavor() is .Windows }

@@ -156,32 +156,37 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
 }
 
 /// Runs the window over one connection. True means the settings changed and to connect again.
-priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, hub: Hub, depot: Depot, dir: str) -> bool
+priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, way: Tunnel, hub: Hub, depot: Depot, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
+    let files = std.sync.Channel.new<FileJob>(0)
+    let door = std.sync.Atomic.new(0u64)
     let again = scope {
-        let states = fork { follow(to, "/api/events", true, news) }
-        let logs = fork { follow(to, "/api/events/logs?stream=proxy&stream=upstream", false, news) }
+        let line = fork { if to.ssh { keep_ssh(way, door, files, news) } }
+        let states = fork { follow(to, door, "/api/events", true, news) }
+        let logs = fork { follow(to, door, "/api/events/logs?stream=proxy&stream=upstream", false, news) }
         // Loading holds a worker until the model is up, so there are a few.
-        let a = fork { work(to, jobs, news) }
-        let b = fork { work(to, jobs, news) }
-        let c = fork { work(to, jobs, news) }
-        let again = turn_until_done(mut r, mut d, jobs, news, hub, depot, dir)
+        let a = fork { work(to, door, jobs, news) }
+        let b = fork { work(to, door, jobs, news) }
+        let c = fork { work(to, door, jobs, news) }
+        let again = turn_until_done(mut r, mut d, jobs, news, files, hub, depot, dir)
         jobs.close()
         news.close()
-        states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel()
+        files.close()
+        line.cancel(); states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel()
         again
     }
     jobs.release()
     news.release()
+    files.release()
     again
 }
 
 priv const GAUGE_NS: u64 = 2_000_000_000
 
-priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, hub: Hub, depot: Depot, dir: str) -> bool
+priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, files: std.sync.Channel<FileJob>, hub: Hub, depot: Depot, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Clock, std.sys.Fs }
 {
     let gauged = std.sys.Clock.now()
@@ -214,7 +219,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         }
         write_history(mut d, dir)
         if d.find_conf() { changed = true }
-        if turn_file(mut d) { changed = true }
+        if d.ssh != "" { d.send_files(files) } else if turn_file(mut d) { changed = true }
         if (d.page == .Library || d.page == .Engines) && d.suggest_folder() { changed = true }
         if d.conf.file_changed || d.here_changed || d.servers_changed {
             d.servers_changed = false
@@ -227,7 +232,7 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         d.check_builds()
         if depot.turn(mut d) { changed = true }
         if d.builds.models != d.library.root { d.builds.models = d.library.root.clone(); d.builds.look = true }
-        if (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
+        if d.ssh == "" && (d.page == .Engines || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
         if d.builds.auto_changed {
             d.builds.auto_changed = false
             let why = save_settings(dir, settings_of(d))
@@ -315,7 +320,8 @@ pub fn main() -> u8 {
                 let (key, trouble) = read_key(d.key_file)
                 if trouble != "" { d.fault = trouble }
                 open_history(mut d, dir)
-                if !session(mut r, mut d, Target { url: d.url.clone(), key, tool: site.tool.clone() }, hub, depot, dir) { break }
+                let s = d.current()
+                if !session(mut r, mut d, Target { url: s.url.clone(), key, tool: site.tool.clone(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), hub, depot, dir) { break }
                 d.reset()
                 d.fault = save_settings(dir, settings_of(d))
             }

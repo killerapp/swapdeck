@@ -271,7 +271,7 @@ pub fn run_overlay(dir: str) -> u8
     loop {
         let s = load_settings(dir).now()
         let (key, _) = read_key(s.key_file)
-        if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path() }, mut p, dir) { break }
+        if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), mut p, dir) { break }
     }
     p.on = false
     save_place(dir, p)
@@ -279,24 +279,30 @@ pub fn run_overlay(dir: str) -> u8
 }
 
 /// True means Settings changed and to connect again.
-priv fn overlay_session(s: Server, to: Target, mut p: Place, dir: str) -> bool
+priv fn overlay_session(s: Server, to: Target, way: Tunnel, mut p: Place, dir: str) -> bool
     needs { Strip, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
+    // The strip asks nothing of the files there.
+    let files = std.sync.Channel.new<FileJob>(0)
+    let door = std.sync.Atomic.new(0u64)
     let again = scope {
-        let states = fork { follow(to, "/api/events", true, news) }
+        let line = fork { if to.ssh { keep_ssh(way, door, files, news) } }
+        let states = fork { follow(to, door, "/api/events", true, news) }
         // It tells when something else asks for the pause too.
-        let logs = fork { follow(to, "/api/events/logs?stream=proxy", false, news) }
-        let a = fork { work(to, jobs, news) }
+        let logs = fork { follow(to, door, "/api/events/logs?stream=proxy", false, news) }
+        let a = fork { work(to, door, jobs, news) }
         let again = overlay_loop(s, jobs, news, mut p, dir)
         jobs.close()
         news.close()
-        states.cancel(); logs.cancel(); a.cancel()
+        files.close()
+        line.cancel(); states.cancel(); logs.cancel(); a.cancel()
         again
     }
     jobs.release()
     news.release()
+    files.release()
     again
 }
 

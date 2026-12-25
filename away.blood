@@ -1,0 +1,90 @@
+/// Work on the files of llama-swap's computer when that is another one. The window never waits for the network:
+/// it hands a `FileJob` to the task that holds the connection and hears a `FileNews` later. The work itself is
+/// the same code that reads this computer's disk.
+namespace swapdeck
+
+pub enum FileJob {
+    Conf(ConfJob)
+    /// Find the config file of the llama-swap that answers at this address over there.
+    Find(str)
+    /// List the engines these plans point at, and the models in ninfer's format in this folder.
+    Look { plans: Vec<Plan>, models: str }
+    /// Delete the build in this folder.
+    Drop(str)
+    /// Look through the models folder, or delete from it.
+    Library(HubJob)
+}
+
+pub enum FileNews {
+    /// What the computer there runs.
+    System { windows: bool }
+    Conf(ConfNews)
+    Config(str)
+    Looked(Looked)
+    Dropped(str)
+    Library(HubNews)
+}
+
+/// Does one job on whichever files are provided.
+pub fn do_files(job: FileJob) -> FileNews needs { std.sys.Fs } {
+    match job {
+        .Conf(j) => .Conf(do_conf(j))
+        .Find(url) => .Config(config_in(swaps_in_proc(), url))
+        .Look { plans, models } => .Looked(look_around_for(plans, models))
+        .Drop(dir) => .Dropped(remove_build(dir))
+        .Library(.Scan(root)) => .Library(.Shelf { root: root.clone(), shelf: scan(root) })
+        .Library(.Remove { root, files, what }) => .Library(.Removed { what: what.clone(), fault: remove_files(root, files) })
+        // The rest of the library's jobs ask the internet, not a disk.
+        .Library(_) => job.undone()
+    }
+}
+
+/// The news when the connection broke off before or while the job was done.
+pub fn FileJob.undone(job: FileJob) -> FileNews {
+    let why = "the SSH connection broke off"
+    match job {
+        .Conf(j) => .Conf(j.undone(why))
+        .Find(_) => .Config("")
+        .Look { .. } => .Looked(Looked { whole: false })
+        .Drop(dir) => .Dropped("${last_part(dir)} may not be removed: $why")
+        .Library(.Remove { what, .. }) => .Library(.Removed { what: what.clone(), fault: why })
+        .Library(.Scan(root)) => .Library(.Shelf { root: root.clone(), shelf: Shelf { fault: "Can't read the folder $root: $why" } })
+        .Library(.Find(words)) => .Library(.Found { words: words.clone(), repos: [], fault: why })
+        .Library(.Open(repo)) => .Library(.Opened { repo: repo.clone(), offers: [], fault: why })
+    }
+}
+
+/// Hands over what the pages asked of the files there. Until the connection is open they wait.
+pub fn Deck.send_files(mut d: Deck, jobs: std.sync.Channel<FileJob>) {
+    if !(d.reach is .Open) { return }
+    if d.conf.job() is .Some(j) { let _ = jobs.try_send(.Conf(j)) }
+    if !d.conf.sought && !d.conf.by_hand && d.page.is_models() && d.is_live() {
+        d.conf.sought = true
+        let _ = jobs.try_send(.Find(d.url.clone()))
+    }
+    let rest: Vec<HubJob> = []
+    for j in std.mem.take(mut d.library.out) {
+        if j is .Scan(_) || j is .Remove { .. } { let _ = jobs.try_send(.Library(j.clone())) } else { rest.push(j.clone()) }
+    }
+    d.library.out = rest
+    if d.page == .Engines || d.builds.is_due() {
+        d.builds.read(d.conf.text)
+        if d.builds.dropping() is .Some(dir) { let _ = jobs.try_send(.Drop(dir)) }
+        if d.builds.look && !d.builds.looking {
+            d.builds.look = false
+            d.builds.looking = true
+            let _ = jobs.try_send(.Look { plans: d.builds.plans.clone(), models: d.library.root.clone() })
+        }
+    }
+}
+
+pub fn hear_files(mut d: Deck, move n: FileNews) {
+    match move n {
+        .System { windows } => d.library.windows = windows
+        .Conf(c) => hear_conf(mut d, move c)
+        .Config(file) => { let _ = d.adopt_conf(file) }
+        .Looked(l) => { d.builds.looking = false; d.builds.take_in(move l) }
+        .Dropped(told) => { d.builds.told = told; d.builds.look = true }
+        .Library(l) => hear_library(mut d, l)
+    }
+}
