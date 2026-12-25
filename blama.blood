@@ -30,11 +30,17 @@ pub fn with_blama(text: str, id: str, exe: str) -> (str, Vec<str>) fails { CantE
     let drafter = word_after(cmd, ["-md", "--model-draft", "--spec-draft-model"])
     // It is the only kind of drafter blama knows.
     if drafter != "" && word_after(cmd, ["--spec-type"]) == "draft-dflash" { new.push("--drafter ${path_word(drafter)}") }
+    let eyes = word_after(cmd, ["-mm", "--mmproj"])
+    if eyes != "" {
+        new.push("--mmproj ${path_word(eyes)}")
+        let finest = word_after(cmd, ["--image-max-tokens"])
+        if finest != "" { new.push("--image-max-tokens $finest") }
+    }
     let name = if e.name == "" { id.clone() } else { e.name.clone() }
     let out = with_entry(text, twin, "$name on blama", new)?
     let bad = clash(entries_of(out)?)
     if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
-    (out, ["$id stays as it is. Apps can ask for $twin to use blama.", "blama runs Llama-style models and Muse Glimmer, with text only. Another kind of model won't start."])
+    (out, ["$id stays as it is. Apps can ask for $twin to use blama.", "blama runs Llama-style models and Muse Glimmer. Another kind of model won't start.", if eyes == "" { "It will take text only." } else { "It can take images. A blama from before 25 December 2026 doesn't know --mmproj and won't start." }])
 }
 
 /// The models that could be tried on blama: those llama-server runs from a file, without a trial yet.
