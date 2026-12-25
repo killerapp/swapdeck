@@ -3,7 +3,7 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Models, Analytics, Activity, Logs, Engines, Settings }
+pub enum Page { Live, Models, Analytics, Activity, Library, Logs, Engines, Settings }
 
 pub enum Link {
     Connecting
@@ -22,7 +22,7 @@ pub enum Measure { Written, Read, Requests, Speed }
 pub struct Question { pub title: str, pub body: str, pub verb: str, pub step: Step }
 
 /// What a yes sets off.
-pub enum Step { Ask(Job), Forget }
+pub enum Step { Ask(Job), Forget, Library(HubJob) }
 
 /// What the person did.
 pub enum Msg {
@@ -54,9 +54,11 @@ pub enum Msg {
     Forget
     /// Turn the overlay on or off.
     Overlay
+    Library(LibraryMsg)
     /// Something on the page where models are set up.
     Conf(ConfMsg)
     Builds(BuildsMsg)
+    Connect(ConnectMsg)
 }
 
 pub struct Deck {
@@ -131,8 +133,11 @@ pub struct Deck {
     pub torn: bool = false
     pub keep_changed: bool = false
     pub forget: bool = false
+    pub library: Library = Library {}
     /// llama-swap's config file, and the edits to it.
     pub conf: Conf = Conf {}
+    /// The "Connect an app" panel.
+    pub connect: Connect = Connect {}
     /// Jobs for `main` to send.
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
@@ -166,6 +171,8 @@ pub fn Deck.reset(mut d: Deck) {
     d.ask = .None
     d.fault = ""
     d.redial = false
+    // The task that would have answered ended with the connection.
+    if d.builds.newest is .Asking { d.builds.newest = .Unasked }
 }
 
 pub fn Deck.is_live(d: Deck) -> bool { d.link is .Live }
@@ -212,9 +219,10 @@ pub fn on(mut d: Deck, move msg: Msg) {
     match move msg {
         .Open(p) => {
             // The file may have changed since it was last looked at.
-            if (p == .Models || p == .Engines) && d.conf.file != "" { d.conf.wish = .Read }
+            if (p == .Models || p == .Library || p == .Engines) && d.conf.file != "" { d.conf.wish = .Read }
             if p == .Engines { d.builds.look = true }
             d.page = p
+            if p == .Library { d.scan_library() }
         }
         .Conf(m) => on_conf(mut d, move m)
         .Load(id) => d.send(.Load(id))
@@ -289,6 +297,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 match q.step {
                     .Ask(job) => d.send(job.clone())
                     .Forget => { d.saved = []; d.seen = Set.new(); d.forget = true; d.has_saved = false }
+                    .Library(job) => d.library.out.push(job.clone())
                 }
             }
         }
@@ -313,6 +322,8 @@ pub fn on(mut d: Deck, move msg: Msg) {
         }
         .Overlay => d.overlay_flip = true
         .Builds(m) => on_builds(mut d, m)
+        .Library(m) => on_library(mut d, move m)
+        .Connect(m) => on_connect(mut d.connect, move m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."

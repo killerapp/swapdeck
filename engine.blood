@@ -89,17 +89,12 @@ priv struct RunningPage { running: Option<Vec<RunningWire>> = .None }
 
 /// What a running model runs on.
 @derive(std.Eq)
-pub struct Engine {
-    pub model: str
-    pub name: str
-    /// The number of its llama.cpp build, when its folder or image is named after it. 0 if not.
-    pub build: u64 = 0
-}
+pub struct Engine { pub model: str, pub name: str, pub cmd: str = "" }
 
 pub fn parse_engines(text: str) -> Vec<Engine> fails { std.json.Bad } {
     let out: Vec<Engine> = []
     for r in std.json.decode<RunningPage>(text)?.running ?? [] {
-        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd), build: build_of(r.cmd) })
+        out.push(Engine { model: r.model.clone(), name: engine_of(r.cmd), cmd: r.cmd.clone() })
     }
     out
 }
@@ -110,7 +105,7 @@ pub fn Deck.engine(d: Deck, model: str) -> str {
 }
 
 /// The build number `model` runs on, or last ran on. 0 when it isn't known.
-pub fn Deck.build(d: Deck, model: str) -> u64 { if d.engines.find({ e => e.model == model }) is .Some(e) { e.build } else { 0 } }
+pub fn Deck.build(d: Deck, model: str) -> u64 { if d.engines.find({ e => e.model == model }) is .Some(e) { build_of(e.cmd) } else { 0 } }
 
 /// Takes in what is running now, and keeps what is known about the rest.
 pub fn Deck.hear_engines(mut d: Deck, move now: Vec<Engine>) {

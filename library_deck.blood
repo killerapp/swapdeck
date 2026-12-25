@@ -1,0 +1,285 @@
+/// What the Library page knows, and what each click and each piece of news does to it.
+namespace swapdeck
+
+pub enum LibraryMsg {
+    /// Show the page for finding models, or the one for what is on disk.
+    Finding(bool)
+    EditFolder(ui.FieldChange)
+    UseFolder
+    Scan
+    EditWords(ui.FieldChange)
+    Find
+    Open(str)
+    Back
+    /// Download the offer at this place in the list.
+    Get(u64)
+    /// These three name a download's group.
+    Stop(str)
+    Continue(str)
+    Discard(str)
+    /// Delete the model with this key.
+    Remove(str)
+    /// Set the model with this key up in llama-swap.
+    SetUp(str)
+    HideFault
+}
+
+/// A download that is waiting or under way.
+@derive(std.Eq)
+pub struct Move { pub group: str, pub got: u64 = 0, pub total: u64 = 0, pub speed: u64 = 0, pub step: Stage = .Waiting }
+
+pub struct Library {
+    /// The models folder. Empty until the person sets it.
+    pub root: str = ""
+    pub folder: ui.TextField = ui.TextField {}
+    /// For `main`: the folder changed, so save it.
+    pub changed: bool = false
+    pub scanning: bool = false
+    pub scanned: bool = false
+    pub items: Vec<Item> = []
+    /// Downloads that stopped before they were whole.
+    pub halves: Vec<Left> = []
+    /// Why the folder can't be read.
+    pub trouble: str = ""
+    /// The last thing that went wrong, until it is dismissed.
+    pub fault: str = ""
+    /// This computer's card, in bytes. 0 when it isn't known.
+    pub card: u64 = 0
+    pub card_asked: bool = false
+    pub finding: bool = false
+    pub words: ui.TextField = ui.TextField {}
+    /// The words last looked for, and what came back.
+    pub asked: str = ""
+    pub searching: bool = false
+    pub searched: bool = false
+    pub repos: Vec<Repo> = []
+    pub repo: str = ""
+    pub opening: bool = false
+    pub offers: Vec<Offer> = []
+    pub find_fault: str = ""
+    pub moves: Vec<Move> = []
+    /// For `main` to send.
+    pub out: Vec<HubJob> = []
+    pub asks: Vec<Fetch> = []
+}
+
+pub fn Library.use_folder(mut l: Library, typed: str) {
+    // Explorer's "Copy as path" adds quotes.
+    let root = typed.trim().replace("\"", "")
+    while root.len() > 1 && (root.ends_with("/") || root.ends_with("\\")) && !root.ends_with(":\\") { root = root[0..root.len() - 1].clone() }
+    l.root = root.clone()
+    l.folder.set(root)
+    l.items = []; l.halves = []; l.trouble = ""; l.scanned = false; l.scanning = false
+}
+
+pub fn Deck.scan_library(mut d: Deck) {
+    if d.library.root == "" { return }
+    let whole = std.path.is_abs_in(std.path.host_flavor(), d.library.root)
+    if !whole { d.library.trouble = "Type the whole path of the folder"; return }
+    d.library.scanning = true
+    d.library.out.push(.Scan(d.library.root.clone()))
+}
+
+/// The card's memory in bytes: what llama-swap says when it has said, else this computer's own.
+pub fn Deck.card_bytes(d: Deck) -> u64 {
+    if end_of(d.gauges.total) is .Some(x) && x.value > 0.0 { x.value.to_u64() } else { d.library.card }
+}
+
+/// The models in llama-swap's config that use any of `m`'s files.
+pub fn Deck.users(d: Deck, m: Item) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in m.files { for id in users_of(d.conf.text, file_of(f)) { if !out.contains(id) { out.push(id.clone()) } } }
+    out
+}
+
+pub fn Library.move_of(l: Library, group: str) -> Option<Move> { l.moves.find { x => x.group == group } }
+
+/// Whether every file of `o` is in the folder already.
+pub fn Library.has(l: Library, o: Offer) -> bool {
+    for h in o.files { if !(l.items.find({ m => m.files.contains(h.to) }) is .Some(_)) { return false } }
+    true
+}
+
+/// The files of a stopped download.
+pub fn Library.left_of(l: Library, group: str) -> Vec<Half> {
+    [x.half.clone() for x in l.halves if x.half.group() == group]
+}
+
+priv fn Library.get(mut l: Library, files: Vec<Half>) {
+    if files.is_empty() || l.root == "" { return }
+    let group = files[0].group()
+    if l.move_of(group) is .Some(_) { return }
+    let total: u64 = 0
+    for h in files { total += h.size }
+    l.moves.push(Move { group, total })
+    l.asks.push(.Get { root: l.root.clone(), files: files.clone() })
+}
+
+pub fn on_library(mut d: Deck, move msg: LibraryMsg) {
+    match move msg {
+        .Finding(yes) => d.library.finding = yes
+        .EditFolder(c) => { let _ = d.library.folder.apply_change(c) }
+        .UseFolder => {
+            let typed = d.library.folder.value.clone()
+            d.library.use_folder(typed)
+            d.library.changed = true
+            d.scan_library()
+        }
+        .Scan => d.scan_library()
+        .EditWords(c) => { let _ = d.library.words.apply_change(c) }
+        .Find => {
+            let words = d.library.words.value.trim().clone()
+            d.library.asked = words.clone()
+            d.library.searching = true
+            d.library.repo = ""
+            d.library.find_fault = ""
+            d.library.out.push(.Find(words))
+        }
+        .Open(id) => {
+            d.library.repo = id.clone()
+            d.library.opening = true
+            d.library.offers = []
+            d.library.find_fault = ""
+            d.library.out.push(.Open(id))
+        }
+        .Back => { d.library.repo = ""; d.library.find_fault = "" }
+        .Get(i) => if i < d.library.offers.len() {
+            let files = d.library.offers[i].files.clone()
+            d.library.get(files)
+        }
+        .Stop(group) => d.library.asks.push(.Stop(group))
+        .Continue(group) => {
+            let files = d.library.left_of(group)
+            d.library.get(files)
+        }
+        .Discard(group) => {
+            if d.library.move_of(group) is .Some(_) { return }
+            let files: Vec<str> = []
+            let got: u64 = 0
+            for x in d.library.halves {
+                if x.half.group() != group { continue }
+                if x.got > 0 { files.push("${x.half.to}.part") }
+                files.push("${x.half.to}.part.json")
+                got += x.got
+            }
+            if files.is_empty() { return }
+            let name = file_of(group)
+            d.ask = .Some(Question {
+                title: "Delete this unfinished download?"
+                body: "This deletes the ${size_text(got)} of $name that is here. Downloading it later starts from the beginning."
+                verb: "Delete"
+                step: .Library(.Remove { root: d.library.root.clone(), files, what: name })
+            })
+        }
+        .Remove(key) => d.ask_remove(key)
+        .SetUp(key) => d.set_up(key)
+        .HideFault => d.library.fault = ""
+    }
+}
+
+/// Opens the form for a new model in llama-swap's config, filled in for this one.
+priv fn Deck.set_up(mut d: Deck, key: str) {
+    let m = d.library.items.find({ x => x.key == key }) ?? return
+    // llama-server finds the other parts of a model by its first one.
+    let first = m.files.find({ f => part_of(file_of(f)).1 == 1 }) ?? return
+    let eyes: Option<Item> = .None
+    for x in d.library.items {
+        if x.kind == .Vision && goes_with(m, x) && x.size > size_of(eyes) { eyes = .Some(x.clone()) }
+    }
+    let vision = if eyes is .Some(x) { d.library.path_of(x.key) } else { "" }
+    let path = d.library.path_of(first)
+    on(mut d, .Conf(.AddFile { path, vision, id: std.text.lower(m.name).replace(" ", "-"), name: m.name.clone() }))
+}
+
+priv fn size_of(m: Option<Item>) -> u64 { if m is .Some(x) { x.size } else { 0 } }
+
+/// Where a file is, the way this system writes it.
+priv fn Library.path_of(l: Library, rel: str) -> str {
+    let path = std.path.join(l.root, rel)
+    if std.path.host_flavor() is .Windows { path.replace("/", "\\") } else { path }
+}
+
+/// Asks before deleting a model, and says who would miss it. A loaded one can't be deleted.
+priv fn Deck.ask_remove(mut d: Deck, key: str) {
+    let m = d.library.items.find({ x => x.key == key }) ?? return
+    let users = d.users(m)
+    for x in d.models {
+        if !x.is_up() && x.state != "stopping" { continue }
+        // The command it was started with counts too: the config may be another one by now.
+        let started = d.engines.find { e => e.model == x.id && m.files.find({ f => names(e.cmd, file_of(f)) }) is .Some(_) }
+        if users.contains(x.id) || started is .Some(_) {
+            d.library.fault = "${x.id} is loaded and uses ${m.name}. Unload it first."
+            return
+        }
+    }
+    let count = if m.files.len() == 1 { file_of(m.key) } else { "the ${m.files.len()} files of ${m.name}" }
+    let missed = if !users.is_empty() { " llama-swap's config still uses it for ${std.text.join(users, ", ")}, which will stop working." }
+        else if d.conf.text == "" { " swapdeck can't tell whether llama-swap uses it." }
+        else { " No model in llama-swap's config uses it. Another program still might." }
+    d.ask = .Some(Question {
+        title: "Delete ${m.name}?"
+        body: "This deletes $count, ${size_text(m.size)}, for good. It doesn't go to the Recycle Bin.$missed"
+        verb: "Delete ${size_text(m.size)}"
+        step: .Library(.Remove { root: d.library.root.clone(), files: m.files.clone(), what: m.name.clone() })
+    })
+}
+
+/// Takes in one piece of news about the library.
+pub fn hear_library(mut d: Deck, news: HubNews) {
+    match news {
+        .Shelf { root, shelf } => {
+            // The person may have chosen another folder meanwhile.
+            if root != d.library.root { return }
+            d.library.scanning = false
+            d.library.scanned = true
+            d.library.items = shelf.items.clone()
+            d.library.halves = shelf.halves.clone()
+            d.library.trouble = shelf.fault.clone()
+        }
+        .Removed { what, fault } => {
+            if fault != "" { d.library.fault = "Deleting $what failed: $fault." }
+            d.scan_library()
+        }
+        .Found { words, repos, fault } => {
+            if words != d.library.asked { return }
+            d.library.searching = false
+            d.library.searched = true
+            d.library.repos = repos.clone()
+            d.library.find_fault = fault.clone()
+        }
+        .Opened { repo, offers, fault } => {
+            if repo != d.library.repo { return }
+            d.library.opening = false
+            d.library.offers = offers.clone()
+            d.library.find_fault = fault.clone()
+        }
+        .Moving { group, got, total, speed, step } => {
+            for i in 0..d.library.moves.len() {
+                if d.library.moves[i].group == group { d.library.moves[i] = Move { group: group.clone(), got, total, speed, step } }
+            }
+        }
+        .Ended { group, fault, .. } => {
+            d.library.moves = d.library.moves.filter { x => x.group != group }
+            if fault != "" { d.library.fault = "Downloading ${file_of(group)} stopped: $fault." }
+            d.scan_library()
+        }
+    }
+}
+
+/// `about 128K tokens`, for a fit.
+pub fn Fit.text(f: Fit) -> str {
+    match f {
+        .Unknown => ""
+        .Room(n) => if n == 0 { "Should fit the card" } else if n >= 262_144 { "Fits, with room for 256K tokens or more" } else { "Fits, with room for about ${tokens_text(n)} tokens" }
+        .Over(n) => "About ${size_text(std.num.max(n, 100_000_000))} too big for the card"
+    }
+}
+
+/// `3 min left`, or nothing while it can't be told.
+pub fn Move.left_text(m: Move) -> str {
+    if m.speed < 1_000 || m.got >= m.total { return "" }
+    let mins = ((m.total - m.got) / m.speed + 30) / 60
+    if mins == 0 { return "less than a minute left" }
+    if mins < 60 { return "$mins min left" }
+    "${mins / 60} h ${mins % 60} min left"
+}

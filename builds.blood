@@ -220,8 +220,8 @@ pub fn Builds.users(b: Builds, build: Build) -> Vec<str> {
 
 /// GitHub's list, newest first. Its "latest" mark isn't used: llama.cpp marks every build as a
 /// pre-release. A build's files arrive one by one, so the very newest may not have ours yet.
-pub const RELEASES_URL: str = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5"
-pub const RELEASES_PAGE: str = "https://github.com/ggml-org/llama.cpp/releases"
+pub const GITHUB: str = "https://api.github.com"
+priv const RELEASES_PATH: str = "/repos/ggml-org/llama.cpp/releases?per_page=5"
 
 pub fn parse_releases(text: str) -> Vec<Release> fails { std.json.Bad } { std.json.decode<Vec<Release>>(text)? }
 
@@ -238,18 +238,18 @@ pub fn file_for(r: Release, on: str, windows: bool) -> Option<ReleaseFile> {
 }
 
 /// A build that can be downloaded.
-pub struct Offer { pub number: u64, pub file: ReleaseFile, pub day: str }
+pub struct NewBuild { pub number: u64, pub file: ReleaseFile, pub day: str }
 
 /// The newest build for `on`, or nothing when GitHub listed none.
-pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<Offer> {
-    let best: Option<Offer> = .None
+pub fn newest_for(list: Vec<Release>, on: str, windows: bool) -> Option<NewBuild> {
+    let best: Option<NewBuild> = .None
     let most: u64 = 0
     for r in list {
         let n = build_number(r.tag_name)
         if r.draft || n <= most { continue }
         if file_for(r, on, windows) is .Some(file) {
             most = n
-            best = .Some(Offer { number: n, file, day: day_of(r.published_at.clone() ?? "") })
+            best = .Some(NewBuild { number: n, file, day: day_of(r.published_at.clone() ?? "") })
         }
     }
     best
@@ -276,11 +276,24 @@ pub fn Builds.best(b: Builds, on: str) -> u64 {
     n
 }
 
+/// A page of releases is about 60 KB each.
+priv const REPLY_MAX: u64 = 4_194_304
+
+pub fn ask_github(site: Site) -> Newest needs { std.sys.Process } {
+    try {
+        let list = parse_releases(std.text.from_utf8_lossy(fetch_bytes(site, "${site.base}$RELEASES_PATH", "", REPLY_MAX)?))?
+        .Known(list)
+    } catch {
+        NoAnswer { why } => .Failed(why)
+        std.json.Bad { .. } => .Failed("GitHub's answer didn't make sense")
+    }
+}
+
 /// Asks GitHub each time it is told to, until the channel closes.
-pub fn watch_github(asks: std.sync.Channel<bool>, news: std.sync.Channel<News>) needs { std.sys.Process, std.sys.Fs } {
+pub fn watch_github(site: Site, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>) needs { std.sys.Process } {
     loop {
         let _ = asks.recv() catch { std.sync.ChannelClosed {} => return }
-        if news.send(.Releases(ask_github())) is .Err(_) { return }
+        if news.send(.Releases(ask_github(site))) is .Err(_) { return }
     }
 }
 
@@ -289,13 +302,13 @@ pub fn Builds.news_lines(b: Builds, windows: bool) -> Vec<(str, u64)> {
     let out: Vec<(str, u64)> = []
     match b.newest {
         .Unasked | .Asking => {}
-        .Failed(why) => out.push(("Couldn't ask GitHub: $why", 0))
+        .Failed(why) => out.push((why.clone(), 0))
         .Known(list) => for on in b.kinds() { out.push((news_line(newest_for(list, on, windows), on, b.best(on)), out.len())) }
     }
     out
 }
 
-priv fn news_line(offer: Option<Offer>, on: str, have: u64) -> str {
+priv fn news_line(offer: Option<NewBuild>, on: str, have: u64) -> str {
     let .Some(o) = offer else { return "$on: none of the last few releases has a file for it." }
     if have == 0 { return "$on: the newest is b${o.number}, from ${o.day}. The builds here have no number to compare." }
     if o.number <= have { return "$on: you have the newest, b$have." }

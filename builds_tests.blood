@@ -1,7 +1,7 @@
 namespace swapdeck
 
 /// A macro for each model family, and folders named after the build and its CUDA.
-priv const CONFIG: str = """
+priv const ENGINES_CONFIG: str = """
 healthCheckTimeout: 300
 macros:
   # Kept apart so one family can go back alone.
@@ -45,7 +45,7 @@ test "finds build numbers in names" {
 }
 
 test "reads each model's program through its macros" {
-    let p = read_plans(CONFIG) catch { CantEdit { .. } => { assert false; return } }
+    let p = read_plans(ENGINES_CONFIG) catch { CantEdit { .. } => { assert false; return } }
     assert p.map({ x => x.model.clone() }) == ["swift", "swift-free", "ink", "spelled", "own", "boxed"]
     assert p[0].exe == "C:/llm/bin/llama.cpp-b13678-cuda13/llama-server.exe"
     assert p[2].exe == "C:/llm/bin/llama.cpp-b12606/llama-server.exe"
@@ -111,7 +111,7 @@ test "picks the newest release that has our file" {
 
 test "a running model tells its build" {
     let e = parse_engines("{\"running\":[{\"model\":\"a\",\"cmd\":\"C:/bin/llama.cpp-b13678-cuda13/llama-server.exe -m b1111.gguf\"},{\"model\":\"b\",\"cmd\":\"/usr/bin/llama-server -m x\"}]}") catch { _ => { assert false; return } }
-    assert e[0].name == "llama.cpp" && e[0].build == 13678 && e[1].build == 0
+    assert e[0].name == "llama.cpp" && build_of(e[0].cmd) == 13678 && build_of(e[1].cmd) == 0
 }
 
 test "says how old the builds here are" {
@@ -141,10 +141,32 @@ test "asks GitHub only on request, and once" {
 test "tells when a model still runs on the build from before" {
     let d = Deck.start("http://127.0.0.1:8080", "")
     let p = Plan { model: "a", exe: "/x/b13701/llama-server" }
-    d.engines = [Engine { model: "a", name: "llama.cpp", build: 13678 }]
+    d.engines = [Engine { model: "a", name: "llama.cpp", cmd: "/x/b13678/llama-server -m y" }]
     assert d.stale_build(p) is .None
     d.models = [Model { id: "a", state: "ready" }]
     assert d.stale_build(p) == .Some(13678)
-    d.engines[0].build = 13701
+    d.engines[0].cmd = "/x/b13701/llama-server -m y"
     assert d.stale_build(p) is .None
+}
+
+test "a failed ask says why" {
+    provide { std.sys.Host } {
+        let gone = ask_github(Site { tool: "curl", base: "file:///nowhere", name: "GitHub" })
+        assert gone is .Failed(why) && why != ""
+    }
+}
+
+/// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
+test "GitHub lists builds for the usual cards" {
+    provide { std.sys.Host } {
+        if (std.sys.Env.var("SWAPDECK_ONLINE") ?? "") != "1" { return }
+        match ask_github(Site { tool: curl_path(), base: GITHUB, name: "GitHub" }) {
+            .Known(list) => for on in ["CUDA 13", "CUDA 12", "Vulkan", "Processor"] {
+                if newest_for(list, on, true) is .Some(n) { std.sys.Stdio.eprintln("$on: b${n.number} from ${n.day}, ${n.file.name}, ${size_text(n.file.size)}") }
+                else { std.sys.Stdio.eprintln("$on: nothing in ${std.text.join(list.map({ r => r.tag_name.clone() }), ", ")}"); assert false }
+            }
+            .Failed(why) => { std.sys.Stdio.eprintln(why); assert false }
+            _ => assert false
+        }
+    }
 }

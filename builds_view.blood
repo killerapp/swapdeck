@@ -71,11 +71,6 @@ priv fn build_row(b: Builds, x: Build, i: u64, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn size_text(bytes: u64) -> str {
-    let mb = bytes / 1_048_576
-    if mb < 1_024 { "$mb MB" } else { "${tenths(mb.to_f64() / 1_024.0)} GB" }
-}
-
 priv fn newest(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let b = d.builds

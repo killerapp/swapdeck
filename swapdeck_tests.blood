@@ -118,7 +118,7 @@ test "command line wins over saved settings" {
 /// Draws every page in every connection state without a window.
 test "every page draws" {
     for state in 0..3 {
-        for page in [Page.Live, .Analytics, .Activity, .Logs, .Settings] {
+        for page in [Page.Live, .Models, .Analytics, .Activity, .Library, .Logs, .Settings] {
             let d = live()
             d.page = page
             d.gauges = Gauges { name: "card", now: 9_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 8_000, value: 2.0 }] }

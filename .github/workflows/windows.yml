@@ -37,8 +37,24 @@ jobs:
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(LIB|INCLUDE|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UCRTVersion|UniversalCRTSdkDir)=' } | ForEach-Object { $_ >> $env:GITHUB_ENV }
       - run: blood pkg fetch
       - run: blood test
+      - run: blood test
+        env:
+          SWAPDECK_ONLINE: 1
       - run: blood build swapdeck.main -o swapdeck.exe
       - run: .\win\icon.ps1 swapdeck.exe
+      - name: Measure against main
+        run: |
+          git fetch origin main
+          git worktree add ..\base origin/main
+          Push-Location ..\base; blood pkg fetch; blood build swapdeck.main -o swapdeck.exe; .\win\icon.ps1 swapdeck.exe; Pop-Location
+          foreach ($exe in "$PWD\..\base\swapdeck.exe", "$PWD\swapdeck.exe", "$PWD\..\base\swapdeck.exe", "$PWD\swapdeck.exe") {
+            $p = Start-Process $exe -ArgumentList --overlay -PassThru
+            Start-Sleep 6
+            $q = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+            "$((Get-Item $exe).Length) bytes, private $($q.PrivateMemorySize64), working set $($q.WorkingSet64), modules $($q.Modules.Count): $exe"
+            Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
+            Start-Sleep 1
+          }
       - run: .\swapdeck.exe --version
       - name: Check that the icon is in it
         run: |

@@ -16,7 +16,7 @@ when there is no key file.
 """
 
 @derive(std.Json)
-pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub config_file: str = "" }
+pub struct Settings { pub url: str = "http://127.0.0.1:8080", pub key_file: str = "", pub keep_history: bool = false, pub models_folder: str = "", pub config_file: str = "" }
 
 priv struct BadUse { why: str }
 
@@ -91,7 +91,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } => d.fault = "Can't add to the kept history in $file" }
 }
 
-priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, config_file: d.conf.file.clone() } }
+priv fn settings_of(d: Deck) -> Settings { Settings { url: d.url.clone(), key_file: d.key_file.clone(), keep_history: d.keep, models_folder: d.library.root.clone(), config_file: d.conf.file.clone() } }
 
 /// The key to send (Windows editors can put a byte order mark in front), and why there isn't one if the file can't be read.
 pub fn read_key(file: str) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
@@ -114,8 +114,8 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
 }
 
 /// Runs the window over one connection. True means the settings changed and to connect again.
-priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, dir: str) -> bool
-    needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, hub: Hub, github: Site, dir: str) -> bool
+    needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
@@ -127,12 +127,12 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
         let a = fork { work(to, jobs, news) }
         let b = fork { work(to, jobs, news) }
         let c = fork { work(to, jobs, news) }
-        let github = fork { watch_github(asks, news) }
-        let again = turn_until_done(mut r, mut d, jobs, asks, news, dir)
+        let releases = fork { watch_github(github, asks, news) }
+        let again = turn_until_done(mut r, mut d, jobs, asks, news, hub, dir)
         jobs.close()
         asks.close()
         news.close()
-        states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel(); github.cancel()
+        states.cancel(); logs.cancel(); a.cancel(); b.cancel(); c.cancel(); releases.cancel()
         again
     }
     jobs.release()
@@ -143,7 +143,7 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
 
 priv const GAUGE_NS: u64 = 2_000_000_000
 
-priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>, dir: str) -> bool
+priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, asks: std.sync.Channel<bool>, news: std.sync.Channel<News>, hub: Hub, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Clock, std.sys.Fs }
 {
     let gauged = std.sys.Clock.now()
@@ -175,13 +175,28 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
             changed = true
         }
         write_history(mut d, dir)
-        turn_file(mut d)
+        if turn_file(mut d) { changed = true }
         if d.conf.file_changed {
             d.conf.file_changed = false
             let why = save_settings(dir, settings_of(d))
             if why != "" { d.fault = why }
         }
         if d.page == .Engines && d.builds.refresh(d.conf.text) { changed = true }
+        if hub.turn(mut d) { changed = true }
+        if d.library.changed {
+            d.library.changed = false
+            let why = save_settings(dir, settings_of(d))
+            if why != "" { d.fault = why }
+        }
+        if d.page == .Library && d.library.card == 0 && !d.library.card_asked {
+            d.library.card_asked = true
+            d.library.card = Strip.card_size().to_i64().to_u64() * 1_048_576
+        }
+        if d.connect.clip != "" {
+            let text = std.mem.replace(mut d.connect.clip, "")
+            if !ui.engine.host_clipboard_write(r.window_handle(ui.app.MAIN), text) { d.connect.copied = ""; d.fault = "Couldn't copy that" }
+            changed = true
+        }
         if d.overlay_flip {
             d.overlay_flip = false
             let done = if Strip.alive() != 0 { Strip.stop() } else { Strip.start() }
@@ -219,6 +234,7 @@ pub fn main() -> u8 {
         let d = Deck.start(s.url, s.key_file)
         d.keep = s.keep_history
         d.conf.start(s.config_file)
+        d.library.use_folder(s.models_folder)
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0
         // It was left on, so bring it back.
@@ -228,14 +244,25 @@ pub fn main() -> u8 {
         defer r.close()
         // How often the loop looks for news while the window is still.
         r.set_idle_wait_ms(80)
-        loop {
-            let (key, trouble) = read_key(d.key_file)
-            if trouble != "" { d.fault = trouble }
-            open_history(mut d, dir)
-            if !session(mut r, mut d, Target { url: d.url.clone(), key }, dir) { break }
-            d.reset()
-            d.fault = save_settings(dir, settings_of(d))
+        let site = Site { tool: curl_path(), base: hub_base(), name: "Hugging Face" }
+        let hub = Hub.new()
+        let github = Site { tool: curl_path(), base: GITHUB, name: "GitHub" }
+        // These outlast one connection to llama-swap, so new settings don't cut a download off.
+        scope {
+            let quick = fork { hub_work(site, hub.jobs, hub.news) }
+            let slow = fork { fetch_work(site, hub.asks, hub.news) }
+            loop {
+                let (key, trouble) = read_key(d.key_file)
+                if trouble != "" { d.fault = trouble }
+                open_history(mut d, dir)
+                if !session(mut r, mut d, Target { url: d.url.clone(), key }, hub, github, dir) { break }
+                d.reset()
+                d.fault = save_settings(dir, settings_of(d))
+            }
+            hub.close()
+            quick.cancel(); slow.cancel()
         }
+        hub.release()
         if r.has_open_error(ui.app.MAIN) {
             std.sys.Stdio.eprintln("swapdeck: couldn't open a window")
             return 1

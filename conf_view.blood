@@ -8,13 +8,13 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
         heading(mut v, "Models")
         v.space()
         if c.is_open() {
-            if c.backup is .Some(b) { button(mut v, "undo", "Go back to ${b.when}", .Ghost, false, .Conf(.Undo)) }
+            if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }
             if !c.adding { button(mut v, "add", "Add a model", .Secondary, false, .Conf(.Add)) }
         }
     }
     if c.applied == .Waiting {
         let text = match d.link {
-            .Down { .. } => "Saved. llama-swap isn't answering now. If it won't start with the new file, go back to the one before."
+            .Down { .. } => "Saved. llama-swap isn't answering now. If it won't start with the new file, undo the save."
             _ => if c.watched { "Saved. llama-swap is about to reload." } else { "Saved, but not in use yet: restart llama-swap to use it." }
         }
         banner(mut v, "waiting", amber(), text, "", false, .Conf(.No))
@@ -41,7 +41,6 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
 }
 
 priv fn choose_file(c: Conf, mut v: ui.View<Msg>) {
-    let t = theme()
     let st = panel(mut v)
     v.col("choose", ui.Box { max_w: 620.0, gap: 6.0, style: st }) { mut v =>
         if c.trouble != "" { v.text_box("trouble", "${c.trouble}.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
@@ -108,7 +107,7 @@ priv fn edit_form(c: Conf, e: Entry, mut v: ui.View<Msg>) {
     if e.engine == "llama.cpp" {
         pair(mut v, "engine_options") { mut v =>
             field(mut v, "context", "Context length", c.context_field, if e.context == "" { "Not set, so llama.cpp decides." } else { "In tokens." }, { move x => .EditContext(move x) })
-            field(mut v, "layers", "GPU layers", c.layers_field, if e.layers == "" { "Not set, so llama.cpp decides." } else { "How much of it runs on the card. 99 means all." }, { move x => .EditLayers(move x) })
+            field(mut v, "layers", "GPU layers", c.layers_field, if e.layers == "" { "Not set, so llama.cpp decides." } else { "99 puts all of it on the card." }, { move x => .EditLayers(move x) })
         }
     }
     v.text("stay_label", "Unload after no requests for", ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
@@ -180,7 +179,7 @@ pub fn conf_review(r: Review, mut v: ui.View<Msg>) {
             }
             v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 ui.kit.button(mut v, "no", "Cancel", ui.kit.ButtonStyle {}, DARK, .Conf(.No))
-                ui.kit.button(mut v, "yes", r.verb, ui.kit.ButtonStyle { kind: .Danger }, DARK, .Conf(.Yes))
+                ui.kit.button(mut v, "yes", r.verb, ui.kit.ButtonStyle { kind: if r.verb == "Remove" { .Danger } else { .Secondary } }, DARK, .Conf(.Yes))
             }
         }
     }

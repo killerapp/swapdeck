@@ -1,0 +1,188 @@
+/// The "Connect an app" panel: what to type into another program so it uses llama-swap.
+namespace swapdeck
+
+/// The kinds of program there are instructions for.
+@derive(Copy, std.Eq)
+pub enum Guide { Any, ClaudeCode, OpenWebUi, Python }
+
+pub const GUIDES: [Guide; 4] = [.Any, .ClaudeCode, .OpenWebUi, .Python]
+
+pub struct Connect {
+    pub open: bool = false
+    pub guide: Guide = .Any
+    /// The model to put in the settings. Empty, or gone, means the loaded one or else the first.
+    pub model: str = ""
+    /// For `main`: text to put on the clipboard.
+    pub clip: str = ""
+    /// What was copied last, to say so on its button.
+    pub copied: str = ""
+}
+
+pub enum ConnectMsg { Show, Hide, Pick(Guide), Model(str), Copy(str) }
+
+/// One thing to copy, under a label.
+@derive(std.Eq)
+pub struct Setting { pub label: str, pub text: str }
+
+pub fn on_connect(mut c: Connect, move msg: ConnectMsg) {
+    match move msg {
+        .Show => { c.open = true; c.copied = "" }
+        .Hide => c.open = false
+        .Pick(g) => { c.guide = g; c.copied = "" }
+        .Model(id) => { c.model = id; c.copied = "" }
+        .Copy(text) => { c.copied = text.clone(); c.clip = text }
+    }
+}
+
+/// The model the settings name.
+pub fn Deck.connect_model(d: Deck) -> str {
+    if d.models.find({ m => m.id == d.connect.model }) is .Some(m) { return m.id.clone() }
+    if d.models.find({ m => m.is_up() }) is .Some(m) { return m.id.clone() }
+    if d.models.is_empty() { "" } else { d.models[0].id.clone() }
+}
+
+/// The model after the one shown, going round.
+priv fn next_model(d: Deck) -> str {
+    let now = d.connect_model()
+    for i in 0..d.models.len() { if d.models[i].id == now { return d.models[(i + 1) % d.models.len()].id.clone() } }
+    now
+}
+
+/// Whether only programs on this computer can reach `url`.
+pub fn is_local(url: str) -> bool { url.contains("://127.0.0.1") || url.contains("://localhost") || url.contains("://[::1]") }
+
+/// What to copy for the chosen kind of program. The key itself never appears: the settings read it
+/// from its file, and swapdeck only knows where that is.
+pub fn settings_for(d: Deck) -> Vec<Setting> {
+    let model = d.connect_model()
+    let file = d.key_file
+    match d.connect.guide {
+        .Any => [Setting { label: "Address (base URL)", text: "${d.url}/v1" }, Setting { label: "Model", text: model }]
+        .OpenWebUi => [
+            Setting { label: "URL", text: "${in_docker(d.url)}/v1" }
+            // Without this its requests only say they come from Python.
+            Setting { label: "Headers", text: "{\"X-Title\": \"Open WebUI\"}" }
+        ]
+        .Python => {
+            let key = if file == "" { "\"none\"" } else { "open(${quote_python(file)}).read().strip()" }
+            [Setting { label: "With the openai package", text: std.text.join([
+                "from openai import OpenAI", ""
+                "client = OpenAI("
+                "    base_url=${quote_python("${d.url}/v1")},"
+                "    api_key=$key,"
+                "    default_headers={\"X-Title\": \"My script\"},"
+                ")"
+                "reply = client.chat.completions.create("
+                "    model=${quote_python(model)},"
+                "    messages=[{\"role\": \"user\", \"content\": \"Hello\"}],"
+                ")"
+                "print(reply.choices[0].message.content)"
+            ], "\n") }]
+        }
+        .ClaudeCode => {
+            // Claude Code asks for models by size. One name for all keeps it from swapping models.
+            let names = ["ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+            let lines: Vec<str> = []
+            if d.overlay_can {
+                let key = if file == "" { "'none'" } else { "(Get-Content -Raw ${quote_powershell(file)}).Trim()" }
+                lines.push("$$env:ANTHROPIC_BASE_URL = ${quote_powershell(d.url)}")
+                lines.push("$$env:ANTHROPIC_AUTH_TOKEN = $key")
+                for n in names { lines.push("$$env:$n = ${quote_powershell(model)}") }
+            } else {
+                let key = if file == "" { "none" } else { "\"$$(cat ${quote_shell(file)})\"" }
+                lines.push("export ANTHROPIC_BASE_URL=${quote_shell(d.url)}")
+                lines.push("export ANTHROPIC_AUTH_TOKEN=$key")
+                for n in names { lines.push("export $n=${quote_shell(model)}") }
+            }
+            lines.push("claude")
+            [Setting { label: if d.overlay_can { "In PowerShell" } else { "In a terminal" }, text: std.text.join(lines, "\n") }]
+        }
+    }
+}
+
+/// What else the person needs to know for the chosen kind of program.
+pub fn connect_notes(d: Deck) -> Vec<str> {
+    let out: Vec<str> = []
+    match d.connect.guide {
+        .ClaudeCode => out.push("The model's engine has to understand Anthropic's API, as current llama.cpp and vLLM do. These settings last until you close the terminal.")
+        .OpenWebUi => {
+            out.push("In Open WebUI's admin settings, open Connections and add an OpenAI-compatible one. The header makes its requests show up here by name.")
+            if is_local(d.url) { out.push("host.docker.internal is what Docker calls this computer. If Open WebUI doesn't run in Docker, use ${d.url}/v1.") }
+        }
+        .Python => out.push("X-Title is the name swapdeck shows for the script.")
+        .Any => {}
+    }
+    // The other two read the key by themselves.
+    let reads = d.connect.guide == .ClaudeCode || d.connect.guide == .Python
+    if d.key_file == "" {
+        out.push(if reads { "swapdeck has no key file. If llama-swap wants a key, put it in place of none." } else { "Key: swapdeck has no key file. If llama-swap wants no key either, any text will do." })
+    } else if !reads { out.push("Key: the text inside ${d.key_file}") }
+    if is_local(d.url) && d.connect.guide != .OpenWebUi { out.push("This address works only on the computer llama-swap runs on.") }
+    out
+}
+
+priv fn in_docker(url: str) -> str {
+    url.replace("://127.0.0.1", "://host.docker.internal").replace("://localhost", "://host.docker.internal").replace("://[::1]", "://host.docker.internal")
+}
+
+priv fn quote_powershell(s: str) -> str { "'${s.replace("'", "''")}'" }
+priv fn quote_shell(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+priv fn quote_python(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Drawn over the window while it is open.
+pub fn connect_panel(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let c = d.connect
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56)), pad: ui.Insets { top: 12.0 } })
+    let box = v.style(ui.Style {
+        overlay: true, blocks_input: true
+        bg: .Some(t.surface), border: .Some(t.border), border_w: 1.0, radius: 10.0, pad: ui.Insets.all(20.0)
+    })
+    // Held at the top, so the choices stay put while the panel's height changes.
+    v.col("connect", ui.Box { w: .Fill, h: .Fill, style: scrim, align: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed(600.0), h: .Hug, gap: 14.0, style: box }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Connect(.Hide))
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.text("title", "Connect an app", ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+                v.space()
+                let at: u64 = 0
+                for i in 0..GUIDES.len() { if GUIDES[i] == c.guide { at = i } }
+                choices(mut v, "guide", ["Any app", "Claude Code", "Open WebUI", "Python"], at, { n => .Connect(.Pick(GUIDES[n])) })
+            }
+            // Open WebUI lists the models by itself.
+            if d.models.len() > 1 && c.guide != .OpenWebUi {
+                v.row("model", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    v.text("label", "For", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                    cell(mut v, "id", d.connect_model(), .Fill, ink(mut v, 12.5, ui.FACE_MONO, t.text))
+                    button(mut v, "next", "Another model", .Ghost, false, .Connect(.Model(next_model(d))))
+                }
+            }
+            let list = settings_for(d)
+            for i in 0..list.len() { setting(c, list[i], i, mut v) }
+            let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+            let notes = connect_notes(d)
+            for i in 0..notes.len() { v.text_box("note$i", notes[i], .Fill, .Hug, small) }
+            v.row("end", ui.Box { justify: .End }) { mut v =>
+                ui.kit.button(mut v, "close", "Close", ui.kit.ButtonStyle {}, DARK, .Connect(.Hide))
+            }
+        }
+    }
+}
+
+priv fn setting(c: Connect, s: Setting, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let well = v.style(ui.Style { bg: .Some(t.bg), radius: 6.0, pad: ui.Insets.xy(12.0, 10.0) })
+    v.col_at("setting", i, ui.Box { gap: 6.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            v.text("label", s.label, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+            v.space()
+            button(mut v, "copy", if c.copied == s.text { "Copied" } else { "Copy" }, .Secondary, s.text == "", .Connect(.Copy(s.text.clone())))
+        }
+        v.col("well", ui.Box { gap: 2.0, style: well }) { mut v =>
+            let mono = ink(mut v, 12.0, ui.FACE_MONO, t.text)
+            let lines = s.text.split("\n")
+            for k in 0..lines.len() { v.text_box("l$k", if lines[k] == "" { " " } else { lines[k] }, .Fill, .Hug, mono) }
+        }
+    }
+}

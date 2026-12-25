@@ -1,0 +1,78 @@
+/// Telling which app sent a request, from what the app says about itself.
+namespace swapdeck
+
+/// The headers that can name an app. llama-swap sends every header of a running request; the rest
+/// are dropped here.
+@derive(std.Json, std.Eq)
+pub struct Headers {
+    @std.Json(rename: "User-Agent") pub agent: str = ""
+    /// Apps made for OpenRouter name themselves here, and anyone can set it by hand.
+    @std.Json(rename: "X-Title") pub title: str = ""
+    /// The web page a browser sent the request for.
+    @std.Json(rename: "Origin") pub origin: str = ""
+}
+
+/// Who sent a request. `named` is false when only the library or browser it used is known.
+@derive(std.Eq)
+pub struct App { pub name: str, pub named: bool }
+
+/// Libraries and tools many programs share, as the start of their `User-Agent` in small letters.
+priv const SHARED: [(str, str); 21] = [
+    ("openai/python", "Python (OpenAI library)"), ("asyncopenai/python", "Python (OpenAI library)")
+    ("openai/js", "JavaScript (OpenAI library)"), ("anthropic/python", "Python (Anthropic library)")
+    ("asyncanthropic/python", "Python (Anthropic library)"), ("anthropic/js", "JavaScript (Anthropic library)")
+    ("python-requests", "Python (requests)"), ("python-urllib", "Python (urllib)"), ("python-httpx", "Python (httpx)")
+    ("ai-sdk/", "JavaScript (AI SDK)"), ("ai/", "JavaScript (AI SDK)"), ("node-fetch", "Node.js"), ("node", "Node.js"), ("undici", "Node.js")
+    ("axios", "JavaScript (axios)"), ("bun/", "Bun"), ("go-http-client", "A Go program"), ("okhttp", "An Android or Java app")
+    ("dart/", "A Dart or Flutter app"), ("curl/", "curl"), ("wget/", "wget")
+]
+
+/// Programs whose own name for themselves isn't the one people know.
+priv const KNOWN: [(str, str); 3] = [("claude-cli/", "Claude Code"), ("codex_cli_rs/", "Codex"), ("codex-tui/", "Codex")]
+
+/// The parts of a browser's `User-Agent` that say nothing about the app.
+priv const BROWSER_PARTS: [str; 12] = ["Mozilla", "AppleWebKit", "Chrome", "Chromium", "Safari", "Version", "Mobile", "Gecko", "Firefox", "Edg", "OPR", "Electron"]
+
+pub fn app_of(h: Headers) -> App {
+    let title = tag(h.title)
+    if title != "" { return App { name: title, named: true } }
+    let agent = plain(h.agent).trim().clone()
+    if agent == "" { return App { name: "Unknown app", named: false } }
+    let low = std.text.lower(agent)
+    for (start, name) in KNOWN { if low.starts_with(start) { return App { name: name.clone(), named: true } } }
+    for (start, name) in SHARED { if low.starts_with(start) { return App { name: name.clone(), named: false } } }
+    let parts = products(agent)
+    if parts.is_empty() { return App { name: "Unknown app", named: false } }
+    if parts[0] == "Python" { return App { name: if parts.len() > 1 { "Python (${tag(parts[1])})" } else { "Python" }, named: false } }
+    if parts[0] != "Mozilla" { return App { name: tag(parts[0]), named: true } }
+    // Desktop apps built on a browser add their own name to its list.
+    for p in parts { if !is_browser_part(p) { return App { name: tag(p), named: true } } }
+    let browser = if parts.contains("Electron") { "A desktop app" } else if parts.contains("Edg") { "Edge" } else if parts.contains("OPR") { "Opera" }
+        else if parts.contains("Firefox") { "Firefox" } else if parts.contains("Chrome") { "Chrome" } else if parts.contains("Safari") { "Safari" } else { "A browser" }
+    let site = if h.origin.contains("://") { tag(h.origin.split("://")[1]) } else { "" }
+    App { name: if site == "" { browser.clone() } else { "$site in $browser" }, named: site != "" }
+}
+
+priv fn is_browser_part(name: str) -> bool {
+    for p in BROWSER_PARTS { if p == name { return true } }
+    false
+}
+
+/// The names in `Name/1.0 (a note) Other/2`, without versions or notes.
+priv fn products(agent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bare = std.bytes.Bytes.new()
+    let deep: u64 = 0
+    for i in 0..agent.len() {
+        let b = agent.byte(i)
+        if b == '(' { deep += 1 } else if b == ')' { if deep > 0 { deep -= 1 } } else if deep == 0 { bare.push_byte(b) }
+    }
+    for word in std.text.from_utf8_lossy(bare.view_of()).split(" ") {
+        let name = word.split("/")[0].trim().clone()
+        if name != "" { out.push(name) }
+    }
+    out
+}
+
+/// A name on one line and not too long. Anyone who can send a request chooses this text.
+priv fn tag(text: str) -> str { short(plain(text).trim()) }

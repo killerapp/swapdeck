@@ -1,0 +1,380 @@
+/// The library: names, headers, the fit estimate, deleting, and downloads through the real curl.
+namespace swapdeck
+
+const CONFIG: str = r#"# models/ghost.gguf
+macros:
+  models: C:\models
+models:
+  # small-Q4_K.gguf was here
+  "big one": # the main one
+    cmd: |
+      server.exe
+      -m ${models}/big-Q4_K_M-00001-of-00002.gguf
+      --mmproj "${models}/mmproj-big-F16.gguf"
+  other:
+    cmd: server.exe -m C:\models\my-small-Q4_K.gguf
+groups:
+  x: [small-Q4_K.gguf]
+"#
+
+test "reads parts, quantisations and kinds from names" {
+    let (stem, at, all) = part_of("A-Q4_K_M-00002-of-00003.gguf")
+    assert stem == "A-Q4_K_M" && at == 2 && all == 3
+    let (whole, one, only) = part_of("a.GGUF")
+    assert whole == "a" && one == 1 && only == 1
+    let (odd, _, count) = part_of("a-00004-of-00003.gguf")
+    assert odd == "a-00004-of-00003" && count == 1
+    assert quant_of("Qwen4-8B-Q4_K_M") == "Q4_K_M"
+    assert quant_of("x.IQ3_S") == "IQ3_S"
+    assert quant_of("x-bf16") == "BF16"
+    assert quant_of("Quick-Query-9B") == ""
+    assert title_from("Qwen4-8B-Q4_K_M", "Q4_K_M") == "Qwen4-8B"
+    assert kind_of("mmproj-a-F16.gguf") == .Vision
+    assert kind_of("a-dflash-Q8_0.gguf") == .Drafter
+    assert kind_of("a-lora-F16.gguf") == .Adapter
+    assert kind_of("a-Q8_0.gguf") == .Model
+}
+
+test "keeps paths inside the models folder" {
+    for ok in ["a.gguf", "a/b c.gguf", "Größe/x.gguf"] { assert is_safe_path(ok) }
+    for bad in ["", "../a.gguf", "a/../b.gguf", "/a.gguf", "a//b.gguf", "C:/a.gguf", "a\\b.gguf", "a/./b.gguf", "nul.gguf", "a/COM1.gguf", "a. /b.gguf", "a\nb.gguf", "a.gguf:b"] { assert !is_safe_path(bad) }
+    assert is_repo("owner/Name-1.5_x")
+    for bad in ["owner", "a/b/c", "../b", "a/..", "a b/c", "a/b?c"] { assert !is_repo(bad) }
+}
+
+test "finds the models that use a file" {
+    assert users_of(CONFIG, "big-Q4_K_M-00001-of-00002.gguf") == ["big one"]
+    assert users_of(CONFIG, "mmproj-big-F16.gguf") == ["big one"]
+    assert users_of(CONFIG, "my-small-Q4_K.gguf") == ["other"]
+    assert users_of(CONFIG, "small-Q4_K.gguf").is_empty()
+    assert users_of(CONFIG, "ghost.gguf").is_empty()
+    assert users_of("", "a.gguf").is_empty()
+    assert users_of(CONFIG.replace("\n", "\r\n"), "my-small-Q4_K.gguf") == ["other"]
+}
+
+test "tells which files belong together" {
+    let m = Item { key: "a", name: "Qwen4-8B-Tuned", dir: "x" }
+    let eyes = Item { key: "b", name: "mmproj-Qwen4-8B", dir: "x", kind: .Vision, size: 5 }
+    assert goes_with(m, eyes)
+    assert goes_with(m, Item { key: "c", name: "Qwen4-8B-dflash", dir: "x", kind: .Drafter })
+    assert !goes_with(m, Item { key: "d", name: "Qwen4-8B-dflash", dir: "y", kind: .Drafter })
+    assert !goes_with(m, Item { key: "e", name: "mmproj-Qwen4-14B", dir: "x", kind: .Vision })
+    assert !goes_with(m, Item { key: "f", name: "Qwen4-8B-Base", dir: "x" })
+    assert weights_of(m, [m.clone(), eyes]) == 5
+    assert akin("stories15M", "stories15M") && !akin("stories15M", "stories260K")
+}
+
+test "estimates what fits a card" {
+    let gb: u64 = 1_000_000_000
+    let s = Shape { trained: 131_072, long: 100_000 }
+    assert fit_of(10 * gb, .Some(s), 0) == .Unknown
+    assert fit_of(10 * gb, .None, 24 * gb) == .Room(0)
+    assert fit_of(30 * gb, .None, 24 * gb) is .Over(_)
+    // 11 + 1.3 GB leaves 11.6 GB: 64K tokens take 6.6 GB, 128K take 13.1.
+    assert fit_of(10 * gb, .Some(s), 24 * gb) == .Room(65_536)
+    assert fit_of(20 * gb, .Some(s), 24 * gb) == .Room(4_096)
+    assert fit_of(21 * gb, .Some(s), 24 * gb) is .Over(_)
+    // Never more than it was trained for.
+    assert fit_of(gb, .Some(s), 24 * gb) == .Room(131_072)
+    // Layers with a window stop growing.
+    assert Shape { long: 1, short: 10, window: 100 }.talk(1_000) == 2_000
+}
+
+priv fn word(mut b: std.bytes.Bytes, s: str) { long(mut b, s.len()); b.push_str(s) }
+priv fn long(mut b: std.bytes.Bytes, n: u64) { for i in 0u64..8 { b.push_byte((n >> (i * 8) & 255).to_u8()) } }
+priv fn int(mut b: std.bytes.Bytes, n: u64) { for i in 0u64..4 { b.push_byte((n >> (i * 8) & 255).to_u8()) } }
+
+/// The start of a GGUF file for a model of 4 layers, 2 of them with a window.
+priv fn header() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF"); int(mut b, 3); long(mut b, 0); long(mut b, 8)
+    word(mut b, "general.architecture"); int(mut b, 8); word(mut b, "toy")
+    let numbers: Vec<(str, u64)> = [("toy.block_count", 4), ("toy.embedding_length", 1_024), ("toy.attention.head_count", 8), ("toy.attention.head_count_kv", 2), ("toy.attention.sliding_window", 512), ("toy.context_length", 32_768)]
+    for (k, n) in numbers { word(mut b, k); int(mut b, 4); int(mut b, n) }
+    word(mut b, "toy.attention.sliding_window_pattern"); int(mut b, 9); int(mut b, 7); long(mut b, 4)
+    for x in [1u8, 0, 1, 0] { b.push_byte(x) }
+    b
+}
+
+test "reads a header, and shrugs at a broken one" {
+    let b = header()
+    let .Some(s) = shape_of(b.view_of()) else { assert false; return }
+    // 2 bytes × 2 heads × (128 + 128) numbers, in 2 layers of each sort.
+    assert s == Shape { trained: 32_768, long: 2_048, short: 2_048, window: 512 }
+    let all: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    for n in 0..all.len() { let _ = shape_of(all[0..n]) }
+    let junk: Vec<u8> = [255u8; 64].to_vec()
+    assert shape_of(junk.view_of()) is .None
+}
+
+test "reads Hugging Face's answers" {
+    let r = parse_repos(r#"[{"id":"a/B-GGUF","downloads":5,"gated":false,"new":1},{"id":"a/C","gated":"manual"},{"id":"../x"}]"#)?
+    assert r == [Repo { id: "a/B-GGUF", downloads: 5 }, Repo { id: "a/C", gated: true }]
+    let o = parse_offers("a/B-GGUF", r#"[
+        {"type":"directory","path":"q"},{"type":"file","path":"README.md","size":4},
+        {"type":"file","path":"mmproj-B-F16.gguf","size":2,"lfs":{"oid":"cc","size":3}},
+        {"type":"file","path":"q/B-Q8_0-00001-of-00002.gguf","size":1,"lfs":{"oid":"aa","size":50}},
+        {"type":"file","path":"q/B-Q8_0-00002-of-00002.gguf","size":1,"lfs":{"oid":"bb","size":40}},
+        {"type":"file","path":"B-Q4_K_M.gguf","size":30},
+        {"type":"file","path":"../B-Q2_K.gguf","size":30}]"#)?
+    assert o.len() == 3
+    assert o[0].quant == "Q4_K_M" && o[0].size == 30 && o[0].files[0].to == "B/B-Q4_K_M.gguf"
+    assert o[1].size == 90 && o[1].files.len() == 2 && o[1].missing == 0 && o[1].files[1].sha == "bb"
+    assert o[1].files[0].group() == "B/B-Q8_0"
+    assert o[2].kind == .Vision && o[2].size == 3
+}
+
+priv fn lay(root: str, rel: str, bytes: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(root, dir_of(rel)))?
+    std.sys.write_text(std.path.join(root, rel), bytes)?
+}
+
+test "lists models, and deletes only what is asked" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("swapdeck", |root| {
+            lay(root, "a/A-Q4_K-00001-of-00002.gguf", "12345")?
+            lay(root, "a/A-Q4_K-00002-of-00002.gguf", "123")?
+            lay(root, "b/B-Q8_0-00001-of-00003.gguf", "1")?
+            lay(root, "b/notes.txt", "keep")?
+            lay(root, "c.gguf", "1234")?
+            lay(root, "c.gguf.part.json", "{}")?
+            let s = scan(root)
+            assert s.fault == "" && s.items.len() == 3 && s.halves.is_empty()
+            let .Some(a) = s.items.find { m => m.name == "A" } else { assert false; return }
+            assert a.size == 8 && a.files.len() == 2 && a.missing == 0 && a.quant == "Q4_K" && a.dir == "a"
+            let .Some(b) = s.items.find { m => m.name == "B" } else { assert false; return }
+            assert b.missing == 2
+            assert remove_files(root, a.files) == ""
+            assert !std.sys.Fs.exists(std.path.join(root, "a"))?
+            assert remove_files(root, b.files) == ""
+            // Someone's own file keeps the folder.
+            assert std.sys.Fs.exists(std.path.join(root, "b/notes.txt"))?
+            assert remove_files(root, ["b/notes.txt"]) != ""
+            assert remove_files(root, ["../c.gguf"]) != ""
+            assert remove_files("", ["c.gguf"]) != ""
+            // One bad name and nothing is deleted.
+            assert remove_files(root, ["c.gguf", "gone.gguf"]) != ""
+            assert std.sys.Fs.exists(std.path.join(root, "c.gguf"))?
+            assert scan(std.path.join(root, "nowhere")).fault != ""
+        })?
+    }
+}
+
+test "doesn't follow links out of the models folder" {
+    // Windows lets only some accounts make links.
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("swapdeck", |top| {
+            lay(top, "outside/x.gguf", "1")?
+            lay(top, "models/y.gguf", "1")?
+            let root = std.path.join(top, "models")
+            std.sys.Fs.symlink(std.path.join(top, "outside"), std.path.join(root, "out"))?
+            std.sys.Fs.symlink(std.path.join(top, "outside/x.gguf"), std.path.join(root, "x.gguf"))?
+            assert scan(root).items.len() == 1
+            assert remove_files(root, ["out/x.gguf"]).contains("behind a link")
+            assert remove_files(root, ["x.gguf"]).contains("ordinary")
+            assert std.sys.Fs.exists(std.path.join(top, "outside/x.gguf"))?
+        })?
+    }
+}
+
+/// The SHA-256 of "hello world".
+priv const HELLO: str = "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+
+/// A pretend Hugging Face in a folder.
+priv fn fake_hub(top: str) -> Site needs { std.sys.Env } {
+    let at = std.path.join(top, "hub").replace("\\", "/")
+    Site { tool: curl_path(), base: if at.starts_with("/") { "file://$at" } else { "file:///$at" }, name: "Hugging Face" }
+}
+
+/// Downloads `files` with the real curl, and says how it ended.
+priv fn fetch(top: str, files: Vec<Half>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    fetch_from(fake_hub(top), std.path.join(top, "models"), files)
+}
+
+priv fn fetch_from(site: Site, root: str, files: Vec<Half>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let hub = Hub.new()
+    let end = (false, "nothing came back")
+    scope {
+        let t = fork { fetch_work(site, hub.asks, hub.news) }
+        let _ = hub.asks.try_send(.Get { root: root.clone(), files: files.clone() })
+        loop {
+            let n = hub.news.recv() catch { _ => break }
+            if n is .Ended { whole, fault, .. } { end = (whole, fault.clone()); break }
+        }
+        hub.close()
+        let _ = t.join()
+    }
+    hub.release()
+    end
+}
+
+test "downloads, carries on, and checks what arrived" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.r#test.with_temp_dir("swapdeck", |top| {
+            lay(top, "hub/o/M-GGUF/resolve/main/M Q4.gguf", "hello world")?
+            lay(top, "models/keep.gguf", "x")?
+            let root = std.path.join(top, "models")
+            let h = Half { repo: "o/M-GGUF", path: "M Q4.gguf", to: "M/M Q4.gguf", size: 11, sha: HELLO.clone() }
+            assert fetch(top, [h.clone()]) == (true, "")
+            assert std.sys.Fs.read_text(std.path.join(root, h.to))? == "hello world"
+            assert std.sys.Fs.list(std.path.join(root, "M"))?.len() == 1
+            // Half of it is here from last time. The hash shows that it went on from there.
+            assert remove_files(root, [h.to.clone()]) == ""
+            lay(top, "models/M/M Q4.gguf.part", "hello")?
+            lay(top, "models/M/M Q4.gguf.part.json", std.json.encode(h))?
+            assert scan(root).halves == [Left { half: h.clone(), got: 5 }]
+            assert fetch(top, [h.clone()]) == (true, "")
+            assert scan(root).halves.is_empty()
+            // A wrong start gives a wrong hash, and nothing bad is left to go on from.
+            assert remove_files(root, [h.to.clone()]) == ""
+            lay(top, "models/M/M Q4.gguf.part", "HELLO")?
+            lay(top, "models/M/M Q4.gguf.part.json", std.json.encode(h))?
+            let (whole, fault) = fetch(top, [h.clone()])
+            assert !whole && fault.contains("checksum")
+            assert scan(root).halves == [Left { half: h.clone(), got: 0 }]
+            // Bytes of an older version aren't built on.
+            let old = h.clone()
+            old.sha = "00"
+            lay(top, "models/M/M Q4.gguf.part", "HELLO")?
+            lay(top, "models/M/M Q4.gguf.part.json", std.json.encode(old))?
+            assert fetch(top, [h.clone()]) == (true, "")
+            // Never writes over a file that was there.
+            let other = Half { repo: "o/M-GGUF", path: "M Q4.gguf", to: "keep.gguf", size: 11 }
+            let (_, taken) = fetch(top, [other])
+            assert taken.contains("already there")
+            assert std.sys.Fs.read_text(std.path.join(root, "keep.gguf"))? == "x"
+            let (_, out) = fetch(top, [Half { repo: "o/M", path: "a.gguf", to: "../a.gguf", size: 1 }])
+            assert out != ""
+        })?
+    }
+}
+
+/// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
+test "talks to the real Hugging Face" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (std.sys.Env.var("SWAPDECK_ONLINE") ?? "") != "1" { return }
+        let site = Site { tool: curl_path(), base: HUB.clone(), name: "Hugging Face" }
+        let .Found { repos, fault, .. } = hub_do(site, .Find("tiny llama")) else { assert false; return }
+        assert fault == "" && repos.len() > 5
+        let .Found { repos: popular, .. } = hub_do(site, .Find("")) else { assert false; return }
+        assert popular.len() > 5
+        let .Opened { offers: sizes, fault: fine, .. } = hub_do(site, .Open("ggml-org/tinygemma3-GGUF")) else { assert false; return }
+        assert fine == "" && sizes.len() == 2
+        assert sizes[0].shape is .Some(_)
+        assert sizes[1].kind == .Vision && sizes[1].shape is .None
+        let .Opened { offers, fault: odd, .. } = hub_do(site, .Open("ggml-org/models")) else { assert false; return }
+        assert odd == ""
+        let .Some(o) = offers.find { x => x.files.len() == 3 && x.quant == "Q8_0" } else { assert false; return }
+        assert o.missing == 0 && o.files[0].sha.len() == 64
+        std.r#test.with_temp_dir("swapdeck", |root| {
+            // The first megabyte is here already, so this also carries on in the middle.
+            let first = first_part(o)
+            let start = fetch_bytes(site, file_url(site.base, first), "0-999999", 2_000_000) catch { NoAnswer { .. } => { assert false; return } }
+            assert start.len() == 1_000_000
+            std.sys.Fs.make_dir_all(std.path.join(root, dir_of(first.to)))?
+            std.sys.write_text(std.path.join(root, "${first.to}.part.json"), std.json.encode(first))?
+            std.sys.Fs.write_atomic(std.path.join(root, "${first.to}.part"), start.view_of())?
+            assert fetch_from(site, root, o.files) == (true, "")
+            let s = scan(root)
+            assert s.halves.is_empty() && s.items.len() == 1 && s.items[0].size == o.size && s.items[0].shape is .Some(_)
+        })?
+        let .Opened { fault: none, .. } = hub_do(site, .Open("ggml-org/no-such-model")) else { assert false; return }
+        assert none != ""
+    }
+}
+
+/// A window with one model on disk that llama-swap uses.
+priv fn stocked() -> Deck {
+    let d = live()
+    d.library.use_folder("\"/models/\"")
+    d.conf.text = CONFIG.clone()
+    d.library.items = [Item { key: "my-small-Q4_K.gguf", name: "my-small", files: ["my-small-Q4_K.gguf"], size: 5_000_000_000, quant: "Q4_K" }]
+    d.models = [model("other", "ready"), model("x", "ready")]
+    d
+}
+
+test "deleting asks, names the size, and refuses for a loaded model" {
+    let d = stocked()
+    on(mut d, .Library(.Remove("my-small-Q4_K.gguf")))
+    assert d.ask is .None && d.library.fault.contains("other is loaded")
+    d.models = [model("other", "stopped"), model("x", "ready")]
+    // The running command counts even where the config doesn't name the file.
+    d.engines = [Engine { model: "x", name: "", cmd: "s.exe -m C:\\m\\my-small-Q4_K.gguf\n--port 1" }]
+    d.library.fault = ""
+    on(mut d, .Library(.Remove("my-small-Q4_K.gguf")))
+    assert d.ask is .None && d.library.fault.contains("x is loaded")
+    d.engines = []
+    on(mut d, .Library(.Remove("my-small-Q4_K.gguf")))
+    let .Some(q) = d.ask else { assert false; return }
+    assert q.body.contains("my-small-Q4_K.gguf") && q.body.contains("5.0 GB") && q.body.contains("for other")
+    on(mut d, .No)
+    assert d.library.out.is_empty()
+    on(mut d, .Library(.Remove("my-small-Q4_K.gguf")))
+    on(mut d, .Yes)
+    assert d.library.out.len() == 1 && d.library.out[0] is .Remove { .. }
+}
+
+test "a model can be sent on to llama-swap's settings" {
+    let d = stocked()
+    let at = if std.os.target() is .Windows { "C:\\models" } else { "/models" }
+    d.library.use_folder(at)
+    d.library.items = [Item { key: "n/New-7B-Q8_0.gguf", name: "New-7B", dir: "n", files: ["n/New-7B-Q8_0.gguf"], size: 9 }, Item { key: "n/mmproj-New-7B-F16.gguf", name: "mmproj-New-7B", dir: "n", files: ["n/mmproj-New-7B-F16.gguf"], size: 2, kind: .Vision }]
+    on(mut d, .Library(.SetUp("n/New-7B-Q8_0.gguf")))
+    assert d.page == .Models
+    let slash = if std.os.target() is .Windows { "\\" } else { "/" }
+    assert d.conf.path_field.value == "$at${slash}n${slash}New-7B-Q8_0.gguf"
+    assert d.conf.vision_field.value.ends_with("mmproj-New-7B-F16.gguf") && d.conf.id_field.value == "new-7b"
+}
+
+test "opening the page goes no further than the disk" {
+    let d = stocked()
+    on(mut d, .Open(.Library))
+    assert d.library.root == "/models" || std.os.target() is .Windows
+    on(mut d, .Library(.Finding(true)))
+    assert d.library.asks.is_empty()
+    for j in d.library.out { assert j is .Scan(_) }
+}
+
+test "follows a download to its end" {
+    let d = stocked()
+    d.library.offers = [Offer { name: "N", size: 9, files: [Half { repo: "o/N", path: "N.gguf", to: "N/N.gguf", size: 9 }] }]
+    on(mut d, .Library(.Get(0)))
+    on(mut d, .Library(.Get(0)))
+    on(mut d, .Library(.Get(7)))
+    assert d.library.moves.len() == 1 && d.library.asks.len() == 1
+    hear_library(mut d, .Moving { group: "N/N", got: 4, total: 9, speed: 2, step: .Loading })
+    assert d.library.moves[0].got == 4
+    assert Move { group: "", total: 7_300_000, speed: 1_000 }.left_text() == "2 h 2 min left"
+    assert Move { group: "", total: 9_000, speed: 1_000 }.left_text() == "less than a minute left"
+    hear_library(mut d, .Ended { group: "N/N", whole: false, fault: "Can't reach Hugging Face" })
+    assert d.library.moves.is_empty() && d.library.fault.contains("Can't reach")
+    // An answer to an earlier search is not this one's.
+    d.library.asked = "new"
+    hear_library(mut d, .Found { words: "old", repos: [Repo { id: "a/b" }], fault: "" })
+    assert d.library.repos.is_empty()
+}
+
+test "the library page draws in every state" {
+    for state in 0..5 {
+        let d = stocked()
+        d.page = .Library
+        d.library.card = 24_000_000_000
+        d.library.fault = "Something went wrong."
+        let h = Half { repo: "o/N", path: "N.gguf", to: "N/N.gguf", size: 9_000_000_000 }
+        d.library.items.push(Item { key: "e.gguf", name: "e", files: ["e.gguf", "f.gguf"], missing: 1, kind: .Vision })
+        if state > 0 {
+            d.library.moves = [Move { group: "N/N", got: 4, total: 9, speed: 5_000, step: .Loading }, Move { group: "O/O" }]
+            d.library.halves = [Left { half: h.clone(), got: 4 }, Left { half: Half { repo: "o/P", path: "P.gguf", to: "P.gguf", size: 9 }, got: 4 }]
+        }
+        d.library.finding = state > 1
+        d.library.searched = state > 2
+        if state > 2 { d.library.repos = [Repo { id: "o/N", downloads: 5_000, gated: true }] }
+        if state > 3 { d.library.repo = "o/N"; d.library.offers = [Offer { name: "N", quant: "Q4_K", size: 9, files: [h] }] }
+        let w = ui.Scene.open<Msg>(512, 1040.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+        assert w.node_count() > 20
+        w.close()
+    }
+}
