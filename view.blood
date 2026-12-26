@@ -522,7 +522,7 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
         v.col("about", ui.Box { gap: 3.0 }) { mut v =>
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
-                if engine != "" { ui.kit.badge(mut v, "engine", engine_text(engine, d.build(m.id)), .Neutral, DARK) }
+                if engine != "" { ui.kit.badge(mut v, "engine", d.engine_label(m.id), .Neutral, DARK) }
                 if d.cards.find({ c => c.id == m.id }) is .Some(c) {
                     if c.context > 0 { ui.kit.badge(mut v, "context", "${tokens_text(c.context)} context", .Neutral, DARK) }
                     if c.quant != "" { ui.kit.badge(mut v, "quant", c.quant, .Neutral, DARK) }

@@ -149,7 +149,7 @@ pub fn files_text(l: Library) -> str {
 pub fn engines_text(b: Builds) -> str {
     let out: Vec<str> = []
     for p in b.plans {
-        let name = engine_text(engine_of(p.exe), build_number(p.exe))
+        let name = engine_at(p.exe)
         if name != "" && !out.contains(name) { out.push(name) }
     }
     if out.is_empty() { "None known yet" } else { std.text.join(out, ", ") }

@@ -74,3 +74,31 @@ test "finds blama beside llama.cpp, and the models to try on it" {
         assert of_one.len() == 1 && b.users(of_one[0]) == ["muse-blama"]
     }
 }
+
+test "blama builds go by when they were built, and their commit" {
+    // 25 December 2026, 22:56:56 UTC, on a clock six hours behind.
+    let x = Build { dir: "C:/bin/blama-6d0c288", exe: "C:/bin/blama-6d0c288/blama.exe", made: 1_798_239_416 }
+    assert build_name(x, 0 - 21_600) == "2026-12-25 16:56 · 6d0c288" && build_name(x, 7_200) == "2026-12-26 00:56 · 6d0c288"
+    x.dir = "C:/bin/blama-2026.12.25-6d0c288"
+    assert build_name(x, 0) == "2026-12-25 22:56 · 6d0c288"
+    // A copy made later still goes by the day in its name.
+    x.made = 1_798_500_000
+    assert build_name(x, 0) == "2026-12-25 · 6d0c288"
+    x.dir = "C:/bin/blama-6d0c288"
+    x.made = 0
+    assert build_name(x, 0) == "6d0c288"
+    x.dir = "C:/bin/mine"
+    assert build_name(x, 0) == "mine"
+    assert build_name(Build { dir: "/x/b13678", exe: "/x/b13678/llama-server", number: 13678, made: 1_798_090_562 }, 0) == "b13678 · 2026-12-24"
+    assert build_name(Build { dir: "/x/ninfer-2026.12.22", exe: "/x/ninfer-2026.12.22/ninfer-serve", made: 1_798_090_562 }, 0) == "ninfer-2026.12.22"
+}
+
+test "a blama folder's name can have a day and a commit" {
+    assert blama_build("/x/blama-2026.12.25-6d0c288") == ("2026-12-25", "6d0c288") && blama_build("/x/blama-2026-12-25") == ("2026-12-25", "")
+    assert blama_build("/x/blama-6d0c288") == ("", "6d0c288") && blama_build("/x/blama-6d0c288-dirty") == ("", "6d0c288-dirty") && blama_build("/usr/bin") == ("", "")
+    assert engine_at("/x/blama-2026.12.25-6d0c288/blama") == "blama 2026-12-25 6d0c288" && engine_at("C:\\x\\blama-6d0c288\\blama.exe") == "blama 6d0c288"
+    assert engine_at("/usr/bin/blama") == "blama" && engine_at("/x/b13678/llama-server") == "llama.cpp b13678"
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.hear_engines([Engine { model: "a", name: "blama", cmd: "/x/blama-2026.12.25-6d0c288/blama --serve 1" }, Engine { model: "b", name: "llama.cpp", cmd: "/x/b13678/llama-server" }])
+    assert d.engine_label("a") == "blama 2026-12-25 6d0c288" && d.engine_label("b") == "llama.cpp b13678" && d.engine_label("c") == ""
+}

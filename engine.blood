@@ -96,7 +96,7 @@ pub fn words_of(cmd: str) -> Vec<str> {
 pub fn sees(cmd: str) -> Option<bool> {
     let words = words_of(cmd)
     let program = program_of(program_word(cmd))
-    if program == "blama" { return .Some(false) }
+    if program == "blama" { return .Some(words.contains("--mmproj")) }
     if program.starts_with("ninfer") { return .Some(words.contains("--vision")) }
     if !program.starts_with("llama-server") { return .None }
     if words.contains("--no-mmproj") { return .Some(false) }
@@ -132,6 +132,14 @@ pub fn Deck.engine(d: Deck, model: str) -> str {
 
 /// The build number `model` runs on, or last ran on. 0 when it isn't known.
 pub fn Deck.build(d: Deck, model: str) -> u64 { if d.engines.find({ e => e.model == model }) is .Some(e) { build_of(e.cmd) } else { 0 } }
+
+/// The engine `model` runs on, or last ran on, with its version when that is known.
+pub fn Deck.engine_label(d: Deck, model: str) -> str {
+    let n = d.build(model)
+    let .Some(e) = d.engines.find({ e => e.model == model }) else { return "" }
+    // A command can start the engine through a script, so its program's name isn't always enough.
+    if n == 0 && is_blama(program_word(e.cmd)) { engine_at(program_word(e.cmd)) } else { engine_text(e.name, n) }
+}
 
 /// Takes in what is running now, and keeps what is known about the rest.
 pub fn Deck.hear_engines(mut d: Deck, move now: Vec<Engine>) {
