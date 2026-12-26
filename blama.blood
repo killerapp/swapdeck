@@ -1,11 +1,27 @@
 /// blama, a small engine written in Blood: which builds of it are on disk, and trying a model on it
-/// beside llama.cpp. blama has no releases to look up, so its builds go by their folders' names.
+/// beside llama.cpp. blama has no releases to look up, so a build goes by when it was
+/// built and the commit in its folder's name.
 namespace swapdeck
 
 pub fn is_blama(path: str) -> bool { program_of(path) == "blama" }
 
 /// Lists the blama builds beside the engines in use, the one built last first. It starts none.
-pub fn find_blamas(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } { find_servers(plans, ["blama.exe", "blama"], "Vulkan") }
+pub fn find_blamas(plans: Vec<Plan>) -> Vec<Build> needs { std.sys.Fs } { find_servers(plans, ["blama.exe", "blama"], "") }
+
+/// The day and the commit in the name of the folder a blama is in, each empty when it isn't there:
+/// `blama-2026.12.25-6d0c288` is `2026-12-25` and `6d0c288`. Older folders have the commit only.
+pub fn blama_build(dir: str) -> (str, str) {
+    let name = last_part(dir)
+    if !std.text.lower(name).starts_with("blama-") { return ("", "") }
+    let rest = name[6..name.len()].clone()
+    if rest.len() < 10 || rest.len() > 10 && rest.byte(10) != '-' { return ("", rest) }
+    for i in 0..10u64 {
+        let c = rest.byte(i)
+        let fits = if i == 4 || i == 7 { c == '.' || c == '-' } else { c >= '0' && c <= '9' }
+        if !fits { return ("", rest) }
+    }
+    (rest[0..10].clone().replace(".", "-"), if rest.len() > 11 { rest[11..rest.len()].clone() } else { "" })
+}
 
 /// The most of a conversation a trial makes room for. blama keeps it in full precision, which takes
 /// about four times what llama.cpp needs for it in 8 bits.

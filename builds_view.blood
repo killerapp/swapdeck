@@ -4,6 +4,15 @@ namespace swapdeck
 /// `llama.cpp b13678`, or just the name when the build isn't known.
 pub fn engine_text(name: str, build: u64) -> str { if build == 0 { name.clone() } else { "$name b$build" } }
 
+/// The engine at `exe` with its version, as far as the path tells: `llama.cpp b13678`, `blama 6d0c288`.
+pub fn engine_at(exe: str) -> str {
+    let n = build_number(exe)
+    if n != 0 || !is_blama(exe) { return engine_text(engine_of(exe), n) }
+    let (day, commit) = blama_build(folder_of(exe))
+    let parts: Vec<str> = ["blama", day, commit]
+    std.text.join(parts.filter { x => x != "" }, " ")
+}
+
 pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let b = d.builds
@@ -53,12 +62,18 @@ priv fn plan_row(d: Deck, p: Plan, i: u64, mut v: ui.View<Msg>) {
         if !others.is_empty() { button(mut v, "switch", if open { "Close" } else { "Switch" }, .Ghost, false, .Builds(.Switch(p.model.clone()))) }
     }
     if !open || others.is_empty() { return }
-    v.row("others$i", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
-        v.text("lead", "Run this model on", ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
-        for n in 0..others.len() {
-            let x = others[n]
-            // The settings page shows the exact lines and asks before it writes any.
-            button(mut v, "use$n", build_name(x), .Secondary, false, .Conf(.UseEngine { model: p.model.clone(), path: x.exe.clone(), whole_macro: false }))
+    // Three to a line, so that no name is cut short.
+    let lines = (others.len() + 2) / 3
+    v.col("others$i", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
+        for l in 0..lines {
+            v.row_at("line", l, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("lead", if l == 0 { "Run this model on" } else { "" }, .Fixed(104.0), .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                for n in l * 3..std.num.min(l * 3 + 3, others.len()) {
+                    let x = others[n]
+                    // The settings page shows the exact lines and asks before it writes any.
+                    button(mut v, "use$n", build_name(x, d.zone), .Secondary, false, .Conf(.UseEngine { model: p.model.clone(), path: x.exe.clone(), whole_macro: false }))
+                }
+            }
         }
     }
 }
@@ -68,34 +83,52 @@ priv fn plan_note(d: Deck, p: Plan) -> (str, ui.Color) {
     let t = theme()
     if d.builds.missing.contains(p.exe) { return ("${last_part(p.exe)} isn't there any more", rose()) }
     if d.stale_build(p) is .Some(n) { return ("Still running b$n, until llama-swap reads its config again", amber()) }
+    if d.builds.blamas.find({ b => same_path(b.exe, p.exe) }) is .Some(b) { return (build_name(b, d.zone), t.muted) }
     let on = if d.builds.found.find({ b => same_path(b.exe, p.exe) }) is .Some(b) { b.on.clone() } else { "" }
     if build_number(p.exe) != 0 { return (on, t.muted) }
     if is_blama(p.exe) || is_ninfer(p.exe) { return (last_part(folder_of(p.exe)), t.muted) }
     (if on == "" { "Version unknown" } else { "$on, version unknown" }, t.muted)
 }
 
-pub fn build_name(x: Build) -> str { if x.number == 0 { last_part(x.dir) } else { "b${x.number}" } }
+/// What tells a build from the others: `b13678 · 2026-12-24` for llama.cpp, and `2026-12-25 16:56 · 6d0c288`
+/// for blama, which can have several in a day. `zone` is how far the person's clock is from UTC, in seconds.
+pub fn build_name(x: Build, zone: i64) -> str {
+    let (day, clock) = if x.made <= 0 { ("", "") } else { day_and_clock(x.made + zone) }
+    if x.number != 0 { return if day == "" { "b${x.number}" } else { "b${x.number} · $day" } }
+    let (named, commit) = if is_blama(x.exe) { blama_build(x.dir) } else { ("", "") }
+    if commit == "" && named == "" { return last_part(x.dir) }
+    // The folder's day wins over the file's, which a careless copy can change.
+    let when = if named != "" && named != day { named } else { "$day $clock".trim() }
+    let parts: Vec<str> = [when, commit]
+    std.text.join(parts.filter { s => s != "" }, " · ")
+}
+
+/// `2026-12-25` and `16:56` for a time in unix seconds.
+priv fn day_and_clock(at: i64) -> (str, str) {
+    let s = std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000_000 })
+    (s[0..10].clone(), s[11..16].clone())
+}
 
 pub fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
     let t = theme()
     let users = d.builds.users(x)
     v.row("build$i", ui.Box { gap: 12.0, min_h: 26.0, align: .Center }) { mut v =>
-        cell(mut v, "name", build_name(x), .Fixed(110.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "name", build_name(x, d.zone), .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
         cell(mut v, "on", x.on, .Fixed(80.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         cell(mut v, "size", size_text(x.bytes), .Fixed(70.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         let used = if users.is_empty() { if d.builds.names(x.dir) { "Named in llama-swap's config" } else { "Not used by any model" } } else { "Used by ${std.text.join(users, ", ")}" }
         v.text_box("used", used, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, if users.is_empty() { t.subtle } else { t.muted }))
-        move_button(d.builds, x, mut v, .Ghost)
+        move_button(d, x, mut v, .Ghost)
         if d.can_drop(x) { button(mut v, "drop", "Remove", .Ghost, false, .Builds(.Drop(x.dir.clone()))) }
     }
 }
 
 /// Moves every model on another build of this kind, after showing the lines that change. Going back is
 /// the same button on the older build.
-priv fn move_button(b: Builds, x: Build, mut v: ui.View<Msg>, kind: ui.kit.ButtonKind) {
-    let models = b.movers(x)
+priv fn move_button(d: Deck, x: Build, mut v: ui.View<Msg>, kind: ui.kit.ButtonKind) {
+    let models = d.builds.movers(x)
     if models.is_empty() { return }
-    button(mut v, "move", "Move ${plural(models.len(), "model", "models")} here", kind, false, .Conf(.UseEngines { models: models.clone(), path: x.exe.clone(), name: build_name(x) }))
+    button(mut v, "move", "Move ${plural(models.len(), "model", "models")} here", kind, false, .Conf(.UseEngines { models: models.clone(), path: x.exe.clone(), name: build_name(x, d.zone) }))
 }
 
 priv fn newest(d: Deck, mut v: ui.View<Msg>) {
@@ -123,7 +156,7 @@ priv fn newest(d: Deck, mut v: ui.View<Msg>) {
         if b.told != "" {
             v.row("told", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.text_box("text", b.told, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
-                if b.arrived != 0 && b.found.find({ x => x.number == b.arrived }) is .Some(x) { move_button(b, x, mut v, .Secondary) }
+                if b.arrived != 0 && b.found.find({ x => x.number == b.arrived }) is .Some(x) { move_button(d, x, mut v, .Secondary) }
             }
         }
         let lines = b.news_lines(d.overlay_can)

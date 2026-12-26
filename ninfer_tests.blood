@@ -99,5 +99,5 @@ test "tells which engines can take images" {
     assert sees("/b/llama-server -m a.gguf --mmproj eyes.gguf --no-mmproj-offload") == .Some(true)
     assert sees("/b/llama-server -m a.gguf") == .Some(false) && sees("llama-server --mmproj e.gguf --no-mmproj") == .Some(false)
     assert sees("llama-server -hf some/model") is .None && sees("vllm serve x") is .None
-    assert sees("C:/b/blama.exe -m a.gguf") == .Some(false) && sees("ninfer-serve.exe a.ninfer --vision") == .Some(true)
+    assert sees("C:/b/blama.exe -m a.gguf") == .Some(false) && sees("C:/b/blama.exe -m a.gguf --mmproj eyes.gguf") == .Some(true) && sees("ninfer-serve.exe a.ninfer --vision") == .Some(true)
 }

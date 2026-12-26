@@ -22,6 +22,8 @@ pub struct Build {
     /// What it computes on, such as `CUDA 13`.
     pub on: str = ""
     pub bytes: u64 = 0
+    /// When its program was built, in unix seconds, or 0. Zip files and copies keep that time.
+    pub made: i64 = 0
 }
 
 /// One file of a release.
@@ -240,7 +242,7 @@ pub fn find_servers(plans: Vec<Plan>, programs: [str], on: str) -> Vec<Build> ne
                 let exe = "$home/${e.name}/$name"
                 let s = std.sys.Fs.stat(exe) catch { std.sys.IoError { .. } => continue }
                 if !(s.kind is .File) { continue }
-                out.push((s.modified.ns, Build { dir: "$home/${e.name}", exe, on: on.clone(), bytes: s.len }))
+                out.push((s.modified.ns, Build { dir: "$home/${e.name}", exe, on: on.clone(), bytes: s.len, made: s.modified.ns / 1_000_000_000 }))
                 break
             }
         }
@@ -259,7 +261,8 @@ priv fn look_in(dir: str) -> Option<Build> needs { std.sys.Fs } {
         if !files.contains(s) { continue }
         let bytes: u64 = 0
         for f in files { bytes += try { std.sys.Fs.stat("$dir/$f")?.len } catch { std.sys.IoError { .. } => 0 } }
-        return .Some(Build { dir: dir.clone(), exe: "$dir/$s", number: build_number(last_part(dir)), on: runs_on(files), bytes })
+        let made = try { std.sys.Fs.stat("$dir/$s")?.modified.ns / 1_000_000_000 } catch { std.sys.IoError { .. } => 0 }
+        return .Some(Build { dir: dir.clone(), exe: "$dir/$s", number: build_number(last_part(dir)), on: runs_on(files), bytes, made })
     }
     .None
 }
