@@ -27,7 +27,7 @@ pub fn load_rules(dir: str) -> Rules needs { std.sys.Fs } fails { Trouble } {
 
 /// Opens the book, lets `act` change it, and saves what changed along with the events of it. Nothing
 /// else can be in the folder meanwhile, so keep `act` short.
-pub fn with_book<T>(dir: str, act: |mut Book, mut Vec<Event>| -> T) -> T needs { std.sys.Fs } fails { Trouble } {
+pub fn with_book<T>(dir: str, act: |mut Book, mut Vec<Event>| -> T from {}) -> T needs { std.sys.Fs } fails { Trouble } {
     let lock = try {
         std.sys.Fs.make_dir_all(dir)?
         std.sys.Fs.open(std.path.join(dir, "lock"), .ReadWriteCreate)?
