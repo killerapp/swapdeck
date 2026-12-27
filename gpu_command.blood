@@ -174,7 +174,7 @@ priv const FRESH: i64 = 1
 
 /// `with_book` with the book brought up to date first, and again after `act`, so that what `act` made
 /// room for is handed out at once.
-priv fn at_book<T>(dir: str, act: |mut Book, mut Vec<Event>, i64| -> T) -> T needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup } fails { Trouble } {
+priv fn at_book<T>(dir: str, act: |mut Book, mut Vec<Event>, i64| -> T from {}) -> T needs { std.sys.Fs, std.sys.Env, std.sys.Clock, http.Tls, std.sys.Net, std.sys.Poll, http.HostLookup } fails { Trouble } {
     // Read each time: a command that waits for hours would otherwise go by old settings.
     let r = load_rules(dir)?
     let seen: Option<Seen> = .None

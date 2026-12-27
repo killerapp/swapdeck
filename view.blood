@@ -51,10 +51,10 @@ priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Ms
             v.space()
             let track = v.style(ui.Style { corners: .Capsule, bg: .Some(t.border), focus_for: owner })
             v.stack("track", ui.Box { w: .Fixed(34.0), h: .Fixed(18.0), style: track }) { mut v =>
-                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(blue()), opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(ui.motion.SNAP.enter) })
+                let fill = v.style(ui.Style { corners: .Capsule, bg: .Some(blue()), opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(motion.SNAP.enter) })
                 v.rect("fill", ui.Box { h: .Fill, style: fill })
                 v.row("rail", ui.Box { h: .Fill, pad: ui.Insets { left: if on { 18.0 } else { 2.0 }, top: 2.0 } }) { mut v =>
-                    let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if on { t.text } else { t.muted }), transition: .Curve(ui.motion.SNAP.enter) })
+                    let thumb = v.style(ui.Style { corners: .Circle, bg: .Some(if on { t.text } else { t.muted }), transition: .Curve(motion.SNAP.enter) })
                     v.rect("thumb", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: thumb })
                 }
             }
@@ -75,7 +75,7 @@ priv fn choices(mut v: ui.View<Msg>, key: str, names: [str], at: u64, send: |u64
                 })
                 v.button_box("word", names[i], .Hug, .Fixed(26.0), st, send(i))
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                let line = v.style(ui.Style { bg: .Some(blue()), radius: 1.0, opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(ui.motion.SNAP.enter) })
+                let line = v.style(ui.Style { bg: .Some(blue()), radius: 1.0, opacity: if on { 1.0 } else { 0.0 }, transition: .Curve(motion.SNAP.enter) })
                 v.rect("line", ui.Box { h: .Fixed(2.0), style: line })
             }
         }
@@ -697,7 +697,7 @@ priv fn bars(d: Deck, u: Usage, mut v: ui.View<Msg>) {
                             time_bar(u.buckets[i].spent, tall, mut v)
                             return
                         }
-                        let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }), transition: .Curve(ui.motion.SETTLE.enter) })
+                        let bar = v.style(ui.Style { bg: .Some(blue()), radii: .Some(ui.CornerRadii { tl: 3.0, tr: 3.0, br: 0.0, bl: 0.0 }), transition: .Curve(motion.SETTLE.enter) })
                         v.rect("bar", ui.Box { h: .Fixed(tall), style: bar })
                     }
                 }

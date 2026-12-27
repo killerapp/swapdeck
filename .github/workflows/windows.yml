@@ -32,8 +32,8 @@ jobs:
       - name: Install Blood
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP\install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 10
-          & $env:RUNNER_TEMP\install.ps1 -Version 0.0.22
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.ps1 -OutFile $env:RUNNER_TEMP\install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 10
+          & $env:RUNNER_TEMP\install.ps1 -Version 0.0.25
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
           "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
       - name: Find the C++ build tools
@@ -66,7 +66,7 @@ jobs:
           Copy-Item swapdeck.exe, LICENSE, README.md pack
           # The program contains parts of Blood's library, whose licences ask for their notices to go along.
           foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt') {
-            Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/$f" -OutFile "pack\licenses\Blood-$f" -MaximumRetryCount 5 -RetryIntervalSec 10
+            Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/$f" -OutFile "pack\licenses\Blood-$f" -MaximumRetryCount 5 -RetryIntervalSec 10
           }
           $zip = "swapdeck-$version-windows-x64.zip"
           Compress-Archive pack\* $zip

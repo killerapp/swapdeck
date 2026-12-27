@@ -1,5 +1,6 @@
 # Puts swapdeck.ico into a built swapdeck.exe, so Explorer, the taskbar and pins show it.
-# Blood 0.0.22 writes a program's resources itself and has no setting for an icon.
+# Blood writes a program's resources itself. 0.0.25 has a `windows: Windows { icon }` package setting that
+# could replace this script; not tried yet.
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
 

@@ -95,7 +95,7 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 
 ## Build it
 
-swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.22 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
+swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.25 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
 
 ```
 blood pkg fetch
@@ -104,9 +104,9 @@ blood build swapdeck.main -o swapdeck.exe
 .\win\icon.ps1 swapdeck.exe
 ```
 
-The last line gives the file its icon, which Blood 0.0.22 can't do yet.
+The last line gives the file its icon, which the build doesn't ask Blood to do yet.
 
-On Linux, Blood 0.0.22 refuses to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
+On Linux, Blood 0.0.22 refused to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
 
 | File | What is in it |
 |---|---|
