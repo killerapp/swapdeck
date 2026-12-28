@@ -12,6 +12,8 @@ You don't need Ollama to run and manage local models either: [llama-swap](https:
 
 ## Install
 
+**You need [llama-swap](https://github.com/mostlygeek/llama-swap) first**, running with at least one model in its config. swapdeck shows and controls it, and runs no models itself.
+
 **Linux x64**, Ubuntu 24.04 or newer:
 
 ```
@@ -20,7 +22,7 @@ curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/downl
 
 **Windows x64:** [download the ZIP](https://github.com/killerapp/swapdeck/releases/download/v0.14.2/swapdeck-0.14.2-windows-x64.zip), unpack it and open `swapdeck.exe`. The program isn't signed, so Windows may warn you the first time.
 
-On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases). It needs [llama-swap](https://github.com/mostlygeek/llama-swap) running: see [Start it](#start-it).
+On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases).
 
 The window behind the overlay is where you set up models and chart what your machine has been doing:
 
@@ -36,9 +38,19 @@ The window behind the overlay is where you set up models and chart what your mac
 
 **Not tried yet:** other graphics cards in the overlay, llama-swap versions other than v286, and an SSH connection from Windows to another computer. `swapdeck gpu` has run one real job on a card.
 
+## Start it
+
+With llama-swap running, open swapdeck. It looks for llama-swap at `http://127.0.0.1:8080`. For another address, a computer reached over SSH or an API key, click **Connected** at the top left, or start it like this:
+
+```
+swapdeck --url http://127.0.0.1:9292 --key-file path/to/api-key.txt
+```
+
+The key file holds only the key. swapdeck remembers where the file is, never the key. Without a key file it uses the `LLAMA_SWAP_API_KEY` environment variable.
+
 ## How lean it is
 
-The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
+The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. On Windows the whole program is one 5 MB file with nothing to install.
 
 | Over a minute | swapdeck overlay | NVIDIA's overlay processes |
 |---|---|---|
@@ -105,20 +117,6 @@ The queue is llama-swap's own. When a request asks for a model that isn't loaded
 
 `swapdeck gpu` is separate from this. It shares the card between programs and doesn't reorder llama-swap's requests.
 
-### Schedulers: help wanted
-
-llama-swap v286 has one scheduler, `fifo`. Others could suit some machines better, for example one that waits a little before it unloads a model that was just used. swapdeck's owner has chosen to keep schedulers and features like them out of the core, and would like the community to shape a small, reasonable set. Pull requests are welcome, and so are comments and ideas in an [issue](https://github.com/killerapp/swapdeck/issues), with or without code.
-
-A scheduler has two halves:
-
-1. **The scheduling happens in llama-swap**, in Go, behind the `Scheduler` interface in `internal/router/scheduler`. swapdeck can't add one by itself, and llama-swap v286 won't start if its config names a scheduler it doesn't have. Read llama-swap's [contributing guide](https://github.com/mostlygeek/llama-swap/blob/main/CONTRIBUTING.md) first: it prefers an issue before a pull request for new features.
-2. **swapdeck explains it and edits its priorities.** That half goes here:
-   - Describe its rules in `rules_of` in `src/models/queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `src/models/queue_view.blood` to leave them out.
-   - Live numbers the waiting requests only for `fifo`. If yours has an order that swapdeck can work out, teach it to `Deck.waiting`. If not, leave the numbers off.
-   - Add tests to `tests/models/queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
-
-In the pull request, say which llama-swap version or branch has the scheduler, what problem it solves, how it compares with `fifo` on the same requests, and whether a request can be kept waiting forever. swapdeck shouldn't offer a scheduler that the llama-swap in use may not have.
-
 ### blama
 
 [blama](https://github.com/killerapp/blama) is an engine written in Blood, like swapdeck, and is alpha too. You don't need it: your models stay on the engine you chose.
@@ -130,18 +128,6 @@ If a build of it sits in a folder beside your other engines, **Models, engines**
 llama-swap answers AI tools that speak MCP at `/api/mcp`. They can read its documentation, its source code and the settings in use, with the keys it recognises hidden. They can't change anything there.
 
 swapdeck uses one of those tools, `config__get_config`, for one thing: showing the settings of a llama-swap at a web address, where it can't reach the config file. It asks when you open Models, and shows only the parts of a command it knows to be harmless. If llama-swap's Help page is turned off, `/api/mcp` is off too, and only that view is lost. swapdeck has no MCP server of its own.
-
-## Start it
-
-You need [llama-swap](https://github.com/mostlygeek/llama-swap) running with at least one model in its config. Then open swapdeck.
-
-It looks for llama-swap at `http://127.0.0.1:8080`. For another address, a computer reached over SSH or an API key, click **Connected** at the top left, or start it like this:
-
-```
-swapdeck --url http://127.0.0.1:9292 --key-file path/to/api-key.txt
-```
-
-The key file holds only the key. swapdeck remembers where the file is, never the key. Without a key file it uses the `LLAMA_SWAP_API_KEY` environment variable.
 
 ## Good to know
 
@@ -223,6 +209,20 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `linux/deb.sh` | makes the Linux `.deb` from a release's `tar.gz` |
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
+
+## Schedulers: help wanted
+
+llama-swap v286 has one scheduler, `fifo`. Others could suit some machines better, for example one that waits a little before it unloads a model that was just used. swapdeck's owner has chosen to keep schedulers and features like them out of the core, and would like the community to shape a small, reasonable set. Pull requests are welcome, and so are comments and ideas in an [issue](https://github.com/killerapp/swapdeck/issues), with or without code.
+
+A scheduler has two halves:
+
+1. **The scheduling happens in llama-swap**, in Go, behind the `Scheduler` interface in `internal/router/scheduler`. swapdeck can't add one by itself, and llama-swap v286 won't start if its config names a scheduler it doesn't have. Read llama-swap's [contributing guide](https://github.com/mostlygeek/llama-swap/blob/main/CONTRIBUTING.md) first: it prefers an issue before a pull request for new features.
+2. **swapdeck explains it and edits its priorities.** That half goes here:
+   - Describe its rules in `rules_of` in `src/models/queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `src/models/queue_view.blood` to leave them out.
+   - Live numbers the waiting requests only for `fifo`. If yours has an order that swapdeck can work out, teach it to `Deck.waiting`. If not, leave the numbers off.
+   - Add tests to `tests/models/queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
+
+In the pull request, say which llama-swap version or branch has the scheduler, what problem it solves, how it compares with `fifo` on the same requests, and whether a request can be kept waiting forever. swapdeck shouldn't offer a scheduler that the llama-swap in use may not have.
 
 ## Licence
 
