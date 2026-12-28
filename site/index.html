@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>swapdeck, alpha</title>
+<meta name="claude:search" content="Website of swapdeck, an alpha desktop window and overlay for llama-swap, written in the Blood language. Shows what it does with demo pictures, what has been tried, how to build it and a disclaimer. Red and gold.">
+<meta name="description" content="A small native window and overlay for llama-swap, written in Blood. Alpha software, without any warranty.">
+<meta name="viewport" content="width=device-width">
+<link rel="icon" href="../logo.svg">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Instrument+Sans:wght@400;600&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+:root{color-scheme:light;--red:#b5121f;--deep:#3b0710;--gold:#ffc53d;--white:#fff;--blush:#fdeceb;--soft:#6b3a40}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;background:var(--white);color:var(--deep);font:17px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+section,header,footer,.note{padding-block:clamp(44px,6vw,88px);padding-inline:max(5vw,16px)}
+section>*,header>*,footer>*,.note>*{max-width:1200px;margin-inline:auto}
+h1,h2,h3{font-family:Gabarito,system-ui,sans-serif;line-height:1.05;margin:0;text-wrap:balance}
+h1{font-size:clamp(38px,5vw,60px);font-weight:800}
+h2{font-size:clamp(30px,3.6vw,44px);font-weight:800;margin-bottom:16px}
+h3{font-size:22px;font-weight:600;margin-bottom:6px}
+p{margin:0 0 16px;max-width:66ch}
+section>p,section>h2{margin-inline:auto;max-width:1200px}
+section>p{padding-right:max(0px,calc(100% - 68ch))}
+a{color:inherit;text-underline-offset:3px}
+code,pre{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:.88em}
+code{overflow-wrap:anywhere}
+pre{margin:0;padding:18px 20px;overflow-x:auto;background:var(--deep);color:#ffe9e4;border-radius:10px;font-size:14px;line-height:1.7}
+pre b{color:var(--gold);font-weight:700}
+:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+button,.go{font:600 16px/1 "Instrument Sans",system-ui,sans-serif;min-height:46px;padding:0 20px;border-radius:8px;border:2px solid currentColor;background:none;color:inherit;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
+.go.first,button.first{background:var(--gold);border-color:var(--gold);color:var(--deep)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px)}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+
+header{background:var(--red);color:var(--white);padding-block:20px 0;overflow:hidden}
+nav{display:flex;flex-wrap:wrap;gap:4px 22px;align-items:center;font-weight:600}
+nav a{text-decoration:none;padding-block:10px}nav a:hover{text-decoration:underline}
+nav .name{font:800 26px/1 Gabarito,system-ui,sans-serif;margin-right:auto;display:flex;gap:10px;align-items:center}
+.alpha{font:700 14px/1 "Instrument Sans",system-ui,sans-serif;background:var(--gold);color:var(--deep);padding:6px 10px;border-radius:6px}
+.hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:24px;align-items:end}
+.hero>div{padding-block:clamp(28px,5vw,80px)}
+.hero p{font-size:19px;margin-top:20px}
+.hero small{display:block;font-size:16px;margin-top:22px}
+.hero svg{display:block;width:100%;max-height:620px}
+.flow{stroke-dasharray:5 26;animation:flow 1.5s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-31}}
+.note{background:var(--gold);padding-block:18px}
+.note p{max-width:1200px;margin:0 auto}
+
+.swap{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.swap p{margin:0 0 6px;font-weight:600}
+.blush{background:var(--blush)}
+table{border-collapse:collapse;width:100%}
+td,th{text-align:left;padding:12px 14px 12px 0;border-bottom:1px solid #e9c9c7;vertical-align:top}
+th{font-weight:600}
+.list{list-style:none;padding:0;margin-block:28px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px clamp(24px,4vw,56px)}
+.list li{padding-left:32px;position:relative;font-weight:600}
+.list li::before{content:"✓";position:absolute;left:0;color:var(--red);font-weight:700}
+.list .no{font-weight:400;color:var(--soft)}.list .no::before{content:"✕";color:var(--soft)}
+.cards td:first-child{font-weight:600;width:34%}
+.shot{display:block;width:100%;height:auto;border-radius:12px;box-shadow:0 18px 40px #3b070733}
+figure{margin:0}figcaption{font-size:15px;margin-top:10px;color:var(--soft)}
+header figcaption{color:#ffd9d3;padding-bottom:20px}
+.feature{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(20px,4vw,56px);align-items:center;margin-top:44px}
+.hero{align-items:center}
+.scroll{overflow-x:auto}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:44px}
+.steps{margin:18px 0}
+.steps pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.sys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;margin-top:28px}
+.sys div{background:var(--red);color:var(--white);padding:22px}.sys div:last-child{background:var(--deep)}.sys p{margin:0}
+.fine{font-size:15px;color:var(--soft)}
+.deep{background:var(--deep);color:#ffe9e4}.deep .fine{color:#e9b9b4}.deep pre{background:#24030a}.deep figcaption{color:#e9b9b4}
+footer{background:var(--red);color:var(--white)}
+footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch}
+.end{margin-top:44px;padding-top:20px;border-top:1px solid #ffffff55;display:flex;flex-wrap:wrap;gap:8px 24px}
+@media(max-width:820px){.two,.hero,.sys,.feature,.trio{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.cards tr{display:block;padding-block:12px;border-bottom:1px solid #e9c9c7}.cards td{display:block;padding:0;border:0}.cards td:first-child{width:auto}nav .name{width:100%}body{font-size:16px}.costs td,.costs th{font-size:14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header>
+  <nav aria-label="Main">
+    <span class="name">swapdeck <span class="alpha">Alpha</span></span>
+    <a href="#does">What it does</a><a href="#overlay">Overlay</a><a href="#tried">What’s been tried</a><a href="#start">Start</a><a href="#disclaimer">Disclaimer</a>
+  </nav>
+  <div class="hero">
+    <div>
+      <h1>See what your local models are doing. Pause them in one click.</h1>
+      <p>swapdeck is a small native window, and an even smaller overlay, for <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a>. It shows which model is loaded and what runs it, and lets you set up models and chart what your machine has been doing. It is written in Blood, a new programming language.</p>
+      <div class="row"><a class="go first" href="#start">Build it</a><a class="go" href="https://github.com/killerapp/swapdeck">Source on GitHub</a></div>
+      <small><b>Windows, and Linux with X11.</b> The overlay is Windows only.</small>
+    </div>
+    <figure><img class="shot" src="../docs/tour.gif" width="832" height="560" alt="A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages"><figcaption>Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings.</figcaption></figure>
+  </div>
+</header>
+
+<div class="note"><p><b>This is an early version, without any warranty.</b> The language it is written in is early too. <a href="#disclaimer">Read the disclaimer.</a></p></div>
+
+<section id="does">
+  <h2>It sits on top of llama-swap</h2>
+  <p>llama-swap gives your local models one address and starts the right one when a request asks for it. Each model has its own start command, so one can run on llama.cpp and the next on vLLM. swapdeck is a desktop window for that. It isn’t part of llama-swap, and it brings no engine of its own.</p>
+  <div class="feature">
+    <div><h3>Run it live</h3><p>Pause everything or one model, stop a running request, and see which app sent it, when the app says so. Requests that wait for another model are listed apart.</p><h3>Connect an app</h3><p>Ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI’s API.</p></div>
+    <figure><img class="shot" loading="lazy" src="../docs/connected.png" width="1040" height="700" alt="The Connected page, with the server in use, what can be managed on it, and a list of other servers"><figcaption>One window for several servers: this computer, over SSH, or at a web address. At a web address you can watch and pause, not change files.</figcaption></figure>
+  </div>
+  <div class="feature">
+    <div><h3>Set up models</h3><p>See which files are on disk and an estimate of whether they fit your card. Find and download more from Hugging Face. Edit llama-swap’s config: you see the exact lines before anything is saved, a copy is kept, and Undo goes back.</p><h3>Keep engines current</h3><p>See which llama.cpp build each model runs on, download a newer one beside it, and move models over when you say so.</p></div>
+    <figure><img class="shot" loading="lazy" src="../docs/models.png" width="1040" height="700" alt="The models on disk, each with its size and whether it fits the card"></figure>
+  </div>
+  <div class="feature">
+    <div><h3>Chart what happened</h3><p>Requests, tokens, speed and waiting time over the last hour to 30 days. Keeping a history of your own is off until you turn it on, and it never saves prompts or answers.</p></div>
+    <figure><img class="shot" loading="lazy" src="../docs/analytics.png" width="1040" height="700" alt="Analytics for 24 hours: totals, tokens written each hour and a row for each model"></figure>
+  </div>
+  <div class="trio">
+    <figure><img class="shot" loading="lazy" src="../docs/paused.png" width="1040" height="700" alt="Live while paused, with a Resume button"><figcaption>Paused: models are unloaded and clients refused.</figcaption></figure>
+    <figure><img class="shot" loading="lazy" src="../docs/connect.png" width="1040" height="700" alt="The Connect an app panel"><figcaption>The address and model name, ready to copy.</figcaption></figure>
+    <figure><img class="shot" loading="lazy" src="../docs/review.png" width="1040" height="700" alt="The lines of llama-swap’s config that will change"><figcaption>You see the lines before they are saved.</figcaption></figure>
+  </div>
+</section>
+
+<section class="deep" id="overlay">
+  <h2>An overlay the processor draws</h2>
+  <p>A strip over your other windows with the card, the processor and the loaded model. It is off until you switch it on, you can drag it anywhere, and you can pause from its right-click menu. It does not draw with the graphics card.</p>
+  <img class="shot" loading="lazy" src="../docs/overlay.gif" width="1320" height="96" alt="The overlay going from ready to loading a model, answering two requests, and paused" style="margin-top:24px">
+  <p class="fine" style="margin-top:10px">The Windows overlay’s own drawing code, run under Wine on Linux with made-up readings.</p>
+  <img class="shot" loading="lazy" src="../docs/overlay.png" width="1286" height="370" alt="The overlay in four states: a model answering, ready, another engine using the card, and paused" style="margin-block:24px">
+  <h3>What it cost, in older versions</h3>
+  <div class="scroll"><table class="costs">
+    <tr><th>Over a minute</th><th>swapdeck 0.7.1 overlay</th><th>NVIDIA’s overlay processes</th></tr>
+    <tr><td>Memory in Task Manager</td><td>1.6 MB</td><td>130 MB</td></tr>
+    <tr><td>Private bytes</td><td>9 MB</td><td>591 MB</td></tr>
+    <tr><td>Processor time</td><td>0.22 s</td><td>0.86 s</td></tr>
+    <tr><td>GPU use, average</td><td>0%</td><td>0.07%</td></tr>
+  </table></div>
+  <p class="fine" style="margin-top:14px"><b>These are not figures for the current version.</b> They are medians of three 60-second runs on 24 December 2026, beside NVIDIA Overlay 11.0.8 on one Windows 11 PC with an RTX 4090, with the card nearly idle. NVIDIA’s overlay also records and does much more. On 25 December, version 0.9.7 took 1.8 MB, 14 MB of private bytes, 0.17 s and 0% GPU.</p>
+</section>
+
+<section id="gpu" class="blush">
+  <h2>Take turns on one card</h2>
+  <p><code>swapdeck gpu</code> lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line. It goes by what each job says it needs and doesn’t measure the card. It is the newest and least tried part.</p>
+  <pre>swapdeck gpu init --memory 24564
+swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- python render.py</pre>
+  <p style="margin-top:16px"><a href="https://github.com/killerapp/swapdeck/blob/main/docs/gpu.md">How turns are decided</a></p>
+</section>
+
+<section id="tried">
+  <h2>What’s been tried, and what hasn’t</h2>
+  <table class="cards">
+    <tr><td>One Windows 11 PC, RTX 4090</td><td><b>Used there</b> with llama-swap v286. The overlay’s cost was measured there, on the versions above.</td></tr>
+    <tr><td><code>swapdeck gpu</code></td><td><b>One real job</b> on a card. Waiting, pausing and an arriving chat were tried only without a card.</td></tr>
+    <tr><td>Servers over SSH</td><td><b>Only from Linux to a demo computer.</b> No connection has been made from Windows.</td></tr>
+    <tr><td>Linux</td><td><b>Builds and passes the tests.</b> X11 only, and there is no overlay.</td></tr>
+    <tr><td>AMD and Intel cards</td><td><b>Not tried</b> in the overlay.</td></tr>
+    <tr><td>Other llama-swap versions</td><td><b>Not tried.</b> Older ones may lack some of what swapdeck reads.</td></tr>
+  </table>
+  <p style="margin-top:24px">Tried it somewhere else? <a href="https://github.com/killerapp/swapdeck/issues">Tell us what broke</a>, and which llama-swap version you have.</p>
+</section>
+
+<section id="start" class="blush">
+  <h2>Build it</h2>
+  <p>You need llama-swap running with at least one model, and Blood 0.0.25. On Windows you also need LLVM and Visual Studio’s C++ build tools.</p>
+  <div class="steps">
+    <div><p><b>Windows</b></p><pre>git clone https://github.com/killerapp/swapdeck; cd swapdeck
+blood pkg fetch
+blood build swapdeck.main -o swapdeck.exe
+.\win\icon.ps1 swapdeck.exe
+.\swapdeck.exe</pre></div>
+    <div><p><b>Linux</b>, as it worked on Ubuntu 24.04, with <a href="https://github.com/gfx-rs/wgpu-native/releases">wgpu-native</a> v29 in <code>/usr/local</code></p><pre>sudo apt install clang-20 libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers
+export BLOOD_CC=/usr/bin/clang-20
+git clone https://github.com/killerapp/swapdeck &amp;&amp; cd swapdeck
+blood pkg fetch
+blood build swapdeck.main -o swapdeck
+./swapdeck</pre></div>
+  </div>
+  <p>It looks for llama-swap at <code>http://127.0.0.1:8080</code>. For another address, click <b>Connected</b> at the top left. <a href="https://github.com/killerapp/swapdeck#readme">The README</a> has the rest.</p>
+</section>
+
+<footer id="disclaimer">
+  <div class="two">
+    <div>
+      <h2>Disclaimer</h2>
+      <p><b>swapdeck is alpha software, provided as it is, without a warranty of any kind. You use it at your own risk.</b></p>
+      <a class="go" href="https://github.com/killerapp/swapdeck/blob/main/LICENSE">MIT License</a>
+    </div>
+    <ul>
+      <li>It can edit llama-swap’s config and delete model files. It asks first.</li>
+      <li>A pause in llama-swap is shared by everything that uses it.</li>
+      <li>Over <code>http://</code>, your API key and everything else travel unencrypted.</li>
+      <li>The Windows program isn’t signed.</li>
+      <li>It isn’t part of llama-swap, and isn’t connected with the card-trading app SwapDeck.</li>
+    </ul>
+  </div>
+  <div class="end"><b>swapdeck, alpha</b><span>Also written in Blood: <a href="https://github.com/killerapp/blama">blama</a>, a separate engine. You don’t need it.</span></div>
+</footer>
+</body>
+</html>

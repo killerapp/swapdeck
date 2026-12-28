@@ -2,9 +2,15 @@
 
 A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
 
-![swapdeck's Live page, with one model loaded and requests running](docs/live.png)
+![A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages](docs/tour.gif)
 
-*Demo data. The model names are made up.*
+*Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings. The model names are made up.*
+
+> **swapdeck is an early version (alpha).** It has been used on one Windows 11 PC with an NVIDIA RTX 4090 and llama-swap v286. Expect rough edges elsewhere, and please [open an issue](https://github.com/killerapp/swapdeck/issues) with what breaks.
+>
+> It works on top of llama-swap, with whatever engines your models already run on. It is a separate project from [blama](https://github.com/killerapp/blama), an engine also written in Blood, and you don't need blama to use it.
+
+**Not tried yet:** other graphics cards in the overlay, llama-swap versions other than v286, and an SSH connection from Windows to another computer. `swapdeck gpu` has run one real job on a card.
 
 ## One address, any engine
 
@@ -29,13 +35,62 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **`swapdeck gpu`** (early version) lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line and without a window. See [docs/gpu.md](docs/gpu.md).
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
+![Live while paused: models unloaded, clients refused, and a Resume button](docs/paused.png)
+
+![Connect an app, with the address and model name ready to copy](docs/connect.png)
+
+![The exact lines of llama-swap's config that will change, before anything is saved](docs/review.png)
+
 ![The connected server and the other ones](docs/connected.png)
 
 ![The models on disk, and whether each fits the card](docs/models.png)
 
 ![Analytics for the last 24 hours](docs/analytics.png)
 
+![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
+
+*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings.*
+
 ![The overlay in four states](docs/overlay.png)
+
+## The core, and what's optional
+
+Managing llama-swap is the core of swapdeck: seeing what runs, pausing it, and changing its models, engines and settings. The parts below are extras. swapdeck works the same if you never touch them.
+
+### The queue
+
+The queue is llama-swap's own. When a request asks for a model that isn't loaded, llama-swap holds it until that model has its turn, and its *scheduler* picks who goes next. swapdeck schedules nothing. It adds two views:
+
+- **Waiting**, on Live, shows up only while requests wait. It names the app and model of each, how long it has waited and what for. llama-swap's events list the requests in progress but not which of them wait, so swapdeck takes one whose model isn't ready to be waiting.
+- **Models, queue** explains the scheduler's rules and sets a priority for each model in llama-swap's config file. Without priorities, whoever has waited longest goes first.
+
+`swapdeck gpu` is separate from this. It shares the card between programs and doesn't reorder llama-swap's requests.
+
+### Schedulers: help wanted
+
+llama-swap v286 has one scheduler, `fifo`. Others could suit some machines better, for example one that waits a little before it unloads a model that was just used. swapdeck's owner has chosen to keep schedulers and features like them out of the core, and would like the community to shape a small, reasonable set. Pull requests are welcome, and so are comments and ideas in an [issue](https://github.com/killerapp/swapdeck/issues), with or without code.
+
+A scheduler has two halves:
+
+1. **The scheduling happens in llama-swap**, in Go, behind the `Scheduler` interface in `internal/router/scheduler`. swapdeck can't add one by itself, and llama-swap v286 won't start if its config names a scheduler it doesn't have. Read llama-swap's [contributing guide](https://github.com/mostlygeek/llama-swap/blob/main/CONTRIBUTING.md) first: it prefers an issue before a pull request for new features.
+2. **swapdeck explains it and edits its priorities.** That half goes here:
+   - Describe its rules in `rules_of` in `queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `queue_view.blood` to leave them out.
+   - Live numbers the waiting requests only for `fifo`. If yours has an order that swapdeck can work out, teach it to `Deck.waiting`. If not, leave the numbers off.
+   - Add tests to `queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
+
+In the pull request, say which llama-swap version or branch has the scheduler, what problem it solves, how it compares with `fifo` on the same requests, and whether a request can be kept waiting forever. swapdeck shouldn't offer a scheduler that the llama-swap in use may not have.
+
+### blama
+
+[blama](https://github.com/killerapp/blama) is an engine written in Blood, like swapdeck, and is alpha too. You don't need it: your models stay on the engine you chose.
+
+If a build of it sits in a folder beside your other engines, **Models, engines** lists it. **Try on blama** then adds a second entry, such as `my-model-blama`, next to a model that `llama-server` runs from a file. You see the lines first, and the original entry stays as it is. blama runs Llama-style models and Muse Glimmer. Other kinds won't start.
+
+### MCP
+
+llama-swap answers AI tools that speak MCP at `/api/mcp`. They can read its documentation, its source code and the settings in use, with the keys it recognises hidden. They can't change anything there.
+
+swapdeck uses one of those tools, `config__get_config`, for one thing: showing the settings of a llama-swap at a web address, where it can't reach the config file. It asks when you open Models, and shows only the parts of a command it knows to be harmless. If llama-swap's Help page is turned off, `/api/mcp` is off too, and only that view is lost. swapdeck has no MCP server of its own.
 
 ## How lean it is
 
@@ -59,6 +114,8 @@ With the card working hard it costs the same: 0.7.4, over three more runs of abo
 On an NVIDIA card the overlay's GPU number comes from the small library that ships with the driver, the mean of its last two readings. Over two separate minutes on a nearly idle card it averaged 3.9% and 6.2% where `nvidia-smi` averaged 3.9% and 5.7%. Other cards use Windows' own count, which can read low when the work comes in many short pieces.
 
 ## Get it
+
+You need [llama-swap](https://github.com/mostlygeek/llama-swap) running with at least one model in its config.
 
 **Windows:** download the zip from [Releases](https://github.com/killerapp/swapdeck/releases), unpack it and open `swapdeck.exe`. There is nothing to install. The program isn't signed, so Windows may warn you the first time.
 
@@ -98,6 +155,8 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.25 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
 
 ```
+git clone https://github.com/killerapp/swapdeck
+cd swapdeck
 blood pkg fetch
 blood test
 blood build swapdeck.main -o swapdeck.exe
@@ -106,7 +165,15 @@ blood build swapdeck.main -o swapdeck.exe
 
 The last line gives the file its icon, which the build doesn't ask Blood to do yet.
 
-On Linux, Blood 0.0.22 refused to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
+On Linux, leave out `-o swapdeck.exe` and the icon line. You also need clang 19 or newer, [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local/include/webgpu` and `/usr/local/lib`, and a Vulkan driver. On Ubuntu 24.04 this has worked:
+
+```
+sudo apt install clang-20 libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers
+export BLOOD_CC=/usr/bin/clang-20
+blood pkg fetch
+blood test
+blood build swapdeck.main -o swapdeck
+```
 
 | File | What is in it |
 |---|---|

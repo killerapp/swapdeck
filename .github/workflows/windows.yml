@@ -63,7 +63,9 @@ jobs:
             throw "The tag is $env:GITHUB_REF_NAME but the program says $version"
           }
           New-Item -ItemType Directory pack\licenses | Out-Null
-          Copy-Item swapdeck.exe, LICENSE, README.md pack
+          Copy-Item swapdeck.exe, LICENSE, README.md, logo.svg pack
+          # The README's pictures and links.
+          Copy-Item docs pack -Recurse
           # The program contains parts of Blood's library, whose licences ask for their notices to go along.
           foreach ($f in 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt') {
             Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/$f" -OutFile "pack\licenses\Blood-$f" -MaximumRetryCount 5 -RetryIntervalSec 10
