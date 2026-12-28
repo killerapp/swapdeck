@@ -2,6 +2,12 @@
 
 A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
 
+![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
+
+![The overlay in four states](docs/overlay.png)
+
+*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings.*
+
 ![A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages](docs/tour.gif)
 
 *Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings. The model names are made up.*
@@ -48,12 +54,6 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 ![The models on disk, and whether each fits the card](docs/models.png)
 
 ![Analytics for the last 24 hours](docs/analytics.png)
-
-![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
-
-*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings.*
-
-![The overlay in four states](docs/overlay.png)
 
 ## The core, and what's optional
 
