@@ -218,7 +218,7 @@ static void logo(Canvas c, float x, float y, float size) {
 /* A slot holds something that changes, and keeps its width while it does. It is `17 shown 19 other
  * 19 other 20`: as wide as the widest of them. 17 is for numbers, which sit on the right and never
  * get narrower than they have been. 18 is for words, which sit on the left. */
-enum { SLOT_RIGHT = 17, SLOT_LEFT, SLOT_OR, SLOT_END, SLOTS = 8 };
+enum { SLOT_RIGHT = 17, SLOT_LEFT, SLOT_OR, SLOT_END, SLOTS = 20 };
 static int s_widest[SLOTS];
 
 /* Draws `text` from `x` up to the end or the slot's next mark, or only measures it when `c` has nowhere
@@ -412,6 +412,12 @@ void sd_overlay_show(const uint8_t *text, size_t len) {
     static wchar_t next[TEXT];
     int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)len, next, TEXT - 1) : 0;
     next[n] = 0;
+    /* With another number of groups the slots mean other things. */
+    static int last_groups;
+    int groups = 0;
+    for (int i = 0; i < n; i++) groups += next[i] == L'\t';
+    if (groups != last_groups) ZeroMemory(s_widest, sizeof s_widest);
+    last_groups = groups;
     if (s_stale || wcscmp(next, s_text) != 0) {
         wcscpy(s_text, next);
         s_stale = !paint();
@@ -474,11 +480,27 @@ int32_t sd_overlay_alive(void) { return FindWindowW(CLASS_NAME, NULL) != NULL; }
 int32_t sd_overlay_start(void) { return sd_overlay_alive() || launch(L" --overlay"); }
 int32_t sd_overlay_stop(void) { HWND w = FindWindowW(CLASS_NAME, NULL); return !w || PostMessageW(w, WM_CLOSE, 0, 0); }
 
-/* The graphics card, or 0. With several it is the one with the most memory of its own. */
-static D3DKMT_HANDLE s_card;
-static LUID s_card_id;
-static ULONGLONG s_card_memory;
-static ULONG s_engines, s_segments;
+/* The graphics cards. The strip is about the one with the most memory of its own; any others, when
+ * there are some, show only if asked for. */
+enum { MOST_CARDS = 4, MOST_ENGINES = 64 };
+typedef struct {
+    D3DKMT_HANDLE handle;
+    LUID id;
+    ULONGLONG memory;
+    D3DKMT_ADAPTERADDRESS where;
+    ULONG engines, segments;
+    /* What engines_busy saw last. */
+    struct { LONGLONG ran, at, busy_at; } seen[MOST_ENGINES];
+    ULONG turn;
+    BOOL warm, scan;
+    /* NVIDIA's handle for it, and card_busy's last number. */
+    BOOL nv_tried;
+    void *nv;
+    double before;
+} Card;
+static Card s_cards[MOST_CARDS];
+static int s_count;
+static Card *s_card;                    /* the one with the most memory, or NULL */
 
 static BOOL card_info(D3DKMT_HANDLE card, KMTQUERYADAPTERINFOTYPE type, void *data, UINT size) {
     D3DKMT_QUERYADAPTERINFO q;
@@ -490,14 +512,25 @@ static BOOL card_info(D3DKMT_HANDLE card, KMTQUERYADAPTERINFOTYPE type, void *da
     return D3DKMTQueryAdapterInfo(&q) >= 0;
 }
 
-static BOOL statistics(D3DKMT_QUERYSTATISTICS *q) {
-    q->AdapterLuid = s_card_id;
+static BOOL statistics(const Card *c, D3DKMT_QUERYSTATISTICS *q) {
+    q->AdapterLuid = c->id;
     return D3DKMTQueryStatistics(q) >= 0;
 }
+
+/* Cards are numbered by where they sit, as nvidia-smi numbers them. */
+static int place_of(const Card *c) {
+    return (int)(c->where.BusNumber << 8 | c->where.DeviceNumber << 3 | c->where.FunctionNumber);
+}
+
+/* A second card counts from this much memory of its own, so built-in graphics don't. */
+#define SECOND_CARD (3ULL << 30)
 
 static void find_card(void) {
     D3DKMT_ADAPTERINFO all[32];
     D3DKMT_ENUMADAPTERS2 list;
+    ULONGLONG memory[32];
+    BOOL taken[32] = { FALSE };
+    int best = -1;
     if (s_card) return;
     ZeroMemory(&list, sizeof list);
     list.NumAdapters = 32;
@@ -506,26 +539,52 @@ static void find_card(void) {
     for (ULONG i = 0; i < list.NumAdapters; i++) {
         D3DKMT_ADAPTERTYPE kind;
         D3DKMT_SEGMENTSIZEINFO size;
-        D3DKMT_CLOSEADAPTER done = { all[i].hAdapter };
         ZeroMemory(&kind, sizeof kind);
         ZeroMemory(&size, sizeof size);
+        memory[i] = 0;
         if (card_info(all[i].hAdapter, KMTQAITYPE_ADAPTERTYPE, &kind, sizeof kind) && !kind.SoftwareDevice &&
-            card_info(all[i].hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &size, sizeof size) &&
-            (!s_card || size.DedicatedVideoMemorySize > s_card_memory)) {
-            done.hAdapter = s_card;
-            s_card = all[i].hAdapter;
-            s_card_id = all[i].AdapterLuid;
-            s_card_memory = size.DedicatedVideoMemorySize;
+            card_info(all[i].hAdapter, KMTQAITYPE_GETSEGMENTSIZE, &size, sizeof size)) {
+            taken[i] = TRUE;
+            memory[i] = size.DedicatedVideoMemorySize;
+            if (best < 0 || memory[i] > memory[best]) best = (int)i;
         }
+    }
+    /* The biggest first, so it is kept, then any other card worth showing. */
+    for (ULONG k = 0; k <= list.NumAdapters && best >= 0 && s_count < MOST_CARDS; k++) {
+        ULONG i = k == 0 ? (ULONG)best : k - 1;
+        if (k > 0 && ((int)i == best || !taken[i] || memory[i] < SECOND_CARD)) continue;
+        Card c;
+        ZeroMemory(&c, sizeof c);
+        c.handle = all[i].hAdapter;
+        c.id = all[i].AdapterLuid;
+        c.memory = memory[i];
+        c.before = -1;
+        BOOL found = card_info(c.handle, KMTQAITYPE_ADAPTERADDRESS, &c.where, sizeof c.where);
+        BOOL again = FALSE;
+        for (int j = 0; j < s_count; j++) again |= place_of(&s_cards[j]) == place_of(&c);
+        if (k > 0 && (!found || again)) continue;
+        D3DKMT_QUERYSTATISTICS q;
+        ZeroMemory(&q, sizeof q);
+        q.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+        if (statistics(&c, &q)) {
+            c.engines = q.QueryResult.AdapterInformation.NodeCount;
+            c.segments = q.QueryResult.AdapterInformation.NbSegments;
+        }
+        all[i].hAdapter = 0;
+        s_cards[s_count++] = c;
+    }
+    for (ULONG i = 0; i < list.NumAdapters; i++) {
+        D3DKMT_CLOSEADAPTER done = { all[i].hAdapter };
         if (done.hAdapter) D3DKMTCloseAdapter(&done);
     }
-    D3DKMT_QUERYSTATISTICS q;
-    ZeroMemory(&q, sizeof q);
-    q.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
-    if (s_card && statistics(&q)) {
-        s_engines = q.QueryResult.AdapterInformation.NodeCount;
-        s_segments = q.QueryResult.AdapterInformation.NbSegments;
-    }
+    if (!s_count) return;
+    for (int i = 1; i < s_count; i++)
+        for (int j = i; j > 0 && place_of(&s_cards[j]) < place_of(&s_cards[j - 1]); j--) {
+            Card t = s_cards[j]; s_cards[j] = s_cards[j - 1]; s_cards[j - 1] = t;
+        }
+    /* Of two the same size, the one numbered first. */
+    s_card = &s_cards[0];
+    for (int i = 1; i < s_count; i++) if (s_cards[i].memory > s_card->memory) s_card = &s_cards[i];
 }
 
 /* How busy the busiest part of the card was since it was last asked, in %, or -1.
@@ -536,22 +595,18 @@ static void find_card(void) {
  * meanwhile is spread over the whole wait, so an engine that works in bursts mustn't be among them.
  *
  * Windows adds a piece of work when it ends, so one second can read 5% and the next 150%. */
-static double engines_busy(void) {
-    enum { MOST = 64 };
-    static struct { LONGLONG ran, at, busy_at; } seen[MOST];
-    static ULONG turn;
-    static BOOL warm, scan;
-    ULONG count = s_engines < MOST ? s_engines : MOST;
-    BOOL ask[MOST], known = FALSE;
+static double engines_busy(Card *c) {
+    ULONG count = c->engines < MOST_ENGINES ? c->engines : MOST_ENGINES;
+    BOOL ask[MOST_ENGINES], known = FALSE;
     double most = 0;
     LARGE_INTEGER rate, start;
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&start);
     for (ULONG i = 0; i < count; i++)
-        ask[i] = i == 0 || seen[i].at == 0 || (scan && i == turn) ||
-                 (seen[i].busy_at && start.QuadPart - seen[i].busy_at < 60 * rate.QuadPart);
-    if (scan && count) turn = (turn + 1) % count;
-    scan = !scan;
+        ask[i] = i == 0 || c->seen[i].at == 0 || (c->scan && i == c->turn) ||
+                 (c->seen[i].busy_at && start.QuadPart - c->seen[i].busy_at < 60 * rate.QuadPart);
+    if (c->scan && count) c->turn = (c->turn + 1) % count;
+    c->scan = !c->scan;
     for (ULONG i = 0; i < count; i++) {
         D3DKMT_QUERYSTATISTICS q;
         LARGE_INTEGER now;
@@ -559,23 +614,23 @@ static double engines_busy(void) {
         ZeroMemory(&q, sizeof q);
         q.Type = D3DKMT_QUERYSTATISTICS_NODE;
         q.QueryNode.NodeId = i;
-        if (!statistics(&q)) return -1;
+        if (!statistics(c, &q)) return -1;
         QueryPerformanceCounter(&now);
         LONGLONG ran = q.QueryResult.NodeInformation.GlobalInformation.RunningTime.QuadPart;
-        if (seen[i].at) {
+        if (c->seen[i].at) {
             /* Engines count the time they ran in units of 100 ns. */
-            double passed = (double)(now.QuadPart - seen[i].at) * 1e7 / (double)rate.QuadPart;
-            double busy = passed > 0 ? 100.0 * (double)(ran - seen[i].ran) / passed : 0;
+            double passed = (double)(now.QuadPart - c->seen[i].at) * 1e7 / (double)rate.QuadPart;
+            double busy = passed > 0 ? 100.0 * (double)(ran - c->seen[i].ran) / passed : 0;
             if (busy > most) most = busy;
-            if (busy > 0.5) seen[i].busy_at = now.QuadPart;
+            if (busy > 0.5) c->seen[i].busy_at = now.QuadPart;
             known = TRUE;
         }
-        seen[i].ran = ran;
-        seen[i].at = now.QuadPart;
+        c->seen[i].ran = ran;
+        c->seen[i].at = now.QuadPart;
     }
     if (!known) return -1;
     /* Windows only starts counting once it is asked, so the first difference comes out as 0. */
-    if (!warm) { warm = TRUE; return -1; }
+    if (!c->warm) { c->warm = TRUE; return -1; }
     return most;
 }
 
@@ -583,75 +638,111 @@ static double engines_busy(void) {
  * each piece of work held an engine, which can read low when they are many and short. */
 typedef struct { uint32_t version, flags; struct { uint32_t present, percent; } use[8]; } NvUse;
 
-static double nvidia_busy(void) {
+static double nvidia_busy(Card *c) {
     typedef void *(__cdecl *Find)(uint32_t);
     typedef int32_t(__cdecl *Start)(void);
     typedef int32_t(__cdecl *List)(void **, uint32_t *);
     typedef int32_t(__cdecl *Bus)(void *, uint32_t *);
     typedef int32_t(__cdecl *Use)(void *, NvUse *);
     static BOOL tried;
-    static void *gpu;
+    static Bus bus;
     static Use use;
+    static void *all[64];
+    static uint32_t n;
     if (!tried) {
         tried = TRUE;
         HMODULE lib = LoadLibraryExW(L"nvapi64.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
         Find find = lib ? (Find)(void *)GetProcAddress(lib, "nvapi_QueryInterface") : NULL;
         Start start = find ? (Start)find(0x0150E828) : NULL;
         List list = find ? (List)find(0xE5AC921F) : NULL;
-        Bus bus = find ? (Bus)find(0x1BE0B8E5) : NULL;
+        bus = find ? (Bus)find(0x1BE0B8E5) : NULL;
         use = find ? (Use)find(0x60DED2ED) : NULL;
-        void *all[64];
-        uint32_t n = 0, id;
+        if (!(start && list && bus && use && start() == 0 && list(all, &n) == 0)) {
+            n = 0;
+            if (lib) FreeLibrary(lib);
+        }
+    }
+    if (!c->nv_tried) {
+        c->nv_tried = TRUE;
         D3DKMT_ADAPTERADDRESS where;
+        uint32_t id;
         ZeroMemory(&where, sizeof where);
         /* The same card as the other readings, when there are several. */
-        if (start && list && bus && use && start() == 0 && list(all, &n) == 0 &&
-            card_info(s_card, KMTQAITYPE_ADAPTERADDRESS, &where, sizeof where))
-            for (uint32_t i = 0; i < n && !gpu; i++)
-                if (bus(all[i], &id) == 0 && id == where.BusNumber) gpu = all[i];
-        if (lib && !gpu) FreeLibrary(lib);
+        if (n && card_info(c->handle, KMTQAITYPE_ADAPTERADDRESS, &where, sizeof where))
+            for (uint32_t i = 0; i < n && !c->nv; i++)
+                if (bus(all[i], &id) == 0 && id == where.BusNumber) c->nv = all[i];
     }
-    if (!gpu) return -1;
+    if (!c->nv) return -1;
     NvUse u;
     ZeroMemory(&u, sizeof u);
     u.version = sizeof u | 1 << 16;
-    return use(gpu, &u) == 0 && (u.use[0].present & 1) ? (double)u.use[0].percent : -1;
+    return use(c->nv, &u) == 0 && (u.use[0].present & 1) ? (double)u.use[0].percent : -1;
 }
 
 /* How busy the card is, in %, or -1: the mean of the last two readings, which is steadier. */
-static int32_t card_busy(void) {
-    static double before = -1;
-    double now = nvidia_busy();
-    if (now < 0) now = engines_busy();
+static int32_t card_busy(Card *c) {
+    double now = nvidia_busy(c);
+    if (now < 0) now = engines_busy(c);
     if (now < 0) return -1;
-    double mean = before < 0 ? now : (before + now) / 2;
-    before = now;
+    double mean = c->before < 0 ? now : (c->before + now) / 2;
+    c->before = now;
     return mean > 99.5 ? 100 : (int32_t)(mean + 0.5);
 }
 
 /* Bytes of the card's own memory in use, by everything or by one process. With `lent` it is the
  * computer's memory that the card uses. */
-static ULONGLONG card_used(HANDLE process, BOOL lent) {
+static ULONGLONG card_used(const Card *c, HANDLE process, BOOL lent) {
     ULONGLONG used = 0;
-    for (ULONG i = 0; i < s_segments; i++) {
+    for (ULONG i = 0; i < c->segments; i++) {
         D3DKMT_QUERYSTATISTICS q;
         ZeroMemory(&q, sizeof q);
         q.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
         q.QuerySegment.SegmentId = i;
         /* An aperture is the computer's memory lent to the card. */
-        if (!statistics(&q) || (q.QueryResult.SegmentInformation.Aperture != 0) != (lent != 0)) continue;
+        if (!statistics(c, &q) || (q.QueryResult.SegmentInformation.Aperture != 0) != (lent != 0)) continue;
         if (!process) { used += q.QueryResult.SegmentInformation.BytesResident; continue; }
         ZeroMemory(&q, sizeof q);
         q.Type = D3DKMT_QUERYSTATISTICS_PROCESS_SEGMENT;
         q.hProcess = process;
         q.QueryProcessSegment.SegmentId = i;
-        if (statistics(&q)) used += q.QueryResult.ProcessSegmentInformation.BytesCommitted;
+        if (statistics(c, &q)) used += q.QueryResult.ProcessSegmentInformation.BytesCommitted;
     }
     return used;
 }
 
 /* The card's own memory in MiB, or 0 without a card. */
-int32_t sd_overlay_card_size(void) { find_card(); return (int32_t)(s_card_memory >> 20); }
+int32_t sd_overlay_card_size(void) { find_card(); return s_card ? (int32_t)(s_card->memory >> 20) : 0; }
+
+/* How many cards there are to show. */
+int32_t sd_overlay_cards(void) { find_card(); return s_count; }
+
+/* A card's busy %, °C and memory used in MiB, -1 for what can't be read. */
+static void card_readings(Card *c, int32_t *busy, int32_t *heat, int32_t *used) {
+    D3DKMT_ADAPTER_PERFDATA perf;
+    ZeroMemory(&perf, sizeof perf);
+    *busy = card_busy(c);
+    *heat = -1;
+    if (card_info(c->handle, KMTQAITYPE_ADAPTERPERFDATA, &perf, sizeof perf) && perf.Temperature > 0)
+        *heat = (int32_t)((perf.Temperature + 5) / 10);
+    *used = (int32_t)(card_used(c, NULL, FALSE) >> 20);
+}
+
+/* `out` gets the number of the card the strip is about, then for each other card its number, busy
+ * %, °C and memory used. Gives how many others. Nothing is read of them unless this is called. */
+int32_t sd_overlay_others(int32_t *out, size_t len) {
+    int32_t n = 0;
+    find_card();
+    if (!s_card || len < 1) return 0;
+    out[0] = (int32_t)(s_card - s_cards);
+    for (int i = 0; i < s_count && 4 * n + 5 <= (int)len; i++) {
+        int32_t *at = out + 1 + 4 * n;
+        if (&s_cards[i] == s_card) continue;
+        at[0] = i;
+        card_readings(&s_cards[i], at + 1, at + 2, at + 3);
+        n++;
+    }
+    return n;
+}
 
 static unsigned long long ticks(FILETIME t) { return (unsigned long long)t.dwHighDateTime << 32 | t.dwLowDateTime; }
 
@@ -662,13 +753,8 @@ void sd_overlay_readings(int32_t *out, size_t len) {
     for (int i = 0; i < 5; i++) out[i] = -1;
     find_card();
     if (s_card) {
-        D3DKMT_ADAPTER_PERFDATA heat;
-        ZeroMemory(&heat, sizeof heat);
-        out[0] = card_busy();
-        if (card_info(s_card, KMTQAITYPE_ADAPTERPERFDATA, &heat, sizeof heat) && heat.Temperature > 0)
-            out[1] = (int32_t)((heat.Temperature + 5) / 10);
-        out[2] = (int32_t)(card_used(NULL, FALSE) >> 20);
-        out[3] = (int32_t)(s_card_memory >> 20);
+        card_readings(s_card, &out[0], &out[1], &out[2]);
+        out[3] = (int32_t)(s_card->memory >> 20);
     }
     static unsigned long long last_idle, last_all;
     FILETIME idle, kernel, user;
@@ -754,7 +840,7 @@ static int32_t process_memory(uint32_t pid, BOOL lent) {
     find_card();
     HANDLE p = s_card ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid) : NULL;
     if (!p) return 0;
-    ULONGLONG used = card_used(p, lent);
+    ULONGLONG used = card_used(s_card, p, lent);
     CloseHandle(p);
     return (int32_t)(used >> 20);
 }
@@ -832,6 +918,8 @@ int32_t sd_overlay_programs(uint8_t *out, size_t len) { (void)out; (void)len; re
 int32_t sd_overlay_swaps(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_card_memory(uint32_t pid) { (void)pid; return 0; }
 int32_t sd_overlay_card_size(void) { return 0; }
+int32_t sd_overlay_cards(void) { return 0; }
+int32_t sd_overlay_others(int32_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_lent_memory(uint32_t pid) { (void)pid; return 0; }
 void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len; }
 int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }

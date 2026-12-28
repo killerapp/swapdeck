@@ -208,6 +208,19 @@ test "drops usage for a choice that has changed" {
     assert d.usage is .Some(_)
 }
 
+test "keeps the overlay to one card unless asked for all" {
+    let d = live()
+    let r: [i32; 5] = [92, 64, 21_900, 24_564, 5]
+    let one = strip_text(d, r, Side {})
+    // Another card that isn't to be shown changes nothing on the strip.
+    assert strip_text(d, r, Side { cards: 2 }) == one
+    let both = strip_text(d, r, Side { cards: 2, main: 1, others: [OtherCard { number: 0, busy: 3, heat: 41, used: 1_229 }] })
+    assert both.contains("GPU 1 ") && both.contains("GPU 0 ") && both.contains("41 °C") && both.contains("1.2 GB")
+    assert !both.contains("\n") && !one.contains("GPU 0")
+    assert menu_of(d, Side { cards: 1 }).find({ x => x.0.contains("graphics card") }) is .None
+    assert menu_of(d, Side { cards: 2 }).find({ x => x.0 == "Show all 2 graphics cards" }) is .Some(_)
+}
+
 test "keeps an hour of card readings without repeats" {
     let d = live()
     hear(mut d, .Gauges(Gauges { name: "card", now: 10_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 9_000, value: 2.0 }] }))
@@ -220,6 +233,17 @@ test "reads the card and the usage" {
     assert g.name == "N" && !g.idle && g.util == [Reading { at: 1, value: 3.0 }, Reading { at: 2, value: 4.5 }]
     let u = parse_usage("{\"bucket_seconds\":60,\"buckets\":[{\"start\":5,\"requests\":2,\"output_tokens\":30,\"timed_output_tokens\":30,\"decode_ms\":500}],\"models\":null}") catch { _ => { assert false; return } }
     assert u.models.is_empty() && total(u.buckets).requests == 2 && u.buckets[0].write_speed() == 60.0
+}
+
+test "reads every card and keeps each one's hour" {
+    let page: fn(str, str, str) -> str = { at, a, b => "{\"now\":$at,\"devices\":[{\"id\":\"gpu10\",\"kind\":\"gpu\",\"name\":\"B\"},{\"id\":\"gpu2\",\"kind\":\"gpu\",\"name\":\"A\"}],\"series\":[{\"device\":\"gpu2\",\"metric\":\"gpu.util\",\"t\":[$at],\"v\":[$a]},{\"device\":\"gpu10\",\"metric\":\"gpu.util\",\"t\":[$at],\"v\":[$b]}]}" }
+    let g = parse_gauges(page("5", "1", "2")) catch { _ => { assert false; return } }
+    assert g.name == "A" && g.others.len() == 1 && g.others[0].name == "B"
+    let d = live()
+    hear(mut d, .Gauges(move g))
+    hear(mut d, .Gauges(parse_gauges(page("9", "3", "4")) catch { _ => { assert false; return } }))
+    assert d.gauges.util == [Reading { at: 5, value: 1.0 }, Reading { at: 9, value: 3.0 }]
+    assert d.gauges.others[0].util == [Reading { at: 5, value: 2.0 }, Reading { at: 9, value: 4.0 }]
 }
 
 test "asks for bars on local hours" {

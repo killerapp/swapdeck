@@ -590,6 +590,14 @@ pub fn end_of(line: Vec<Reading>) -> Option<Reading> { if line.is_empty() { .Non
 priv const HOUR_MS: i64 = 3_600_000
 
 priv fn add_gauges(mut g: Gauges, n: Gauges) {
+    let others: Vec<Gauges> = []
+    for c in n.others {
+        let kept = if g.others.find_index({ o => o.id == c.id }) is .Some(i) { g.others[i].clone() } else { Gauges { id: c.id.clone() } }
+        add_gauges(mut kept, c.clone())
+        others.push(move kept)
+    }
+    g.others = move others
+    g.id = n.id.clone()
     g.now = n.now
     g.idle = n.idle
     if n.name != "" { g.name = n.name.clone() }
