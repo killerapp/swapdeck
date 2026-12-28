@@ -1,4 +1,4 @@
-<h1><img src="logo.svg" width="36" alt=""> swapdeck</h1>
+<h1><img src="docs/logo.svg" width="36" alt=""> swapdeck</h1>
 
 A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
 
@@ -74,9 +74,9 @@ A scheduler has two halves:
 
 1. **The scheduling happens in llama-swap**, in Go, behind the `Scheduler` interface in `internal/router/scheduler`. swapdeck can't add one by itself, and llama-swap v286 won't start if its config names a scheduler it doesn't have. Read llama-swap's [contributing guide](https://github.com/mostlygeek/llama-swap/blob/main/CONTRIBUTING.md) first: it prefers an issue before a pull request for new features.
 2. **swapdeck explains it and edits its priorities.** That half goes here:
-   - Describe its rules in `rules_of` in `queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `queue_view.blood` to leave them out.
+   - Describe its rules in `rules_of` in `src/models/queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `src/models/queue_view.blood` to leave them out.
    - Live numbers the waiting requests only for `fifo`. If yours has an order that swapdeck can work out, teach it to `Deck.waiting`. If not, leave the numbers off.
-   - Add tests to `queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
+   - Add tests to `tests/models/queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
 
 In the pull request, say which llama-swap version or branch has the scheduler, what problem it solves, how it compares with `fifo` on the same requests, and whether a request can be kept waiting forever. swapdeck shouldn't offer a scheduler that the llama-swap in use may not have.
 
@@ -175,37 +175,39 @@ blood test
 blood build swapdeck.main -o swapdeck
 ```
 
+The program is in `src/`, its tests in `tests/` under the same folder names, the overlay's C file and the icon in `win/`, and the website in `site/`.
+
 | File | What is in it |
 |---|---|
-| `wire.blood` | the shapes llama-swap sends |
-| `link.blood` | the network tasks |
-| `secure.blood` | `https://` addresses, through curl |
-| `remote.blood`, `remote_view.blood` | the settings of a llama-swap on another computer without SSH |
-| `server.blood` | the list of servers, and going from one to another |
-| `server_form.blood`, `server_view.blood` | the page behind Connected, and the form that adds a server |
-| `ssh.blood`, `sftp.blood`, `away.blood` | the SSH connection, the files at its other end, and the work on them |
-| `deck.blood` | the app's state, and what each click and each piece of news does to it |
-| `engine.blood` | telling which engine a model runs on |
-| `apps.blood` | telling which app sent a request |
-| `connect.blood` | the Connect an app panel |
-| `conf.blood` | editing llama-swap's config file |
-| `setup.blood` | the state of the page that does it, and saving |
-| `conf_view.blood` | how that page looks |
-| `library.blood` | the model files on disk: names, headers, the fit estimate, deleting |
-| `hub.blood` | Hugging Face and downloads, through curl |
-| `library_deck.blood`, `library_view.blood` | what the Library page knows, and how it looks |
-| `builds.blood`, `builds_view.blood` | the Engines page: llama.cpp builds in use, on disk and on GitHub |
-| `ninfer.blood` | ninfer builds, and models in its format |
-| `queue.blood`, `queue_view.blood` | which requests wait, and the priorities |
-| `guess.blood` | suggesting where the config file and the models are |
-| `depot.blood` | downloading a llama.cpp build |
-| `spent.blood` | where the time of finished requests went |
-| `history.blood` | the usage history swapdeck keeps when asked to |
-| `gpu.blood`, `gpu_book.blood`, `gpu_outside.blood`, `gpu_command.blood` | `swapdeck gpu`: the rules, the files, who else is on the card, the commands |
-| `overlay.blood`, `win/overlay.c` | the Windows overlay |
+| `src/app/wire.blood` | the shapes llama-swap sends |
+| `src/app/link.blood` | the network tasks |
+| `src/servers/secure.blood` | `https://` addresses, through curl |
+| `src/servers/remote.blood`, `src/servers/remote_view.blood` | the settings of a llama-swap on another computer without SSH |
+| `src/servers/server.blood` | the list of servers, and going from one to another |
+| `src/servers/server_form.blood`, `src/servers/server_view.blood` | the page behind Connected, and the form that adds a server |
+| `src/servers/ssh.blood`, `src/servers/sftp.blood`, `src/servers/away.blood` | the SSH connection, the files at its other end, and the work on them |
+| `src/app/deck.blood` | the app's state, and what each click and each piece of news does to it |
+| `src/app/engine.blood` | telling which engine a model runs on |
+| `src/app/apps.blood` | telling which app sent a request |
+| `src/app/connect.blood` | the Connect an app panel |
+| `src/models/conf.blood` | editing llama-swap's config file |
+| `src/models/setup.blood` | the state of the page that does it, and saving |
+| `src/models/conf_view.blood` | how that page looks |
+| `src/models/library.blood` | the model files on disk: names, headers, the fit estimate, deleting |
+| `src/models/hub.blood` | Hugging Face and downloads, through curl |
+| `src/models/library_deck.blood`, `src/models/library_view.blood` | what the Library page knows, and how it looks |
+| `src/models/builds.blood`, `src/models/builds_view.blood` | the Engines page: llama.cpp builds in use, on disk and on GitHub |
+| `src/models/ninfer.blood` | ninfer builds, and models in its format |
+| `src/models/queue.blood`, `src/models/queue_view.blood` | which requests wait, and the priorities |
+| `src/models/guess.blood` | suggesting where the config file and the models are |
+| `src/models/depot.blood` | downloading a llama.cpp build |
+| `src/app/spent.blood` | where the time of finished requests went |
+| `src/app/history.blood` | the usage history swapdeck keeps when asked to |
+| `src/gpu/gpu.blood`, `src/gpu/gpu_book.blood`, `src/gpu/gpu_outside.blood`, `src/gpu/gpu_command.blood` | `swapdeck gpu`: the rules, the files, who else is on the card, the commands |
+| `src/overlay/overlay.blood`, `win/overlay.c` | the Windows overlay |
 | `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
-| `view.blood` | the window |
-| `main.blood` | settings, command line, and the loop joining them |
+| `src/app/view.blood` | the window |
+| `src/app/main.blood` | settings, command line, and the loop joining them |
 
 ## Licence
 
