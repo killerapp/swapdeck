@@ -33,8 +33,8 @@ test "knows whether llama-swap is on this computer" {
     for url in ["http://127.0.0.1:8080", "http://localhost", "http://[::1]:9", "http://MyPC:8080", "http://mypc.local/x"] { assert is_here(url, "MYPC") }
     for url in ["http://192.168.1.5:8080", "http://localhost.example.com", "http://other:127", "http://a/localhost"] { assert !is_here(url, "MYPC") && !is_here(url, "") }
     assert host_of("http://A.b:8080/c") == "a.b" && host_of("http://[::1]:9/") == "[::1]"
-    assert serves("ls -listen 0.0.0.0:8111", "http://127.0.0.1:8111") && serves("ls", "http://localhost:8080")
-    assert !serves("ls --listen=:8111", "http://127.0.0.1:8080") && serves("ls --listen :80", "http://localhost")
+    assert serves("ls -listen 0.0.0.0:9292", "http://127.0.0.1:9292") && serves("ls", "http://localhost:8080")
+    assert !serves("ls --listen=:9292", "http://127.0.0.1:8080") && serves("ls --listen :80", "http://localhost")
 }
 
 test "opens the found config, and only for its own llama-swap" {

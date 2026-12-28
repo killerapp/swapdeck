@@ -6,6 +6,12 @@ A small native window and an even smaller overlay for [llama-swap](https://githu
 
 *Demo data. The model names are made up.*
 
+> **swapdeck is an early version (alpha).** It has been used on one Windows 11 PC with an NVIDIA RTX 4090 and llama-swap v286. Expect rough edges elsewhere, and please [open an issue](https://github.com/killerapp/swapdeck/issues) with what breaks.
+>
+> It works on top of llama-swap, with whatever engines your models already run on. It is a separate project from [blama](https://github.com/killerapp/blama), an engine also written in Blood, and you don't need blama to use it.
+
+**Not tried yet:** other graphics cards in the overlay, llama-swap versions other than v286, and an SSH connection from Windows to another computer. `swapdeck gpu` has run one real job on a card.
+
 ## One address, any engine
 
 llama-swap gives your local models one address and starts the right one when a request asks for it. Each model has its own start command, so one can run on llama.cpp, the next on vLLM and another on a build you made yourself.
@@ -60,6 +66,8 @@ On an NVIDIA card the overlay's GPU number comes from the small library that shi
 
 ## Get it
 
+You need [llama-swap](https://github.com/mostlygeek/llama-swap) running with at least one model in its config.
+
 **Windows:** download the zip from [Releases](https://github.com/killerapp/swapdeck/releases), unpack it and open `swapdeck.exe`. There is nothing to install. The program isn't signed, so Windows may warn you the first time.
 
 **Linux:** [build it](#build-it). It has been tried with X11 only, and the overlay is missing.
@@ -98,6 +106,8 @@ The key file holds only the key. swapdeck remembers where the file is, never the
 swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.25 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
 
 ```
+git clone https://github.com/killerapp/swapdeck
+cd swapdeck
 blood pkg fetch
 blood test
 blood build swapdeck.main -o swapdeck.exe
@@ -106,7 +116,15 @@ blood build swapdeck.main -o swapdeck.exe
 
 The last line gives the file its icon, which the build doesn't ask Blood to do yet.
 
-On Linux, Blood 0.0.22 refused to compile the desktop part of its own `ui` package from outside its repository when the desktop headers are installed. Copying swapdeck into `apps/` of a Blood checkout works.
+On Linux, leave out `-o swapdeck.exe` and the icon line. You also need clang 19 or newer, [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local/include/webgpu` and `/usr/local/lib`, and a Vulkan driver. On Ubuntu 24.04 this has worked:
+
+```
+sudo apt install clang-20 libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers
+export BLOOD_CC=/usr/bin/clang-20
+blood pkg fetch
+blood test
+blood build swapdeck.main -o swapdeck
+```
 
 | File | What is in it |
 |---|---|
