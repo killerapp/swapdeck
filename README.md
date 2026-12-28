@@ -82,7 +82,7 @@ In the pull request, say which llama-swap version or branch has the scheduler, w
 
 ### blama
 
-blama is a small engine written in Blood, like swapdeck. It has no public download yet, and you don't need it: your models stay on the engine you chose.
+[blama](https://github.com/killerapp/blama) is an engine written in Blood, like swapdeck, and is alpha too. You don't need it: your models stay on the engine you chose.
 
 If a build of it sits in a folder beside your other engines, **Models, engines** lists it. **Try on blama** then adds a second entry, such as `my-model-blama`, next to a model that `llama-server` runs from a file. You see the lines first, and the original entry stays as it is. blama runs Llama-style models and Muse Glimmer. Other kinds won't start.
 
