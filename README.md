@@ -2,9 +2,9 @@
 
 A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
 
-![swapdeck's Live page, with one model loaded and requests running](docs/live.png)
+![A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages](docs/tour.gif)
 
-*Demo data. The model names are made up.*
+*Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings. The model names are made up.*
 
 > **swapdeck is an early version (alpha).** It has been used on one Windows 11 PC with an NVIDIA RTX 4090 and llama-swap v286. Expect rough edges elsewhere, and please [open an issue](https://github.com/killerapp/swapdeck/issues) with what breaks.
 >
@@ -35,11 +35,21 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **`swapdeck gpu`** (early version) lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line and without a window. See [docs/gpu.md](docs/gpu.md).
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
+![Live while paused: models unloaded, clients refused, and a Resume button](docs/paused.png)
+
+![Connect an app, with the address and model name ready to copy](docs/connect.png)
+
+![The exact lines of llama-swap's config that will change, before anything is saved](docs/review.png)
+
 ![The connected server and the other ones](docs/connected.png)
 
 ![The models on disk, and whether each fits the card](docs/models.png)
 
 ![Analytics for the last 24 hours](docs/analytics.png)
+
+![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
+
+*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings.*
 
 ![The overlay in four states](docs/overlay.png)
 
