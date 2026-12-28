@@ -53,6 +53,45 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ![The overlay in four states](docs/overlay.png)
 
+## The core, and what's optional
+
+Managing llama-swap is the core of swapdeck: seeing what runs, pausing it, and changing its models, engines and settings. The parts below are extras. swapdeck works the same if you never touch them.
+
+### The queue
+
+The queue is llama-swap's own. When a request asks for a model that isn't loaded, llama-swap holds it until that model has its turn, and its *scheduler* picks who goes next. swapdeck schedules nothing. It adds two views:
+
+- **Waiting**, on Live, shows up only while requests wait. It names the app and model of each, how long it has waited and what for. llama-swap's events list the requests in progress but not which of them wait, so swapdeck takes one whose model isn't ready to be waiting.
+- **Models, queue** explains the scheduler's rules and sets a priority for each model in llama-swap's config file. Without priorities, whoever has waited longest goes first.
+
+`swapdeck gpu` is separate from this. It shares the card between programs and doesn't reorder llama-swap's requests.
+
+### Schedulers: help wanted
+
+llama-swap v286 has one scheduler, `fifo`. Others could suit some machines better, for example one that waits a little before it unloads a model that was just used. swapdeck's owner has chosen to keep schedulers and features like them out of the core, and would like the community to shape a small, reasonable set. Pull requests are welcome, and so are comments and ideas in an [issue](https://github.com/killerapp/swapdeck/issues), with or without code.
+
+A scheduler has two halves:
+
+1. **The scheduling happens in llama-swap**, in Go, behind the `Scheduler` interface in `internal/router/scheduler`. swapdeck can't add one by itself, and llama-swap v286 won't start if its config names a scheduler it doesn't have. Read llama-swap's [contributing guide](https://github.com/mostlygeek/llama-swap/blob/main/CONTRIBUTING.md) first: it prefers an issue before a pull request for new features.
+2. **swapdeck explains it and edits its priorities.** That half goes here:
+   - Describe its rules in `rules_of` in `queue.blood`, a short sentence each. That also turns on the priority controls, which edit `routing.scheduler.settings.<name>.priority`. If your scheduler has no priorities there, change `queue_page` in `queue_view.blood` to leave them out.
+   - Live numbers the waiting requests only for `fifo`. If yours has an order that swapdeck can work out, teach it to `Deck.waiting`. If not, leave the numbers off.
+   - Add tests to `queue_tests.blood` for the rules, the order if you show one, and priorities that are set and taken out again without touching the rest of the file. Run `blood test`.
+
+In the pull request, say which llama-swap version or branch has the scheduler, what problem it solves, how it compares with `fifo` on the same requests, and whether a request can be kept waiting forever. swapdeck shouldn't offer a scheduler that the llama-swap in use may not have.
+
+### blama
+
+blama is a small engine written in Blood, like swapdeck. It has no public download yet, and you don't need it: your models stay on the engine you chose.
+
+If a build of it sits in a folder beside your other engines, **Models, engines** lists it. **Try on blama** then adds a second entry, such as `my-model-blama`, next to a model that `llama-server` runs from a file. You see the lines first, and the original entry stays as it is. blama runs Llama-style models and Muse Glimmer. Other kinds won't start.
+
+### MCP
+
+llama-swap answers AI tools that speak MCP at `/api/mcp`. They can read its documentation, its source code and the settings in use, with the keys it recognises hidden. They can't change anything there.
+
+swapdeck uses one of those tools, `config__get_config`, for one thing: showing the settings of a llama-swap at a web address, where it can't reach the config file. It asks when you open Models, and shows only the parts of a command it knows to be harmless. If llama-swap's Help page is turned off, `/api/mcp` is off too, and only that view is lost. swapdeck has no MCP server of its own.
+
 ## How lean it is
 
 The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
