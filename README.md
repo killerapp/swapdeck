@@ -1,6 +1,14 @@
 <h1><img src="docs/logo.svg" width="36" alt=""> swapdeck</h1>
 
-A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
+**See what your GPU is doing, without NVIDIA's overlay.** swapdeck's overlay is a small strip over your other windows with the card's load, temperature and memory, the processor, the loaded model, the engine running it and its speed. Right-click it to pause or unload the model.
+
+You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's overlay and window show and control what it is doing.
+
+![The overlay answering two requests, then paused, then loading a model again](docs/overlay.gif)
+
+![The overlay in four states](docs/overlay.png)
+
+*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings. The overlay is Windows only, and off until you switch it on. NVIDIA's overlay also records and does much more: swapdeck's is for keeping an eye on the card and your models, and [takes far less to leave on](#how-lean-it-is).*
 
 ## Install
 
@@ -14,11 +22,7 @@ curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/downl
 
 On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases). It needs [llama-swap](https://github.com/mostlygeek/llama-swap) running: see [Start it](#start-it).
 
-![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
-
-![The overlay in four states](docs/overlay.png)
-
-*The Windows overlay's own drawing code, run under Wine on Linux with made-up readings.*
+The window behind the overlay is where you set up models and chart what your machine has been doing:
 
 ![A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages](docs/tour.gif)
 
@@ -32,6 +36,27 @@ On Linux swapdeck has been tried with X11 only, and the overlay is missing. Othe
 
 **Not tried yet:** other graphics cards in the overlay, llama-swap versions other than v286, and an SSH connection from Windows to another computer. `swapdeck gpu` has run one real job on a card.
 
+## How lean it is
+
+The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
+
+| Over a minute | swapdeck overlay | NVIDIA's overlay processes |
+|---|---|---|
+| Memory in Task Manager | 1.6 MB | 130 MB |
+| Private bytes | 9 MB | 591 MB |
+| Processor time | 0.22 s | 0.86 s |
+| GPU use, average | 0% | 0.07% |
+
+These are medians of three 60-second runs on 24 December 2026, side by side on the same PC: swapdeck 0.7.1 and NVIDIA Overlay 11.0.8 (its five processes added together) on Windows 11 with a Core i9-13900KF and an RTX 4090. The card was nearly idle and llama-swap was answering no requests. NVIDIA's overlay also records and does much more, so this shows what each costs to leave on, not which is better made.
+
+The main window draws with the graphics card, as most apps do. Open on the same PC it took 83 MB in Task Manager and 0.3% of one processor core. You can close it and keep the overlay.
+
+The overlay does more since then. On 25 December 2026, three more runs of 0.9.7 on that PC gave medians of 1.8 MB in Task Manager, 14 MB of private bytes, 0.17 seconds of processor time and 0% GPU. NVIDIA's overlay wasn't running then, so the table keeps the older pair.
+
+With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
+
+On an NVIDIA card the overlay's GPU number comes from the small library that ships with the driver, the mean of its last two readings. Over two separate minutes on a nearly idle card it averaged 3.9% and 6.2% where `nvidia-smi` averaged 3.9% and 5.7%. Other cards use Windows' own count, which can read low when the work comes in many short pieces.
+
 ## One address, any engine
 
 llama-swap gives your local models one address and starts the right one when a request asks for it. Each model has its own start command, so one can run on llama.cpp, the next on vLLM and another on a build you made yourself.
@@ -42,6 +67,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ## What it does
 
+- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
 - **Connected** names the llama-swap this window talks to. Click it to see where its config file, models and engines are and to manage them, and to add other servers and switch between them. A server is on this computer, reached over SSH, or at a web address. Over SSH you can change its settings too. At a web address you can watch and pause it, but not change its files.
 - **Live** pauses and resumes everything or one model, stops a running request, and shows the graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so. Requests that wait for another model are listed apart, in the order they will be served, with what each waits for.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
@@ -51,7 +77,6 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 - **Models, queue** explains how llama-swap picks the next request and sets a priority for each model, through the same review and copy as Set up.
 - **Analytics** charts requests, tokens and speed over the last hour to 30 days, for every model or one. **Time** shows how long requests waited, read and wrote, the typical and slow answer, and how many of a drafter's guesses were kept.
 - **Activity** and **Logs** list finished requests and what llama-swap and the models print.
-- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off.
 - **`swapdeck gpu`** (early version) lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line and without a window. See [docs/gpu.md](docs/gpu.md).
 - **Keep usage history** (off by default) saves each request's time, model, status, token counts and speed on your computer, so analytics outlast a llama-swap restart. Prompts and answers are never saved.
 
@@ -105,27 +130,6 @@ If a build of it sits in a folder beside your other engines, **Models, engines**
 llama-swap answers AI tools that speak MCP at `/api/mcp`. They can read its documentation, its source code and the settings in use, with the keys it recognises hidden. They can't change anything there.
 
 swapdeck uses one of those tools, `config__get_config`, for one thing: showing the settings of a llama-swap at a web address, where it can't reach the config file. It asks when you open Models, and shows only the parts of a command it knows to be harmless. If llama-swap's Help page is turned off, `/api/mcp` is off too, and only that view is lost. swapdeck has no MCP server of its own.
-
-## How lean it is
-
-The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. The whole program is one 5 MB file with nothing to install.
-
-| Over a minute | swapdeck overlay | NVIDIA's overlay processes |
-|---|---|---|
-| Memory in Task Manager | 1.6 MB | 130 MB |
-| Private bytes | 9 MB | 591 MB |
-| Processor time | 0.22 s | 0.86 s |
-| GPU use, average | 0% | 0.07% |
-
-These are medians of three 60-second runs on 24 December 2026, side by side on the same PC: swapdeck 0.7.1 and NVIDIA Overlay 11.0.8 (its five processes added together) on Windows 11 with a Core i9-13900KF and an RTX 4090. The card was nearly idle and llama-swap was answering no requests. NVIDIA's overlay also records and does much more, so this shows what each costs to leave on, not which is better made.
-
-The main window draws with the graphics card, as most apps do. Open on the same PC it took 83 MB in Task Manager and 0.3% of one processor core. You can close it and keep the overlay.
-
-The overlay does more since then. On 25 December 2026, three more runs of 0.9.7 on that PC gave medians of 1.8 MB in Task Manager, 14 MB of private bytes, 0.17 seconds of processor time and 0% GPU. NVIDIA's overlay wasn't running then, so the table keeps the older pair.
-
-With the card working hard it costs the same: 0.7.4, over three more runs of about a minute with the card mostly at 85 to 100% in two of them, took 1.6 MB, 0.17 seconds of processor time and 0% GPU.
-
-On an NVIDIA card the overlay's GPU number comes from the small library that ships with the driver, the mean of its last two readings. Over two separate minutes on a nearly idle card it averaged 3.9% and 6.2% where `nvidia-smi` averaged 3.9% and 5.7%. Other cards use Windows' own count, which can read low when the work comes in many short pieces.
 
 ## Start it
 
