@@ -119,8 +119,11 @@ pub fn parse_usage(text: str) -> Usage fails { std.json.Bad } {
 @derive(std.Eq, Copy)
 pub struct Reading { pub at: i64, pub value: f64 }
 
-/// The first graphics card's readings, oldest first.
+/// A graphics card's readings, oldest first. With several cards, this is the first and `others`
+/// holds the rest.
 pub struct Gauges {
+    /// llama-swap's name for the card.
+    pub id: str = ""
     pub name: str = ""
     /// The server's clock, in unix ms.
     pub now: i64 = 0
@@ -131,6 +134,7 @@ pub struct Gauges {
     pub util: Vec<Reading> = []
     pub temp: Vec<Reading> = []
     pub watts: Vec<Reading> = []
+    pub others: Vec<Gauges> = []
 }
 
 @derive(std.Eq)
@@ -224,13 +228,26 @@ priv struct PerfPage {
     waitingForModel: Option<Vec<str>> = .None
 }
 
-/// Reads the first graphics card out of `/api/performance`.
+/// Reads the graphics cards out of `/api/performance`.
 pub fn parse_gauges(text: str) -> Gauges fails { std.json.Bad } {
     let page = std.json.decode<PerfPage>(text)?
-    let g = Gauges { now: page.now, idle: !(page.waitingForModel.clone() ?? []).is_empty() }
-    let devices = page.devices.clone() ?? []
-    let card = devices.find({ d => d.kind == "gpu" }) ?? return g
-    g.name = card.name.clone()
+    let idle = !(page.waitingForModel.clone() ?? []).is_empty()
+    let cards: Vec<Gauges> = []
+    for d in page.devices.clone() ?? [] {
+        if d.kind != "gpu" { continue }
+        // In the order of their names, so `gpu2` comes before `gpu10`.
+        let at = cards.find_index({ c => c.id.len() > d.id.len() || c.id.len() == d.id.len() && c.id > d.id }) ?? cards.len()
+        // `at` is never past the end.
+        cards.insert(at, card_of(page, d, idle)) catch { std.NotFound { .. } => {} }
+    }
+    if cards.is_empty() { return Gauges { now: page.now, idle } }
+    let first = cards[0].clone()
+    for i in 1..cards.len() { first.others.push(cards[i].clone()) }
+    first
+}
+
+priv fn card_of(page: PerfPage, card: PerfDevice, idle: bool) -> Gauges {
+    let g = Gauges { id: card.id.clone(), name: card.name.clone(), now: page.now, idle }
     for line in page.series.clone() ?? [] {
         if line.device != card.id { continue }
         if line.metric == "gpu.mem.used" { g.used = readings(line) }

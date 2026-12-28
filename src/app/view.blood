@@ -364,12 +364,19 @@ priv fn latest(g: Gauges, line: Vec<Reading>) -> Option<f64> {
 }
 
 priv fn card_panel(d: Deck, mut v: ui.View<Msg>) {
+    let many = !d.gauges.others.is_empty()
+    one_card(d.gauges, if many { "0" } else { "" }, mut v)
+    for i in 0..d.gauges.others.len() { one_card(d.gauges.others[i], "${i + 1}", mut v) }
+}
+
+/// One card's panel. `number` is empty when it is the only card.
+priv fn one_card(g: Gauges, number: str, mut v: ui.View<Msg>) {
     let t = theme()
-    let g = d.gauges
     let st = panel(mut v)
-    v.col("card", ui.Box { gap: 12.0, style: st }) { mut v =>
+    v.col("card$number", ui.Box { gap: 12.0, style: st }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            subheading(mut v, "name", if g.name == "" { "Graphics card" } else { g.name.replace("NVIDIA GeForce ", "") })
+            let name = if g.name == "" { "Graphics card" } else { g.name.replace("NVIDIA GeForce ", "") }
+            subheading(mut v, "name", if number == "" { name.clone() } else { "GPU $number · $name" })
             let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
             let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else if g.used.is_empty() { "No readings from llama-swap" } else { "Last hour" }
             v.text("note", note, small)

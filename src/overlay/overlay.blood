@@ -28,6 +28,11 @@ pub extern service Strip {
     fn card_memory(pid: u32) -> i32 = "sd_overlay_card_memory"
     /// MiB of memory the card has.
     fn card_size() -> i32 = "sd_overlay_card_size"
+    /// How many graphics cards there are to show.
+    fn cards() -> i32 = "sd_overlay_cards"
+    /// `out` gets the number of the card `readings` is about, then number, busy %, °C and MiB used
+    /// for each other card. Says how many others.
+    fn others(mut out: [i32]) -> i32 = "sd_overlay_others"
     /// MiB of the computer's memory that the card uses for a process.
     fn lent_memory(pid: u32) -> i32 = "sd_overlay_lent_memory"
     /// Puts the logo on the main window. 0 until the window is there.
@@ -50,10 +55,10 @@ priv const PICKED: i32 = 4
 priv const CLOSED: i32 = 5
 
 /// Whether the overlay is wanted, and where. `x` is its right edge when `right` is 1. A `size` of -1
-/// means it hasn't been placed yet. `until` is when the pause of everything at the server called `url` should end, in
+/// means it hasn't been placed yet. `every` shows all the graphics cards, not only the biggest. `until` is when the pause of everything at the server called `url` should end, in
 /// unix seconds, or 0.
 @derive(std.Json, std.Eq)
-pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "" }
+pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "", pub every: bool = false }
 
 pub fn load_place(dir: str) -> Place needs { std.sys.Fs } {
     try { std.json.decode<Place>(std.sys.Fs.read_text(std.path.join(dir, "overlay.json"))?)? } catch { _ => Place {} }
@@ -96,15 +101,35 @@ pub struct Side {
     /// MiB of the computer's memory that engines use because the card is full.
     pub spilled: i32 = 0
     pub hold: Hold = Hold {}
+    /// How many graphics cards there are.
+    pub cards: i32 = 0
+    /// The number of the card the readings are about, and the others when they are to be shown.
+    pub main: i32 = 0
+    pub others: Vec<OtherCard> = []
 }
+
+/// Another graphics card, in the few words the strip has room for. -1 is what couldn't be read.
+@derive(std.Eq, Copy)
+pub struct OtherCard { pub number: i32, pub busy: i32 = -1, pub heat: i32 = -1, pub used: i32 = -1 }
 
 /// What the strip says. `r` is what `Strip.readings` gives.
 pub fn strip_text(d: Deck, r: [i32], side: Side) -> str {
-    let heat = if r[1] < 0 { "" } else { "  ${number("${if r[1] >= HOT { AMBER } else { "" }}${r[1]} °C", "100 °C")}" }
+    let heat = heat_text(r[1])
     let memory = if r[3] <= 0 { "" } else { "  $METER  ${number("${gib(r[2])} GB", "${gib(r[3])} GB")}" }
     let graph = if r[0] < 0 && r[3] <= 0 { "" } else { "  $GRAPH" }
     let words = "$WORDS${swap_text(d, side)}$END"
-    "$LOGO\t${QUIET}GPU ${percent(r[0])}$graph$heat$memory\t${QUIET}CPU ${percent(r[4])}\t$words"
+    // Cards are only numbered when more than one is shown. The others get no graph or meter.
+    let main = if side.others.is_empty() { "" } else { " ${side.main}" }
+    let more = ""
+    for c in side.others {
+        let used = if c.used < 0 { "" } else { "  ${number("${gib(c.used)} GB", "88.8 GB")}" }
+        more = "$more\t${QUIET}GPU ${c.number} ${percent(c.busy)}${heat_text(c.heat)}$used"
+    }
+    "$LOGO\t${QUIET}GPU$main ${percent(r[0])}$graph$heat$memory$more\t${QUIET}CPU ${percent(r[4])}\t$words"
+}
+
+priv fn heat_text(c: i32) -> str {
+    if c < 0 { "" } else { "  ${number("${if c >= HOT { AMBER } else { "" }}$c °C", "100 °C")}" }
 }
 
 /// °C from which the temperature stands out. Cards slow themselves down a little above this.
@@ -217,7 +242,7 @@ pub fn Hold.count(mut h: Hold, d: Deck, rows: Vec<Row>) {
 priv const REFUSED: str = "all inference is paused"
 
 /// What a line of the menu does.
-pub enum Pick { Nothing, Do(Msg), PauseFor(i64) }
+pub enum Pick { Nothing, Do(Msg), PauseFor(i64), Cards }
 
 /// The menu's own lines, as `Strip.menu` takes them, and what each does.
 pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
@@ -246,6 +271,9 @@ pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
             else { out.push(("Unload ${short(plain(m.id))}", .Do(.Unload(m.id.clone())))) }
         }
         if side.spilled > 0 { out.push(("!${gib(side.spilled)} GB didn't fit on the card. It's in RAM, which is slower", .Nothing)) }
+    }
+    if side.cards > 1 {
+        out.push((if side.others.is_empty() { "Show all ${side.cards} graphics cards" } else { "Show only one graphics card" }, .Cards))
     }
     out
 }
@@ -351,6 +379,12 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
             side.hold.asked = 0
             match lines[place[4].to_u64()].1 {
                 .Nothing => {}
+                .Cards => {
+                    p.every = !p.every
+                    save_place(dir, p)
+                    // Shown at the next reading, which is now.
+                    read = 0
+                }
                 .Do(m) => on(mut d, m.clone())
                 .PauseFor(s) => { side.hold.asked = s; on(mut d, .Pause) }
             }
@@ -383,6 +417,8 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
         if d.now - read >= READ_NS {
             read = d.now
             Strip.readings(mut r)
+            side.cards = Strip.cards()
+            side.others = if p.every && side.cards > 1 { other_cards(mut side.main) } else { [] }
             look_around(d, r, mut side, mut looked)
             Strip.show(bytes_of(strip_text(d, r, side)).view_of())
         }
@@ -407,6 +443,18 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
             }
         }
     }
+}
+
+/// Reads the cards besides the biggest, and which number that one has.
+priv fn other_cards(mut main: i32) -> Vec<OtherCard> needs { Strip } {
+    let r: [i32; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let n = Strip.others(mut r)
+    main = r[0]
+    let out: Vec<OtherCard> = []
+    for i in 0..std.num.max(n, 0).to_u64() {
+        out.push(OtherCard { number: r[1 + 4 * i], busy: r[2 + 4 * i], heat: r[3 + 4 * i], used: r[4 + 4 * i] })
+    }
+    out
 }
 
 priv fn bytes_of(text: str) -> std.bytes.Bytes {
