@@ -2,6 +2,18 @@
 
 A small native window and an even smaller overlay for [llama-swap](https://github.com/mostlygeek/llama-swap): see which model is loaded and what runs it, pause it all with one click, download and set up models, and chart what your machine has been doing.
 
+## Install
+
+**Linux x64**, Ubuntu 24.04 or newer:
+
+```
+curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/download/v0.14.2/swapdeck_0.14.2_amd64.deb && sudo apt install /tmp/swapdeck.deb
+```
+
+**Windows x64:** [download the ZIP](https://github.com/killerapp/swapdeck/releases/download/v0.14.2/swapdeck-0.14.2-windows-x64.zip), unpack it and open `swapdeck.exe`. The program isn't signed, so Windows may warn you the first time.
+
+On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases). It needs [llama-swap](https://github.com/mostlygeek/llama-swap) running: see [Start it](#start-it).
+
 ![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
 
 ![The overlay in four states](docs/overlay.png)
@@ -115,13 +127,9 @@ With the card working hard it costs the same: 0.7.4, over three more runs of abo
 
 On an NVIDIA card the overlay's GPU number comes from the small library that ships with the driver, the mean of its last two readings. Over two separate minutes on a nearly idle card it averaged 3.9% and 6.2% where `nvidia-smi` averaged 3.9% and 5.7%. Other cards use Windows' own count, which can read low when the work comes in many short pieces.
 
-## Get it
+## Start it
 
-You need [llama-swap](https://github.com/mostlygeek/llama-swap) running with at least one model in its config.
-
-**Windows:** download the zip from [Releases](https://github.com/killerapp/swapdeck/releases), unpack it and open `swapdeck.exe`. There is nothing to install. The program isn't signed, so Windows may warn you the first time.
-
-**Linux:** [build it](#build-it). It has been tried with X11 only, and the overlay is missing.
+You need [llama-swap](https://github.com/mostlygeek/llama-swap) running with at least one model in its config. Then open swapdeck.
 
 It looks for llama-swap at `http://127.0.0.1:8080`. For another address, a computer reached over SSH or an API key, click **Connected** at the top left, or start it like this:
 
@@ -208,6 +216,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `src/gpu/gpu.blood`, `src/gpu/gpu_book.blood`, `src/gpu/gpu_outside.blood`, `src/gpu/gpu_command.blood` | `swapdeck gpu`: the rules, the files, who else is on the card, the commands |
 | `src/overlay/overlay.blood`, `win/overlay.c` | the Windows overlay |
 | `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
+| `linux/deb.sh` | makes the Linux `.deb` from a release's `tar.gz` |
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
 
