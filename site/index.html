@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>swapdeck, alpha</title>
+<meta name="claude:search" content="Website of swapdeck, an alpha desktop window and overlay for llama-swap, written in the Blood language. Shows what it does with demo pictures, what has been tried, how to build it and a disclaimer. Red and gold.">
 <meta name="description" content="A small native window and overlay for llama-swap, written in Blood. Alpha software, without any warranty.">
 <meta name="viewport" content="width=device-width">
 <link rel="icon" href="../logo.svg">
@@ -64,6 +65,7 @@ header figcaption{color:#ffd9d3;padding-bottom:20px}
 .feature{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(20px,4vw,56px);align-items:center;margin-top:44px}
 .hero{align-items:center}
 .scroll{overflow-x:auto}
+.trio{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:44px}
 .steps{margin:18px 0}
 .steps pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .sys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;margin-top:28px}
@@ -73,7 +75,7 @@ header figcaption{color:#ffd9d3;padding-bottom:20px}
 footer{background:var(--red);color:var(--white)}
 footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch}
 .end{margin-top:44px;padding-top:20px;border-top:1px solid #ffffff55;display:flex;flex-wrap:wrap;gap:8px 24px}
-@media(max-width:820px){.two,.hero,.sys,.feature{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:820px){.two,.hero,.sys,.feature,.trio{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.cards tr{display:block;padding-block:12px;border-bottom:1px solid #e9c9c7}.cards td{display:block;padding:0;border:0}.cards td:first-child{width:auto}nav .name{width:100%}body{font-size:16px}.costs td,.costs th{font-size:14px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
@@ -92,7 +94,7 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
       <div class="row"><a class="go first" href="#start">Build it</a><a class="go" href="https://github.com/killerapp/swapdeck">Source on GitHub</a></div>
       <small><b>Windows, and Linux with X11.</b> The overlay is Windows only.</small>
     </div>
-    <figure><img class="shot" src="../docs/live.png" width="1040" height="700" alt="swapdeck’s Live page: a loaded model, two running requests and the graphics card’s memory, use, power and temperature"><figcaption>Demo data. The model names are made up.</figcaption></figure>
+    <figure><img class="shot" src="../docs/tour.gif" width="832" height="560" alt="A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages"><figcaption>Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings.</figcaption></figure>
   </div>
 </header>
 
@@ -113,11 +115,18 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
     <div><h3>Chart what happened</h3><p>Requests, tokens, speed and waiting time over the last hour to 30 days. Keeping a history of your own is off until you turn it on, and it never saves prompts or answers.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/analytics.png" width="1040" height="700" alt="Analytics for 24 hours: totals, tokens written each hour and a row for each model"></figure>
   </div>
+  <div class="trio">
+    <figure><img class="shot" loading="lazy" src="../docs/paused.png" width="1040" height="700" alt="Live while paused, with a Resume button"><figcaption>Paused: models are unloaded and clients refused.</figcaption></figure>
+    <figure><img class="shot" loading="lazy" src="../docs/connect.png" width="1040" height="700" alt="The Connect an app panel"><figcaption>The address and model name, ready to copy.</figcaption></figure>
+    <figure><img class="shot" loading="lazy" src="../docs/review.png" width="1040" height="700" alt="The lines of llama-swap’s config that will change"><figcaption>You see the lines before they are saved.</figcaption></figure>
+  </div>
 </section>
 
 <section class="deep" id="overlay">
   <h2>An overlay the processor draws</h2>
   <p>A strip over your other windows with the card, the processor and the loaded model. It is off until you switch it on, you can drag it anywhere, and you can pause from its right-click menu. It does not draw with the graphics card.</p>
+  <img class="shot" loading="lazy" src="../docs/overlay.gif" width="1320" height="96" alt="The overlay going from ready to loading a model, answering two requests, and paused" style="margin-top:24px">
+  <p class="fine" style="margin-top:10px">The Windows overlay’s own drawing code, run under Wine on Linux with made-up readings.</p>
   <img class="shot" loading="lazy" src="../docs/overlay.png" width="1286" height="370" alt="The overlay in four states: a model answering, ready, another engine using the card, and paused" style="margin-block:24px">
   <h3>What it cost, in older versions</h3>
   <div class="scroll"><table class="costs">
