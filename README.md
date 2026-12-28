@@ -6,6 +6,8 @@ A small native window and an even smaller overlay for [llama-swap](https://githu
 
 *Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings. The model names are made up.*
 
+**[Watch the launch film](https://youtu.be/zMpdAfUvf5M)** (1:17, no voice).
+
 > **swapdeck is an early version (alpha).** It has been used on one Windows 11 PC with an NVIDIA RTX 4090 and llama-swap v286. Expect rough edges elsewhere, and please [open an issue](https://github.com/killerapp/swapdeck/issues) with what breaks.
 >
 > It works on top of llama-swap, with whatever engines your models already run on. It is a separate project from [blama](https://github.com/killerapp/blama), an engine also written in Blood, and you don't need blama to use it.
