@@ -4,7 +4,7 @@
 
 You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's overlay and window show and control what it is doing.
 
-![The overlay going from ready to loading a model, answering two requests, and paused](docs/overlay.gif)
+![The overlay answering two requests, then paused, then loading a model again](docs/overlay.gif)
 
 ![The overlay in four states](docs/overlay.png)
 
