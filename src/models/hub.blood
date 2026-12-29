@@ -195,7 +195,7 @@ priv fn may_pass(code: u8, said: str) -> bool {
 
 /// Fetches up to `most` bytes of `url` into memory, or fails with the reason. `only` picks a range of
 /// bytes, such as `0-99`; "" is all of it.
-priv fn fetch_bytes(site: Site, url: str, only: str, most: u64) -> Vec<u8> needs { std.sys.Process } fails { NoAnswer } {
+fn fetch_bytes(site: Site, url: str, only: str, most: u64) -> Vec<u8> needs { std.sys.Process } fails { NoAnswer } {
     let c = curl(site)
     if only != "" { std.sys.arg(mut c, "--range"); std.sys.arg(mut c, only) }
     for a in ["--max-time", "45", "--max-filesize", "$most", url.clone()] { std.sys.arg(mut c, a) }
@@ -498,7 +498,7 @@ pub fn fetch_file(site: Site, url: str, place: str, size: u64, sha: str, tell: |
 }
 
 /// The file's SHA-256 in hex, "" if it can't be read, or nothing when told to stop.
-priv fn hash_of(path: str, size: u64, tell: |u64, u64, Stage| -> bool) -> Option<str> needs { std.sys.Fs } {
+fn hash_of(path: str, size: u64, tell: |u64, u64, Stage| -> bool) -> Option<str> needs { std.sys.Fs } {
     let sum = std.crypto.Sha256.new()
     let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .Some("") }
     let at: u64 = 0

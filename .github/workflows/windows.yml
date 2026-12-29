@@ -80,8 +80,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "swapdeck $GITHUB_REF_NAME" --notes ""
+          # The notes are GitHub's own list of the pull requests since the last release. swapdeck shows
+          # them as its release notes. Notes written by hand are left alone.
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "swapdeck $GITHUB_REF_NAME" --generate-notes
+          elif [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ]; then
+            gh release edit "$GITHUB_REF_NAME" --notes "$(gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body)"
+          fi
           gh release upload "$GITHUB_REF_NAME" swapdeck-*.zip* --clobber
         env:
           GH_TOKEN: ${{ github.token }}

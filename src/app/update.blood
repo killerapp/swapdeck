@@ -1,0 +1,286 @@
+/// swapdeck's own updates. It asks GitHub for its releases when it starts and once a day. On Windows it
+/// fetches a newer one beside the program, checks that it is signed with swapdeck's update key, and puts
+/// it in the program's place when the person says so. Elsewhere it only says that there is one.
+namespace swapdeck
+
+/// The public half of the update key, in hex. Without it nothing is installed, only announced.
+/// `swapdeck key new` makes a pair.
+pub const UPDATE_KEY: str = ""
+
+priv const FEED: str = "https://api.github.com/repos/killerapp/swapdeck/releases?per_page=20"
+priv const DAY_NS: u64 = 86_400_000_000_000
+priv const FEED_MAX: u64 = 4_194_304
+priv const NOTES_MAX: u64 = 4_000
+
+/// A release newer than this program.
+@derive(std.Eq)
+pub struct Newer {
+    pub version: str
+    /// The Windows program and its signature, when the release has both.
+    pub zip: Option<ReleaseFile> = .None
+    pub sig: str = ""
+    /// What changed, from every release after this one.
+    pub notes: str = ""
+}
+
+@derive(std.Eq)
+pub enum UpdateState {
+    /// Not asked yet.
+    Idle
+    Checking
+    Latest
+    /// There is one, to be fetched by hand. `why` says why not by itself, when it could be expected to.
+    Out { version: str, why: str }
+    Fetching(str)
+    /// Fetched, checked and unpacked: this is the new program.
+    Ready { version: str, program: str }
+    Failed(str)
+}
+
+/// What the window keeps about updates.
+pub struct Update {
+    /// Look without being asked.
+    pub auto: bool = true
+    pub state: UpdateState = .Idle
+    pub notes: str = ""
+    /// The release notes are folded out.
+    pub open: bool = false
+    /// For `main`: look now, and put the new program in place.
+    pub ask: bool = false
+    pub restart: bool = false
+    /// When to look next by itself, in ns.
+    pub next: u64 = 0
+    /// `auto` changed, so the settings need saving.
+    pub changed: bool = false
+}
+
+pub enum UpdateMsg { Check, Auto, Notes, Restart }
+
+pub fn on_update(mut u: Update, msg: UpdateMsg) {
+    match msg {
+        .Check => u.ask = true
+        .Auto => { u.auto = !u.auto; u.changed = true; u.next = 0 }
+        .Notes => u.open = !u.open
+        .Restart => if u.state is .Ready { .. } { u.restart = true }
+    }
+}
+
+/// True when it is time to ask.
+pub fn Update.is_due(mut u: Update, now: u64) -> bool {
+    let due = u.ask || u.auto && now >= u.next
+    if due { u.ask = false; u.next = now + DAY_NS }
+    due
+}
+
+pub struct UpdateNews { pub state: UpdateState, pub notes: str = "" }
+
+pub fn hear_update(mut u: Update, news: UpdateNews) {
+    // A later look that fails or is still going doesn't take away what is ready to install.
+    if u.state is .Ready { .. } && (news.state is .Checking || news.state is .Failed(_)) { return }
+    u.state = news.state.clone()
+    if news.notes != "" { u.notes = news.notes.clone() }
+}
+
+priv fn version_of(tag: str) -> Option<semver.Version> {
+    let t = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    try { .Some(semver.Version.parse(t)?) } catch { semver.Error { .. } => .None }
+}
+
+priv fn zip_name(version: str) -> str { "swapdeck-$version-windows-x64.zip" }
+
+/// The newest release after `current`, or nothing. Drafts and versions such as `1.0.0-rc.1` are passed
+/// over. GitHub's own "pre-release" mark is not, as every swapdeck release carries it so far.
+pub fn newer_of(list: Vec<Release>, current: str) -> Option<Newer> {
+    let .Some(mine) = version_of(current) else { return .None }
+    let newer: Vec<(semver.Version, Release)> = []
+    for r in list {
+        if r.draft { continue }
+        let .Some(v) = version_of(r.tag_name) else { continue }
+        if !v.pre.is_empty() || semver.Version.cmp_precedence(v, mine) != .Greater { continue }
+        let at: u64 = 0
+        while at < newer.len() && semver.Version.cmp_precedence(newer[at].0, v) == .Greater { at += 1 }
+        // `at` is never past the end.
+        newer.insert(at, (v.clone(), r.clone())) catch { std.NotFound { .. } => {} }
+    }
+    if newer.is_empty() { return .None }
+    let (v, r) = newer[0].clone()
+    let version = v.to_str()
+    let name = zip_name(version)
+    let zip = r.assets.find({ f => f.name == name })
+    let sig = if r.assets.find({ f => f.name == "$name.sig" }) is .Some(s) { s.browser_download_url.clone() } else { "" }
+    let notes = ""
+    for (w, x) in newer {
+        let text = tidy_notes(x.body.clone() ?? "")
+        if text == "" { continue }
+        notes = "$notes${if notes == "" { "" } else { "\n\n" }}${w.to_str()}\n$text"
+    }
+    .Some(Newer { version, zip, sig, notes: clip_text(notes, NOTES_MAX) })
+}
+
+/// GitHub's generated notes as plain lines: the titles, without headings, authors and links.
+pub fn tidy_notes(body: str) -> str {
+    let out: Vec<str> = []
+    for raw in body.split("\n") {
+        let line = raw.trim().clone()
+        if line == "" || line.starts_with("#") || line.starts_with("<!--") || line.starts_with("**Full Changelog**") { continue }
+        if line.starts_with("* ") || line.starts_with("- ") {
+            let rest = line[2..line.len()].clone()
+            let end = rest.find(" by @") ?? rest.len()
+            out.push("• ${rest[0..end]}")
+        } else {
+            out.push(line.clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn clip_text(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    // Cut at a line's end, which is never inside a letter.
+    let end: u64 = 0
+    for i in 0..most { if text.byte(i) == '\n' { end = i } }
+    "${text[0..end]}\n…"
+}
+
+/// What the key signs. It names the file, and so the version: an older signed file can't pass for a newer one.
+pub fn signed_text(name: str, sha: str) -> str { "swapdeck update\n$name\n${std.text.lower(sha)}\n" }
+
+priv fn key_of(hex: str) -> Option<[u8; 32]> {
+    let out: [u8; 32] = [0u8; 32]
+    if hex.len() != 64 { return .None }
+    let _ = std.enc.hex_decode(hex, mut out) catch { std.Malformed { .. } => return .None }
+    .Some(out)
+}
+
+pub fn is_signed(key: str, name: str, sha: str, sig: str) -> bool {
+    let .Some(k) = key_of(key) else { return false }
+    let bytes = std.enc.hex_decode_vec(sig.trim()) catch { std.Malformed { .. } => return false }
+    std.crypto.ed25519_verify_bytes(k, std.bytes.of_str(signed_text(name, sha)).view_of(), bytes.view_of()) == .Valid
+}
+
+/// Where to look and what to trust. A test, or a trial run, points the feed somewhere else.
+pub struct Source { pub site: Site, pub feed: str, pub key: str, pub current: str, pub windows: bool, pub exe: str, pub tar: str }
+
+/// `SWAPDECK_UPDATE_FEED` names another list of releases, such as a `file://` one. What it offers still
+/// has to be signed with the same key.
+pub fn update_source() -> Source needs { std.sys.Env, std.sys.Process } {
+    let feed = std.sys.Env.var("SWAPDECK_UPDATE_FEED") ?? FEED
+    let exe = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "" }
+    Source { site: Site { tool: curl_path(), base: feed.clone(), name: "GitHub" }, feed, key: UPDATE_KEY, current: VERSION, windows: std.os.target() is .Windows, exe, tar: tar_path() }
+}
+
+/// Looks each time it is told to, until the channel closes.
+pub fn update_work(from: Source, asks: std.sync.Channel<bool>, news: std.sync.Channel<UpdateNews>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    loop {
+        let _ = asks.recv() catch { std.sync.ChannelClosed {} => return }
+        let _ = news.try_send(UpdateNews { state: .Checking })
+        let end = check_releases(from, news)
+        if news.send(move end) is .Err(_) { return }
+    }
+}
+
+/// Asks for the releases and, where this program can replace itself, fetches the newest.
+pub fn check_releases(from: Source, news: std.sync.Channel<UpdateNews>) -> UpdateNews needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let list = try {
+        parse_releases(std.text.from_utf8_lossy(fetch_bytes(from.site, from.feed, "", FEED_MAX)?))?
+    } catch {
+        NoAnswer { why } => return UpdateNews { state: .Failed(why) }
+        std.json.Bad { .. } => return UpdateNews { state: .Failed("GitHub's answer didn't make sense") }
+    }
+    let .Some(o) = newer_of(list, from.current) else { return UpdateNews { state: .Latest } }
+    let state = if !from.windows { UpdateState.Out { version: o.version.clone(), why: "" } } else { fetch_update(from, o, news) }
+    UpdateNews { state, notes: o.notes.clone() }
+}
+
+/// The folder a new version is made ready in: beside the program, so that moving it there is only a rename.
+priv fn work_dir(exe: str) -> str { std.path.join(folder_of(exe), "swapdeck-update") }
+
+priv fn by_hand(version: str, why: str) -> UpdateState { .Out { version: version.clone(), why: why.clone() } }
+
+priv fn fetch_update(from: Source, o: Newer, news: std.sync.Channel<UpdateNews>) -> UpdateState
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    if from.key == "" { return by_hand(o.version, "This copy has no update key, so it installs nothing by itself.") }
+    if from.exe == "" { return by_hand(o.version, "swapdeck can't tell where its own program is.") }
+    let .Some(zip) = o.zip.clone() else { return by_hand(o.version, "That release has no program for Windows yet.") }
+    if o.sig == "" { return by_hand(o.version, "That release isn't signed yet.") }
+    let dir = std.path.join(work_dir(from.exe), o.version)
+    let file = std.path.join(dir, zip.name)
+    let open = std.path.join(dir, "new")
+    let program = std.path.join(open, "swapdeck.exe")
+    let ready = UpdateState.Ready { version: o.version.clone(), program: program.clone() }
+    try {
+        // Made ready by an earlier look.
+        if std.sys.Fs.exists(std.path.join(dir, "ready"))? && std.sys.Fs.exists(program)? { return ready }
+        if std.sys.Fs.exists(open)? { std.sys.Fs.remove_tree(open)? }
+        std.sys.Fs.make_dir_all(open)?
+        let _ = news.try_send(UpdateNews { state: .Fetching(o.version.clone()), notes: o.notes.clone() })
+        let sig = try { std.text.from_utf8_lossy(fetch_bytes(from.site, o.sig, "", 1_024)?) } catch { NoAnswer { why } => return .Failed(why) }
+        let end = fetch_file(from.site, zip.browser_download_url, file, zip.size, zip.sha(), |_, _, _| false)
+        if end is .Failed(why) { return .Failed(why.clone()) }
+        if !(end is .Whole) { return .Idle }
+        let sha = hash_of(file, zip.size, |_, _, _| false) ?? ""
+        if !is_signed(from.key, zip.name, sha, sig) {
+            std.sys.Fs.remove(file)?
+            return .Failed("swapdeck ${o.version} isn't signed with swapdeck's update key, so it was deleted.")
+        }
+        if !unpack(from.tar, file, open) { return .Failed("Can't unpack ${zip.name}. The disk may be full") }
+        if !is_version_of(program, o.version) { return .Failed("The program in ${zip.name} didn't run as swapdeck ${o.version}") }
+        std.sys.write_text(std.path.join(dir, "ready"), "")?
+        ready
+    } catch { std.sys.IoError { .. } => by_hand(o.version, "swapdeck can't write to its own folder, so get it by hand.") }
+}
+
+priv fn is_version_of(program: str, version: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    std.sys.arg(mut c, "--version")
+    std.sys.timeout(mut c, 30_000_000_000)
+    let .Ok(out) = try std.sys.Process.run_status(c) else { return false }
+    out.status is .Code { code: 0 } && out.stdout.trim() == "swapdeck $version"
+}
+
+/// Puts `program` where `exe` is. Windows lets a running program be renamed but not written over, so the
+/// old one steps aside and is deleted at a later start. Why it couldn't, or nothing. `tag` keeps the old
+/// one's name from meeting an earlier one that is still running.
+pub fn swap_in(exe: str, program: str, tag: u64) -> str needs { std.sys.Fs } {
+    let old = "$exe.old-$tag"
+    try {
+        if !std.sys.Fs.exists(program)? { return "The downloaded version is gone" }
+        std.sys.Fs.rename(exe, old)?
+        std.sys.Fs.rename(program, exe) catch { std.sys.IoError { kind, path } => {
+            std.sys.Fs.rename(old, exe)?
+            fail std.sys.io(kind, path)
+        } }
+        ""
+    } catch { std.sys.IoError { path, .. } => "Can't replace $path. The old version is still there" }
+}
+
+/// Deletes what earlier updates left. A file still in use stays for next time.
+pub fn tidy_updates(exe: str) needs { std.sys.Fs } {
+    if exe == "" { return }
+    let folder = folder_of(exe)
+    let prefix = "${last_part(exe)}.old-"
+    for e in entries(folder) {
+        if e.name.starts_with(prefix) { std.sys.Fs.remove(std.path.join(folder, e.name)) catch { std.sys.IoError { .. } => {} } }
+    }
+    let work = work_dir(exe)
+    // Only after an update has been through, not while one waits to be installed.
+    for e in entries(work) {
+        if version_of(e.name) is .Some(v) && version_of(VERSION) is .Some(mine) && semver.Version.cmp_precedence(v, mine) != .Greater {
+            std.sys.Fs.remove_tree(std.path.join(work, e.name)) catch { std.sys.IoError { .. } => {} }
+        }
+    }
+}
+
+/// Starts the program at `exe` on its own, to carry on when this one ends.
+pub fn start_again(exe: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(exe)
+    for a in args { std.sys.arg(mut c, a) }
+    let .Ok(child) = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) else { return false }
+    match child.detach() {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child, .. } = move e; child.abort(); false }
+    }
+}

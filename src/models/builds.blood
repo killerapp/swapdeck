@@ -42,6 +42,8 @@ pub struct Release {
     pub published_at: Option<str> = .None
     pub draft: bool = false
     pub assets: Vec<ReleaseFile> = []
+    /// The release notes.
+    pub body: Option<str> = .None
 }
 
 /// What asking GitHub came to.

@@ -78,6 +78,8 @@ pub enum Msg {
     Conf(ConfMsg)
     Builds(BuildsMsg)
     Connect(ConnectMsg)
+    /// swapdeck's own updates.
+    Update(UpdateMsg)
 }
 
 pub struct Deck {
@@ -106,6 +108,7 @@ pub struct Deck {
     pub show_hidden: bool = false
     pub engines: Vec<Engine> = []
     pub builds: Builds = Builds {}
+    pub update: Update = Update {}
     pub cards: Vec<Card> = []
     pub pause: Pause = Pause {}
     /// This window started the pause that is on now.
@@ -416,6 +419,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .Builds(m) => on_builds(mut d, move m)
         .Library(m) => on_library(mut d, move m)
         .Connect(m) => on_connect(mut d.connect, move m)
+        .Update(m) => on_update(mut d.update, m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."

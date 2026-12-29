@@ -181,6 +181,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 |---|---|
 | `src/app/wire.blood` | the shapes llama-swap sends |
 | `src/app/link.blood` | the network tasks |
+| `src/app/update.blood`, `src/app/key.blood` | swapdeck's own updates, and the key they are signed with |
 | `src/servers/secure.blood` | `https://` addresses, through curl |
 | `src/servers/remote.blood`, `src/servers/remote_view.blood` | the settings of a llama-swap on another computer without SSH |
 | `src/servers/server.blood` | the list of servers, and going from one to another |
@@ -209,6 +210,16 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `linux/deb.sh` | makes the Linux `.deb` from a release's `tar.gz` |
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
+
+## Updates
+
+swapdeck asks GitHub for a newer release when it starts and once a day. Turn that off in Settings. On Windows it downloads one in the background, checks that it is signed with swapdeck's update key, and offers **Restart to update**. On Linux it only says that there is one. The overlay, if it is showing, stays on the old version until you turn it off and on.
+
+To release a signed update (maintainer):
+
+1. Once: `swapdeck key new $HOME\.swapdeck\update.key`, and put the line it prints in `UPDATE_KEY` in `src/app/update.blood`. Keep a copy of the file somewhere safe. Without it, installed copies can't be updated any more.
+2. Publish the release on GitHub as before. GitHub writes its notes from the merged pull requests, and the app shows them.
+3. When the zip is on the release, run `.\win\sign-release.ps1 v0.15.0 -Key $HOME\.swapdeck\update.key -Swapdeck .\swapdeck.exe`.
 
 ## Schedulers: help wanted
 

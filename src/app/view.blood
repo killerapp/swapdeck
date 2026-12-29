@@ -177,6 +177,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         }
         v.spacer("push", .Fill, .Fill)
         // The overlay and pausing are one click away from every page.
+        update_notice(d, mut v)
         if d.overlay_can { overlay_switch(d, mut v) }
         if d.is_live() && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
     }
@@ -929,6 +930,60 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
         v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
         v.text("version", "swapdeck $VERSION", label)
         if d.version != "" { v.text("swap_version", "llama-swap ${d.version}", label) }
+        updates_part(d, mut v)
+    }
+}
+
+/// What the last look for a newer swapdeck came to.
+pub fn update_text(s: UpdateState) -> str {
+    match s {
+        .Idle => ""
+        .Checking => "Looking for a newer version…"
+        .Latest => "This is the newest version."
+        .Out { version, why } => "swapdeck $version is out. ${if why == "" { "" } else { "$why " }}Get it from github.com/killerapp/swapdeck/releases."
+        .Fetching(version) => "Downloading swapdeck $version…"
+        .Ready { version, .. } => "swapdeck $version is ready. Restart swapdeck to use it."
+        .Failed(why) => why.clone()
+    }
+}
+
+/// On every page, once there is something to say.
+priv fn update_notice(d: Deck, mut v: ui.View<Msg>) {
+    let (line, ready) = match d.update.state {
+        .Ready { version, .. } => ("swapdeck $version is ready", true)
+        .Out { version, .. } => ("swapdeck $version is out", false)
+        _ => return
+    }
+    v.col("update", ui.Box { gap: 6.0, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+        let small = ink(mut v, 11.5, ui.FACE_REGULAR, theme().subtle)
+        v.text_box("line", line, .Fill, .Hug, small)
+        if ready {
+            button(mut v, "restart", "Restart to update", .Secondary, false, .Update(.Restart))
+        } else {
+            button(mut v, "where", "Details", .Ghost, false, .Open(.Settings))
+        }
+    }
+}
+
+priv fn updates_part(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let help = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle), pad: ui.Insets { bottom: 8.0 } })
+    v.col("updates", ui.Box { gap: 6.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+        toggle(mut v, "auto", "Check for updates", d.update.auto, .Update(.Auto))
+        let how = if d.update.auto { "It asks GitHub when it starts and once a day." } else { "It asks GitHub only when you press Check now." }
+        v.text_box("how", how, .Fill, .Hug, help)
+        let said = update_text(d.update.state)
+        if said != "" { v.text_box("said", said, .Fill, .Hug, help) }
+        let busy = d.update.state is .Checking || d.update.state is .Fetching(_)
+        v.row("acts", ui.Box { gap: 8.0 }) { mut v =>
+            if d.update.state is .Ready { .. } {
+                button(mut v, "restart", "Restart to update", .Secondary, false, .Update(.Restart))
+            } else {
+                button(mut v, "check", "Check now", .Secondary, busy, .Update(.Check))
+            }
+            if d.update.notes != "" { button(mut v, "notes", if d.update.open { "Hide release notes" } else { "Release notes" }, .Ghost, false, .Update(.Notes)) }
+        }
+        if d.update.open && d.update.notes != "" { v.text_box("changes", d.update.notes, .Fill, .Hug, help) }
     }
 }
 

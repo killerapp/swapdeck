@@ -170,7 +170,7 @@ pub fn tar_path() -> str needs { std.sys.Env } {
     if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\tar.exe" } else { "tar" }
 }
 
-priv fn unpack(tar: str, file: str, into: str) -> bool needs { std.sys.Process } { run_tar(tar, ["-xf", file.clone(), "-C", into.clone()]) }
+fn unpack(tar: str, file: str, into: str) -> bool needs { std.sys.Process } { run_tar(tar, ["-xf", file.clone(), "-C", into.clone()]) }
 
 /// Whether it went well.
 priv fn run_tar(tar: str, args: [str]) -> bool needs { std.sys.Process } {

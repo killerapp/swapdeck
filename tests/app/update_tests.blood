@@ -1,0 +1,120 @@
+namespace swapdeck
+
+priv fn release(tag: str, body: str) -> Release { Release { tag_name: tag.clone(), body: .Some(body.clone()) } }
+
+priv fn key_pair() -> ([u8; 32], str) {
+    let seed: [u8; 32] = [7u8; 32]
+    (seed, std.enc.hex_str(std.crypto.ed25519_public(seed)))
+}
+
+test "offers the highest newer release, with the notes of all newer ones" {
+    let list: Vec<Release> = [
+        release("v0.14.2", "* Old news by @x in u")
+        release("v0.15.0", "## What's Changed\n* Updates itself by @killerapp in https://github.com/killerapp/swapdeck/pull/21\n\n**Full Changelog**: https://x")
+        release("v0.16.0", "* Faster by @killerapp in u")
+        release("v1.0.0-rc.1", "")
+        Release { tag_name: "v9.0.0", draft: true }
+        release("nightly", "")
+    ]
+    let .Some(o) = newer_of(list, "0.14.2") else { assert false; return }
+    assert o.version == "0.16.0" && o.zip is .None && o.sig == ""
+    assert o.notes == "0.16.0\n• Faster\n\n0.15.0\n• Updates itself"
+    assert newer_of(list, "0.16.0") is .None
+}
+
+test "accepts only what the key signed, under that file's name" {
+    let (seed, public) = key_pair()
+    let sha = "00ff"
+    let sig = std.enc.hex_str(std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(signed_text("swapdeck-0.15.0-windows-x64.zip", sha)).view_of()))
+    assert is_signed(public, "swapdeck-0.15.0-windows-x64.zip", sha, "$sig\r\n")
+    assert !is_signed(public, "swapdeck-0.16.0-windows-x64.zip", sha, sig)
+    assert !is_signed(public, "swapdeck-0.15.0-windows-x64.zip", "00fe", sig)
+    assert !is_signed("", "swapdeck-0.15.0-windows-x64.zip", sha, sig)
+    assert !is_signed(public, "swapdeck-0.15.0-windows-x64.zip", sha, "nonsense")
+}
+
+test "restarts only when something is ready, and a later failure keeps it" {
+    let u = Update {}
+    on_update(mut u, .Restart)
+    assert !u.restart
+    hear_update(mut u, UpdateNews { state: .Ready { version: "9.0.0", program: "p" }, notes: "n" })
+    hear_update(mut u, UpdateNews { state: .Checking })
+    hear_update(mut u, UpdateNews { state: .Failed("offline") })
+    on_update(mut u, .Restart)
+    assert u.restart && u.notes == "n"
+}
+
+test "looks at the start and once a day, or only when asked" {
+    let u = Update {}
+    assert u.is_due(5) && !u.is_due(6) && u.is_due(5 + 86_400_000_000_000)
+    let off = Update { auto: false }
+    assert !off.is_due(5)
+    on_update(mut off, .Check)
+    assert off.is_due(6) && !off.is_due(7)
+}
+
+priv fn from(feed: str, key: str, exe: str) -> Source {
+    Source { site: Site { tool: "curl", base: feed.clone(), name: "GitHub" }, feed: feed.clone(), key: key.clone(), current: "0.15.0", windows: true, exe: exe.clone(), tar: "tar" }
+}
+
+/// Makes a release of swapdeck 9.0.0 in `root`, signed with `seed`, and the list that names it.
+priv fn publish(root: str, seed: [u8; 32]) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let name = "swapdeck-9.0.0-windows-x64.zip"
+    std.sys.Fs.make_dir_all("$root/make")?
+    std.sys.write_text("$root/make/swapdeck.exe", "#!/bin/sh\necho swapdeck 9.0.0\n")?
+    let c = std.sys.command("chmod")
+    for a in ["755", "$root/make/swapdeck.exe"] { std.sys.arg(mut c, a) }
+    let _ = try std.sys.Process.run_status(c)
+    // A tar under a zip's name: tar reads what a file holds, not what it is called.
+    let t = std.sys.command("tar")
+    for a in ["-czf", "$root/$name", "-C", "$root/make", "swapdeck.exe"] { std.sys.arg(mut t, a) }
+    let _ = try std.sys.Process.run_status(t)
+    let .Ok(sig) = sign_file(seed, "$root/$name") else { assert false; return "" }
+    std.sys.write_text("$root/$name.sig", sig)?
+    let size = std.sys.Fs.stat("$root/$name")?.len
+    let files: Vec<ReleaseFile> = [
+        ReleaseFile { name: name.clone(), size, browser_download_url: "file://$root/$name" }
+        ReleaseFile { name: "$name.sig", size: 128, browser_download_url: "file://$root/$name.sig" }
+    ]
+    let list: Vec<Release> = [Release { tag_name: "v9.0.0", assets: files, body: .Some("* Proof by @me in u") }]
+    std.sys.write_text("$root/releases.json", std.json.encode(list))?
+    "file://$root/releases.json"
+}
+
+test "fetches a signed release, refuses another key's, and swaps the program" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let news = std.sync.Channel.new<UpdateNews>(0)
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let (seed, public) = key_pair()
+            let feed = publish(root, seed)?
+            std.sys.Fs.make_dir_all("$root/app")?
+            let exe = "$root/app/swapdeck.exe"
+            std.sys.write_text(exe, "old")?
+            
+            let other = std.enc.hex_str(std.crypto.ed25519_public([8u8; 32]))
+            assert check_releases(from(feed, other, exe), news).state is .Failed(_)
+            assert !std.sys.Fs.exists("$root/app/swapdeck-update/9.0.0/swapdeck-9.0.0-windows-x64.zip")?
+            assert check_releases(from(feed, "", exe), news).state is .Out { .. }
+
+            let got = check_releases(from(feed, public, exe), news)
+            assert got.notes == "9.0.0\n• Proof"
+            let .Ready { version, program } = got.state else { assert false; return }
+            assert version == "9.0.0"
+            // A second look finds it ready and fetches nothing.
+            std.sys.Fs.remove("$root/swapdeck-9.0.0-windows-x64.zip")?
+            assert check_releases(from(feed, public, exe), news).state is .Ready { .. }
+
+            assert swap_in(exe, program, 1) == ""
+            assert std.sys.Fs.read_text(exe)?.contains("swapdeck 9.0.0")
+            assert std.sys.Fs.read_text("$exe.old-1")? == "old"
+            tidy_updates(exe)
+            assert !std.sys.Fs.exists("$exe.old-1")?
+            // Nothing to put in place leaves the program alone.
+            assert swap_in(exe, program, 2) != ""
+            assert std.sys.Fs.exists(exe)?
+        })?; true } catch { _ => false }
+        news.release()
+        assert fine
+    }
+}

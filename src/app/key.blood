@@ -1,0 +1,61 @@
+/// `swapdeck key`: makes the update key and signs a release with it. The secret half stays in a file
+/// on the maker's computer. Only the public half goes into the program, as `UPDATE_KEY`.
+namespace swapdeck
+
+priv const KEY_USAGE: str = """
+Usage: swapdeck key new FILE        make a key, keep it in FILE and print its public half
+       swapdeck key public FILE     print the public half again
+       swapdeck key sign FILE ZIP   sign ZIP, writing ZIP.sig beside it
+
+Anyone who has FILE can sign updates that swapdeck will install. Keep it, and a copy, to yourself.
+"""
+
+priv fn seed_in(file: str) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(file) catch { _ => return .None }
+    key_of(text.trim())
+}
+
+/// The signature of the file at `zip`, in hex, or why there is none.
+pub fn sign_file(seed: [u8; 32], zip: str) -> Result<str, str> needs { std.sys.Fs } {
+    let size = try { std.sys.Fs.stat(zip)?.len } catch { std.sys.IoError { .. } => return .Err("Can't read $zip") }
+    let sha = hash_of(zip, size, |_, _, _| false) ?? ""
+    if sha == "" { return .Err("Can't read $zip") }
+    let sig = std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(signed_text(last_part(zip), sha)).view_of())
+    .Ok(std.enc.hex_str(sig))
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+priv fn fail_with(text: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("swapdeck key: $text"); 1 }
+
+pub fn key_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if args.len() >= 2 && args[0] == "new" {
+        let file = args[1].clone()
+        let seed: [u8; 32] = [0u8; 32]
+        let random = std.sys.Random.bytes(32) catch { _ => return fail_with("this computer gave no random numbers") }
+        for i in 0..32 { seed[i] = random[i] }
+        try {
+            // A key already there may be the one that installed copies trust.
+            if std.sys.Fs.exists(file)? { return fail_with("$file is there already") }
+            if folder_of(file) != "" { std.sys.Fs.make_dir_all(folder_of(file))? }
+            std.sys.write_text(file, std.enc.hex_str(seed))?
+        } catch { std.sys.IoError { .. } => return fail_with("can't write $file") }
+        say(std.enc.hex_str(std.crypto.ed25519_public(seed)))
+        return 0
+    }
+    if args.len() >= 2 && (args[0] == "public" || args[0] == "sign") {
+        let .Some(seed) = seed_in(args[1]) else { return fail_with("${args[1]} doesn't hold a key") }
+        if args[0] == "public" { say(std.enc.hex_str(std.crypto.ed25519_public(seed))); return 0 }
+        if args.len() != 3 { return fail_with("name the file to sign") }
+        match sign_file(seed, args[2]) {
+            .Ok(sig) => try {
+                std.sys.write_text("${args[2]}.sig", sig)?
+                say("${args[2]}.sig")
+                return 0
+            } catch { std.sys.IoError { .. } => return fail_with("can't write ${args[2]}.sig") }
+            .Err(why) => return fail_with(why)
+        }
+    }
+    say(KEY_USAGE)
+    2
+}
