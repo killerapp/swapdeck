@@ -45,6 +45,8 @@ pub extern service Strip {
     fn alive() -> i32 = "sd_overlay_alive"
     fn start() -> i32 = "sd_overlay_start"
     fn stop() -> i32 = "sd_overlay_stop"
+    /// Starts swapdeck again with the options this one was given. 0 if it couldn't.
+    fn again() -> i32 = "sd_overlay_again"
 }
 
 /// What `Strip.poll` says happened.

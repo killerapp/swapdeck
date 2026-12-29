@@ -19,9 +19,10 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 30
-    # Only the release step is given the token.
+    # Only the notes and release steps are given the token.
     permissions:
       contents: write
+      pull-requests: read
     defaults:
       run:
         shell: pwsh
@@ -74,14 +75,36 @@ jobs:
           Compress-Archive pack\* $zip
           "$((Get-FileHash $zip).Hash.ToLower())  $zip" | Out-File -Encoding ascii "$zip.sha256"
           Get-ChildItem pack -Recurse -File | Select-Object Length, FullName
+      # From the pull requests' "Release note" parts, see release-notes.sh. Run by hand, this shows what the next
+      # release would say. A problem here never stops a release: the notes are then written by hand.
+      - name: Write the release notes
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          tag="v$(./swapdeck.exe --version | tr -d '\r' | cut -d' ' -f2)"
+          # Nobody looks these over when the release is already public, so they aren't reworded.
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then unset ANTHROPIC_API_KEY; fi
+          bash .github/release-notes.sh "$tag" "$GITHUB_SHA" > notes.md
+          { echo "# Notes for $tag"; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # Optional.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       # Publishing a release on GitHub with a new tag such as v0.7.1 adds the files to it. Pushing the
-      # tag alone makes a draft release to look over first.
+      # tag alone makes a draft release, whose notes a person looks over before publishing it. Notes that
+      # somebody wrote are left alone.
       - name: Add the files to the release
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "swapdeck $GITHUB_REF_NAME" --notes ""
+          touch notes.md
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "swapdeck $GITHUB_REF_NAME" --notes-file notes.md
+          elif [ -s notes.md ] && [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body | tr -d '[:space:]')" ]; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
           gh release upload "$GITHUB_REF_NAME" swapdeck-*.zip* --clobber
         env:
           GH_TOKEN: ${{ github.token }}

@@ -78,6 +78,8 @@ pub enum Msg {
     Conf(ConfMsg)
     Builds(BuildsMsg)
     Connect(ConnectMsg)
+    /// Something about a newer swapdeck.
+    Update(UpdateMsg)
 }
 
 pub struct Deck {
@@ -188,6 +190,7 @@ pub struct Deck {
     pub version_asked: bool = false
     /// The "Connect an app" panel.
     pub connect: Connect = Connect {}
+    pub update: Update = Update {}
     /// Jobs for `main` to send.
     pub out: Vec<Job> = []
     /// The settings changed: `main` should save them and connect again.
@@ -416,6 +419,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .Builds(m) => on_builds(mut d, move m)
         .Library(m) => on_library(mut d, move m)
         .Connect(m) => on_connect(mut d.connect, move m)
+        .Update(m) => on_update(mut d, move m)
         .Forget => d.ask = .Some(Question {
             title: "Delete the kept history?"
             body: "This deletes the usage swapdeck saved for this address. llama-swap's own records stay as they are."

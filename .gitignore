@@ -7,3 +7,5 @@
 *.o
 *.obj
 /swapdeck
+*.exe.old*
+/swapdeck-update/
