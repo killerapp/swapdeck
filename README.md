@@ -4,6 +4,8 @@
 
 You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's overlay and window show and control what it is doing.
 
+**[Website](https://killerapp.github.io/swapdeck/)** · [Install](#install) · [Releases](https://github.com/killerapp/swapdeck/releases) · [Taking turns on the card](docs/gpu.md)
+
 ![The overlay answering two requests, then paused, then loading a model again](docs/overlay.gif)
 
 ![The overlay in four states](docs/overlay.png)
@@ -220,6 +222,10 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 3. Read the draft, change what you like and publish it. Nobody is offered the update before that. The app shows what is above "All changes" under What's new.
 
 With an `ANTHROPIC_API_KEY` secret in the repository, Claude first shortens the notes to a few lines. Without one, or if that fails, they are used as they are. `bash .github/release-notes.sh v0.15.0 main` shows the notes a release would get now.
+
+### Website
+
+The [website](https://killerapp.github.io/swapdeck/) is `site/index.html`, with the pictures it shows taken from `docs/`. To put a change online, merge it and start the [workflow](.github/workflows/site.yml) by hand (Actions, Website, Run workflow).
 
 ## Schedulers: help wanted
 

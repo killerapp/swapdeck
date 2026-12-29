@@ -1,0 +1,42 @@
+name: Website
+
+# Puts site/ and the pictures it shows from docs/ on https://killerapp.github.io/swapdeck/.
+# Only runs when started by hand, like the other one.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # The website shows what is in main.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The README uses the same pictures, so they stay in docs/. The website gets a copy beside it.
+      - name: Put the pictures beside the page
+        run: |
+          mkdir -p public/docs
+          cp -r site/. public/
+          cp docs/*.png docs/*.gif docs/logo.svg public/docs/
+          sed -i 's|"\.\./docs/|"docs/|g' public/index.html
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v5
