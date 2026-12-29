@@ -41,6 +41,8 @@ pub struct Release {
     pub tag_name: str = ""
     pub published_at: Option<str> = .None
     pub draft: bool = false
+    /// Its notes, in Markdown.
+    pub body: Option<str> = .None
     pub assets: Vec<ReleaseFile> = []
 }
 

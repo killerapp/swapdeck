@@ -961,6 +961,15 @@ priv fn update_row(d: Deck, mut v: ui.View<Msg>) {
     let hold = if u.stage is .Ready { .. } { d.restart_hold() } else { "" }
     let said = if hold == "" { u.text() } else { "${u.text()} $hold." }
     if said != "" { v.text_box("update_said", said, .Fill, .Hug, small) }
+    let news: Vec<str> = match u.stage {
+        .Offered(e) => e.notes.clone()
+        .Loading { edition, .. } | .Ready { edition, .. } => edition.notes.clone()
+        _ => []
+    }
+    if !news.is_empty() {
+        v.text("news_title", "What's new", label)
+        v.text_box("news", std.text.join(news, "\n"), .Fill, .Hug, small)
+    }
     if u.fault != "" { v.text_box("update_fault", "${u.fault}.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, rose())) }
     toggle(mut v, "updates", "Check for updates by itself", u.auto, .Update(.Auto))
     let when = if u.auto { "It asks GitHub when swapdeck starts and once a day." } else { "swapdeck asks GitHub only when you press Check for updates." }

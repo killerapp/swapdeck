@@ -145,3 +145,31 @@ test "puts the new program in place, and leaves the old one when it can't" {
         assert fine
     }
 }
+
+test "says what changed since the running version" {
+    let list: Vec<Release> = [release("0.14.2"), release("0.15.0"), release("0.16.0"), release("0.17.0")]
+    list[0].body = .Some("- Old news")
+    list[1].body = .Some("- Shows **every** card\r\n\r\n## All changes\r\n\r\n- Show every card (#20)")
+    list[2].body = .Some("* Faster")
+    // Not offered yet, so its notes aren't shown either.
+    list[3].draft = true
+    list[3].body = .Some("- Secret")
+    assert edition_after(list, "0.14.2", true) is .Some(e) && e.notes == ["v0.16.0", "• Faster", "v0.15.0", "• Shows every card"]
+    assert edition_after(list, "0.15.0", true) is .Some(f) && f.notes == ["• Faster"]
+    list[2].body = .None
+    assert edition_after(list, "0.15.0", true) is .Some(g) && g.notes.is_empty()
+}
+
+test "reads release notes whoever wrote them" {
+    assert plain_notes("## What's Changed\n* Show it by @a in https://github.com/killerapp/swapdeck/pull/20\n\n**Full Changelog**: https://x") == ["• Show it"]
+    assert plain_notes("First public release.\n\nYou need llama-swap.") == ["First public release.", "You need llama-swap."]
+    assert plain_notes("").is_empty() && plain_notes("<!-- x -->\n\n").is_empty()
+    let long = ""
+    for _ in 0..200 { long = "${long}é•" }
+    assert plain_notes(long)[0].len() < 260
+    let r = release("0.15.0")
+    let many = ""
+    for i in 0..40 { many = "$many- Line $i\n" }
+    r.body = .Some(many)
+    assert edition_after([r], "0.14.2", true) is .Some(e) && e.notes.len() == 13
+}

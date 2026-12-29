@@ -145,7 +145,7 @@ swapdeck uses one of those tools, `config__get_config`, for one thing: showing t
 - llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, add its SSH address to change its settings and models from here. Without SSH, Models shows its settings to look at only. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
 - Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds or updates, unless you turn on "Check when I open Models" or "Check for updates by itself". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
-- **Settings** can check for a newer swapdeck, when you press the button or, if you turn that on, at the start and once a day. On Windows, Update downloads it from this repository's releases, checks it against GitHub's SHA-256 and tries that it starts, and Restart to update puts it in place of `swapdeck.exe`, and brings the overlay back too. Only the program is replaced, not the other files from the zip. The old one stays as `swapdeck.exe.old` until the next start. The program isn't signed, so that check covers what GitHub serves, not who built it. On Linux it gives you the install command.
+- **Settings** can check for a newer swapdeck, when you press the button or, if you turn that on, at the start and once a day. On Windows, Update downloads it from this repository's releases, checks it against GitHub's SHA-256 and tries that it starts, and Restart to update puts it in place of `swapdeck.exe`, and brings the overlay back too. Only the program is replaced, not the other files from the zip. The old one stays as `swapdeck.exe.old` until the next start. The program isn't signed, so that check covers what GitHub serves, not who built it. On Linux it gives you the install command. What's new comes from the release's notes.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.
 - Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
 - llama-swap needs a restart to read a changed config file, unless it was started with `-watch-config`. Then it reloads at once, which unloads every model and cuts off running answers.
@@ -211,6 +211,14 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
 | `src/app/update.blood` | updating swapdeck itself |
+
+### Releases
+
+1. Every pull request has a **Release note**: a sentence or two for the people who use swapdeck, or "none".
+2. Set `VERSION` in `src/app/main.blood` and push a tag such as `v0.15.0`. The [workflow](.github/workflows/windows.yml) builds the zip and makes a draft release with notes from those sentences, and from the title where there is no sentence.
+3. Read the draft, change what you like and publish it. Nobody is offered the update before that. The app shows what is above "All changes" under What's new.
+
+With an `ANTHROPIC_API_KEY` secret in the repository, Claude first shortens the notes to a few lines. Without one, or if that fails, they are used as they are. `bash .github/release-notes.sh v0.15.0 main` shows the notes a release would get now.
 
 ## Schedulers: help wanted
 

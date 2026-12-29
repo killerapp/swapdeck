@@ -6,7 +6,13 @@ namespace swapdeck
 
 /// A newer swapdeck.
 @derive(std.Eq)
-pub struct Edition { pub version: str, pub file: ReleaseFile, pub day: str = "" }
+pub struct Edition {
+    pub version: str
+    pub file: ReleaseFile
+    pub day: str = ""
+    /// What changed since the running version, a line each. Empty when the releases don't say.
+    pub notes: Vec<str> = []
+}
 
 /// How far an update is.
 @derive(std.Eq)
@@ -104,7 +110,60 @@ pub fn edition_after(list: Vec<Release>, now: str, windows: bool) -> Option<Edit
         top = version.clone()
         best = .Some(Edition { version, file: f, day: day_of(r.published_at.clone() ?? "") })
     }
-    best
+    let .Some(e) = best else { return .None }
+    e.notes = news_since(list, now, e.version)
+    .Some(e)
+}
+
+/// The most lines of notes shown, and the most bytes of one.
+priv const NEWS_MAX: u64 = 12
+priv const LINE_MAX: u64 = 240
+
+/// The notes of every release after `now` up to `to`, the newest first, under its version when there are more.
+priv fn news_since(list: Vec<Release>, now: str, to: str) -> Vec<str> {
+    let said: Vec<(str, Vec<str>)> = []
+    let under = ""
+    loop {
+        // The newest one that hasn't had its turn.
+        let next: Option<Release> = .None
+        let top = now.clone()
+        for r in list {
+            if r.draft || !is_newer(r.tag_name, top) || is_newer(r.tag_name, to) || under != "" && !is_newer(under, r.tag_name) { continue }
+            top = r.tag_name.clone()
+            next = .Some(r.clone())
+        }
+        let .Some(r) = next else { break }
+        under = r.tag_name.clone()
+        let lines = plain_notes(r.body.clone() ?? "")
+        if !lines.is_empty() { said.push((r.tag_name.clone(), lines)) }
+    }
+    let out: Vec<str> = []
+    for s in said {
+        if said.len() > 1 { out.push(s.0.clone()) }
+        for l in s.1 { out.push(l.clone()) }
+    }
+    if out.len() > NEWS_MAX { out.truncate(NEWS_MAX); out.push("There is more on the release's page.") }
+    out
+}
+
+/// A release's notes as plain lines, up to its "All changes" list. A person may have written them, or
+/// GitHub, so anything that isn't understood is shown as it is.
+pub fn plain_notes(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in body.lines() {
+        let line = raw.trim().replace("**", "").replace("`", "")
+        if line.starts_with("#") {
+            if line.contains("All changes") { break }
+            continue
+        }
+        if line == "" || line.starts_with("<!--") || line.starts_with("Full Changelog") { continue }
+        if line.starts_with("- ") || line.starts_with("* ") { line = "• ${line[2..line.len()].trim()}" }
+        // GitHub's own list ends each line with who and where.
+        if line.contains("/pull/") { line = line[0..line.find(" by @") catch { _ => line.len() }].clone() }
+        if line.len() > LINE_MAX { line = "${line[0..line.floor_char_boundary(LINE_MAX)]}…" }
+        out.push(line)
+    }
+    out
 }
 
 /// The command that installs it on Linux, as in the README.
