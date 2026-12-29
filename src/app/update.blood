@@ -5,7 +5,7 @@ namespace swapdeck
 
 /// The public half of the update key, in hex. Without it nothing is installed, only announced.
 /// `swapdeck key new` makes a pair.
-pub const UPDATE_KEY: str = ""
+pub const UPDATE_KEY: str = "d64f3dbfa5332d9a07f2d7bf1bbe4c20e9c93291247c957eaa0ea537a6095a13"
 
 priv const FEED: str = "https://api.github.com/repos/killerapp/swapdeck/releases?per_page=20"
 priv const DAY_NS: u64 = 86_400_000_000_000
