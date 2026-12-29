@@ -25,6 +25,8 @@ pub struct Settings {
     pub keep_history: bool = false
     /// Ask GitHub about newer builds by itself.
     pub check_builds: bool = false
+    /// Ask GitHub about a newer swapdeck by itself.
+    pub check_updates: bool = false
     /// The one in use, for an overlay from before 0.14 that is still open and reads this file.
     pub url: str = "http://127.0.0.1:8080", pub key_file: str = ""
 }
@@ -129,7 +131,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
 }
 
 pub fn settings_of(d: Deck) -> Settings {
-    let s = Settings { servers: d.all_servers(), server: d.server, keep_history: d.keep, check_builds: d.builds.auto }
+    let s = Settings { servers: d.all_servers(), server: d.server, keep_history: d.keep, check_builds: d.builds.auto, check_updates: d.update.auto }
     if d.ssh == "" { s.url = d.url.clone(); s.key_file = d.key_file.clone() }
     s
 }
@@ -162,7 +164,7 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
 }
 
 /// Runs the window over one connection. True means the settings changed and to connect again.
-priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, way: Tunnel, hub: Hub, depot: Depot, dir: str) -> bool
+priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target, way: Tunnel, hub: Hub, depot: Depot, updater: Updater, exe: str, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
@@ -177,7 +179,7 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
         let a = fork { work(to, door, jobs, news) }
         let b = fork { work(to, door, jobs, news) }
         let c = fork { work(to, door, jobs, news) }
-        let again = turn_until_done(mut r, mut d, jobs, news, files, hub, depot, dir)
+        let again = turn_until_done(mut r, mut d, jobs, news, files, hub, depot, updater, exe, dir)
         jobs.close()
         news.close()
         files.close()
@@ -192,7 +194,7 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
 
 priv const GAUGE_NS: u64 = 2_000_000_000
 
-priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, files: std.sync.Channel<FileJob>, hub: Hub, depot: Depot, dir: str) -> bool
+priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, files: std.sync.Channel<FileJob>, hub: Hub, depot: Depot, updater: Updater, exe: str, dir: str) -> bool
     needs { Strip, ui.WindowHost, std.sys.Clock, std.sys.Fs }
 {
     let gauged = std.sys.Clock.now()
@@ -237,6 +239,14 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         if hub.turn(mut d) { changed = true }
         d.check_builds()
         if depot.turn(mut d) { changed = true }
+        d.update.look_daily(d.now)
+        if updater.turn(mut d.update) { changed = true }
+        if d.update.auto_changed {
+            d.update.auto_changed = false
+            let why = save_settings(dir, settings_of(d))
+            if why != "" { d.fault = why }
+        }
+        if d.move_over(exe, dir) { return false }
         if d.builds.models != d.library.root { d.builds.models = d.library.root.clone(); d.builds.look = true }
         if d.ssh == "" && (d.page == .Engines || d.page == .Server || d.builds.is_due()) && d.builds.refresh(d.conf.text) { changed = true }
         if d.builds.auto_changed {
@@ -302,6 +312,9 @@ pub fn main() -> u8 {
         d.take_up(s.server)
         d.redial = false
         d.builds.auto = s.check_builds
+        d.update.auto = s.check_updates
+        d.update.can = on_windows()
+        let exe = provide { std.os.Libc } { std.os.self_path() catch { _ => "" } }
         d.overlay_can = Strip.supported() != 0
         d.overlay = Strip.alive() != 0
         // It was left on, so bring it back.
@@ -316,27 +329,31 @@ pub fn main() -> u8 {
         let github = Site { tool: curl_path(), base: GITHUB, name: "GitHub" }
         let tar = tar_path()
         let depot = Depot.new()
+        let updater = Updater.new()
         // These outlast one connection to llama-swap, so new settings don't cut a download off.
         scope {
             let quick = fork { hub_work(site, hub.jobs, hub.news) }
             let slow = fork { fetch_work(site, hub.asks, hub.news) }
             let checks = fork { check_work(github, depot.checks, depot.news) }
             let orders = fork { order_work(github, tar, depot.orders, depot.stops, depot.news) }
+            let updates = fork { update_work(github, tar, exe, updater.jobs, updater.stops, updater.news) }
             loop {
                 let (key, trouble) = read_key(d.key_file)
                 if trouble != "" { d.fault = trouble }
                 open_history(mut d, dir)
                 let s = d.current()
-                if !session(mut r, mut d, Target { url: s.url.clone(), key, tool: site.tool.clone(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), hub, depot, dir) { break }
+                if !session(mut r, mut d, Target { url: s.url.clone(), key, tool: site.tool.clone(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), hub, depot, updater, exe, dir) { break }
                 d.reset()
                 d.fault = save_settings(dir, settings_of(d))
             }
             hub.close()
             depot.close()
-            quick.cancel(); slow.cancel(); checks.cancel(); orders.cancel()
+            updater.close()
+            quick.cancel(); slow.cancel(); checks.cancel(); orders.cancel(); updates.cancel()
         }
         hub.release()
         depot.release()
+        updater.release()
         if r.has_open_error(ui.app.MAIN) {
             std.sys.Stdio.eprintln("swapdeck: couldn't open a window")
             return 1

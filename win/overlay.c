@@ -67,6 +67,25 @@ static BOOL launch(const wchar_t *args) {
     return TRUE;
 }
 
+/* Starts this program's file again with the options this process was given. After an update that file
+ * is the new version: Windows remembers the name a program was started by, not where its file went. */
+int32_t sd_overlay_again(void) {
+    static wchar_t path[1024], line[8192];
+    const wchar_t *rest = GetCommandLineW();
+    if (*rest == L'"') { rest++; while (*rest && *rest != L'"') rest++; if (*rest) rest++; }
+    else while (*rest && *rest != L' ' && *rest != L'\t') rest++;
+    DWORD n = GetModuleFileNameW(NULL, path, 1024);
+    if (n == 0 || n >= 1024 || swprintf(line, 8192, L"\"%ls\"%ls", path, rest) < 0) return 0;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    if (!CreateProcessW(path, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) return 0;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
 static void open_swapdeck(void) {
     HWND w = FindWindowW(NULL, L"swapdeck");
     if (!w) { launch(L""); return; }
@@ -931,5 +950,6 @@ int32_t sd_overlay_supported(void) { return 0; }
 int32_t sd_overlay_alive(void) { return 0; }
 int32_t sd_overlay_start(void) { return 0; }
 int32_t sd_overlay_stop(void) { return 0; }
+int32_t sd_overlay_again(void) { return 0; }
 void sd_overlay_readings(int32_t *out, size_t len) { for (size_t i = 0; i < len; i++) out[i] = -1; }
 #endif

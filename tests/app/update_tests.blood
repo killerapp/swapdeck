@@ -1,0 +1,147 @@
+namespace swapdeck
+
+priv const SUM: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/// A release as GitHub lists it, with swapdeck's files for both systems.
+priv fn release(version: str) -> Release {
+    let files: Vec<ReleaseFile> = []
+    for name in ["swapdeck-$version-windows-x64.zip", "swapdeck-$version-windows-x64.zip.sha256", "swapdeck_${version}_amd64.deb"] {
+        files.push(ReleaseFile { name: name.clone(), size: 200, digest: .Some("sha256:$SUM"), browser_download_url: "https://github.com/killerapp/swapdeck/releases/download/v$version/$name" })
+    }
+    Release { tag_name: "v$version", published_at: .Some("2026-12-29T10:00:00Z"), assets: files }
+}
+
+priv fn offered() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.update.can = true
+    let .Some(e) = edition_after([release("9.0.0")], "0.14.2", true) else { assert false; return d }
+    d.update.stage = .Offered(e)
+    d
+}
+
+test "tells versions apart by number, not by letter" {
+    assert is_newer("v0.15.0", "0.14.2") && is_newer("0.14.10", "0.14.9") && is_newer("1.0.0", "0.99.99")
+    assert !is_newer("0.14.2", "0.14.2") && !is_newer("0.14.1", "0.14.2") && !is_newer("0.9.9", "0.10.0")
+    for odd in ["", "v", "0.15", "0.15.0-rc1", "0.15.0.1", "0..1", "v0.15.x", "0.9999999.0"] { assert version_of(odd) is .None && !is_newer(odd, "0.0.1") }
+    // The version in this program has to be one it can compare.
+    assert version_of(VERSION) is .Some(_)
+}
+
+test "offers the newest release that has a file for this system" {
+    let list: Vec<Release> = [release("0.14.2"), release("0.16.0"), release("0.15.0")]
+    assert edition_after(list, "0.14.2", true) is .Some(e) && e.version == "0.16.0" && e.file.name == "swapdeck-0.16.0-windows-x64.zip"
+    assert edition_after(list, "0.14.2", false) is .Some(l) && l.file.name == "swapdeck_0.16.0_amd64.deb"
+    assert edition_after(list, "0.16.0", true) is .None
+    // Its files are still on their way.
+    list[1].assets = []
+    assert edition_after(list, "0.14.2", true) is .Some(f) && f.version == "0.15.0"
+    list[2].draft = true
+    assert edition_after(list, "0.14.2", true) is .None
+}
+
+test "takes only checked files from swapdeck's own releases" {
+    let r = release("0.15.0")
+    r.assets[0].digest = .None
+    assert edition_after([r], "0.14.2", true) is .None
+    for url in ["https://github.com/someone/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64.zip", "http://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64.zip", "https://github.com/killerapp/swapdeck/releases/download/v0.14.0/swapdeck-0.15.0-windows-x64.zip", ""] {
+        r = release("0.15.0")
+        r.assets[0].browser_download_url = url.clone()
+        assert edition_after([r], "0.14.2", true) is .None
+    }
+}
+
+test "asks GitHub only when told to, or once a day when that is on" {
+    let u = Update {}
+    u.look_daily(5)
+    assert !u.ask
+    u.auto = true
+    u.look_daily(5)
+    assert u.ask && u.stage == .Asking
+    u.ask = false
+    hear_update(mut u, .Found(.Newest))
+    u.look_daily(3_600_000_000_000)
+    assert !u.ask
+    u.look_daily(86_400_000_000_005)
+    assert u.ask
+}
+
+test "goes from an offer to a restart, and nothing is fetched without a press" {
+    let d = offered()
+    assert d.update.get is .None
+    assert d.update_button() is .Some(b) && b.0 == "Update to 9.0.0" && b.1
+    on(mut d, .Update(.Restart))
+    assert !d.update.swap
+    on(mut d, .Update(.Get))
+    assert d.update.get is .Some(e) && e.version == "9.0.0"
+    hear_update(mut d.update, .Moving { got: 50, step: .Loading })
+    assert d.update_button() is .Some(c) && c.0 == "Downloading 25%" && !c.1
+    // A check in the middle of it changes nothing.
+    on(mut d, .Update(.Check))
+    assert d.update.stage is .Loading { .. }
+    hear_update(mut d.update, .Fetched("C:/x/swapdeck.exe"))
+    assert d.update_button() is .Some(r) && r.0 == "Restart to update" && r.1
+    on(mut d, .Update(.Restart))
+    assert d.update.swap
+}
+
+test "a failed or stopped download can be tried again" {
+    let d = offered()
+    on(mut d, .Update(.Get))
+    hear_update(mut d.update, .Stopped("The connection broke off"))
+    assert d.update.stage is .Offered(_) && d.update.fault == "The connection broke off"
+    on(mut d, .Update(.Get))
+    assert d.update.fault == "" && d.update.stage is .Loading { .. }
+}
+
+test "a restart waits for a download of a model or a build" {
+    let d = offered()
+    on(mut d, .Update(.Get))
+    hear_update(mut d.update, .Fetched("C:/x/swapdeck.exe"))
+    d.library.moves = [Move { group: "m" }]
+    on(mut d, .Update(.Restart))
+    assert !d.update.swap && d.update_button() is .Some(b) && !b.1
+    d.library.moves = []
+    d.builds.haul = .Some(Haul { number: 1, got: 0, total: 1 })
+    on(mut d, .Update(.Restart))
+    assert !d.update.swap
+    d.builds.haul = .None
+    on(mut d, .Update(.Restart))
+    assert d.update.swap
+}
+
+test "on Linux it gives the command and leaves the program alone" {
+    let d = offered()
+    d.update.can = false
+    let .Some(e) = edition_after([release("9.0.0")], "0.14.2", false) else { assert false; return }
+    d.update.stage = .Offered(e)
+    on(mut d, .Update(.Get))
+    assert d.update.get is .None
+    on(mut d, .Update(.Copy))
+    assert d.connect.clip.contains("swapdeck_9.0.0_amd64.deb") && d.connect.clip.contains(SUM)
+}
+
+test "remembers whether to check by itself" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    on(mut d, .Update(.Auto))
+    assert d.update.auto_changed && settings_of(d).check_updates
+    assert !read_settings_text("{}").check_updates
+}
+
+test "puts the new program in place, and leaves the old one when it can't" {
+    provide { std.sys.Host } {
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let exe = "$root/swapdeck.exe"
+            let new = "$root/swapdeck-update/unpacked/swapdeck.exe"
+            std.sys.write_text(exe, "old")?
+            assert take_over(exe, new) != ""
+            assert std.sys.Fs.read_text(exe)? == "old"
+            std.sys.Fs.make_dir_all("$root/swapdeck-update/unpacked")?
+            std.sys.write_text(new, "new")?
+            assert take_over(exe, new) == ""
+            assert std.sys.Fs.read_text(exe)? == "new" && std.sys.Fs.read_text("$exe.old")? == "old"
+            assert !std.sys.Fs.exists("$root/swapdeck-update")?
+            assert sweep(exe) && !std.sys.Fs.exists("$exe.old")? && std.sys.Fs.read_text(exe)? == "new"
+        })?; true } catch { _ => false }
+        assert fine
+    }
+}

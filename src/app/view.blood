@@ -176,6 +176,10 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
             nav(d, mut v, name, page, '1' + i.to_u32())
         }
         v.spacer("push", .Fill, .Fill)
+        if d.update_button() is .Some(b) {
+            let (label, on, does) = b
+            v.row("update", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => button(mut v, "act", label, .Secondary, !on, does) }
+        }
         // The overlay and pausing are one click away from every page.
         if d.overlay_can { overlay_switch(d, mut v) }
         if d.is_live() && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
@@ -927,9 +931,40 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
         v.text_box("history_help", told, .Fill, .Hug, help)
         if d.has_saved && !d.keep { v.row("clear", ui.Box { }) { mut v => button(mut v, "forget", "Delete kept history", .Secondary, false, .Forget) } }
         v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
-        v.text("version", "swapdeck $VERSION", label)
+        update_row(d, mut v)
         if d.version != "" { v.text("swap_version", "llama-swap ${d.version}", label) }
     }
+}
+
+/// Which swapdeck this is, and what there is to do about a newer one.
+priv fn update_row(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let u = d.update
+    let label = ink(mut v, 12.5, ui.FACE_MEDIUM, t.text)
+    let small = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle), pad: ui.Insets { bottom: 10.0 } })
+    v.row("version_row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text("version", "swapdeck $VERSION", label)
+        v.space()
+        match u.stage {
+            .Offered(_) => {
+                button(mut v, "again", "Check again", .Ghost, false, .Update(.Check))
+                if u.can { button(mut v, "get", "Update", .Secondary, false, .Update(.Get)) }
+                else { button(mut v, "copy", if u.copied { "Copied" } else { "Copy install command" }, .Secondary, false, .Update(.Copy)) }
+            }
+            .Loading { step, .. } => button(mut v, "stop", "Stop", .Ghost, step == .Unpacking, .Update(.Stop))
+            .Ready { .. } => button(mut v, "restart", "Restart to update", .Secondary, d.restart_hold() != "", .Update(.Restart))
+            .Leaving => {}
+            _ => button(mut v, "check", if u.stage is .Asking { "Asking GitHub" } else { "Check for updates" }, .Secondary, u.stage is .Asking, .Update(.Check))
+        }
+    }
+    if u.stage is .Loading { edition, got, .. } { share(mut v, (got.to_f64() / std.num.max(edition.file.size, 1).to_f64()).to_f32()) }
+    let hold = if u.stage is .Ready { .. } { d.restart_hold() } else { "" }
+    let said = if hold == "" { u.text() } else { "${u.text()} $hold." }
+    if said != "" { v.text_box("update_said", said, .Fill, .Hug, small) }
+    if u.fault != "" { v.text_box("update_fault", "${u.fault}.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, rose())) }
+    toggle(mut v, "updates", "Check for updates by itself", u.auto, .Update(.Auto))
+    let when = if u.auto { "It asks GitHub when swapdeck starts and once a day." } else { "swapdeck asks GitHub only when you press Check for updates." }
+    v.text_box("updates_help", "$when It installs nothing until you say so.", .Fill, .Hug, small)
 }
 
 /// An empty field shows its label, dimmed so it doesn't read as something typed.

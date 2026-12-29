@@ -1,0 +1,405 @@
+/// Updating swapdeck itself. It asks GitHub for swapdeck's own releases, fetches the newer one, checks
+/// it, and puts it in this program's place when the person presses Restart. Windows lets a running
+/// program be renamed but not replaced, so the old one steps aside and the next start deletes it.
+/// On Linux the package manager does the installing, so swapdeck only gives the command.
+namespace swapdeck
+
+/// A newer swapdeck.
+@derive(std.Eq)
+pub struct Edition { pub version: str, pub file: ReleaseFile, pub day: str = "" }
+
+/// How far an update is.
+@derive(std.Eq)
+pub enum Updating {
+    Unasked
+    Asking
+    /// GitHub has nothing newer.
+    Newest
+    Offered(Edition)
+    Loading { edition: Edition, got: u64, step: HaulStep }
+    /// The new program is at `program`, whole and tried.
+    Ready { edition: Edition, program: str }
+    /// It is in place, and this window is about to close.
+    Leaving
+    Failed(str)
+}
+
+pub enum UpdateMsg {
+    Check
+    Get
+    Stop
+    Restart
+    /// Turn the check that needs no press on or off.
+    Auto
+    /// Copy the command that installs it on Linux.
+    Copy
+}
+
+pub struct Update {
+    pub stage: Updating = .Unasked
+    /// This system lets swapdeck put the new program in place itself.
+    pub can: bool = false
+    /// Why the last download or restart didn't work.
+    pub fault: str = ""
+    pub copied: bool = false
+    /// Ask GitHub at the start and once a day. Off until the person turns it on.
+    pub auto: bool = false
+    pub auto_changed: bool = false
+    /// When GitHub was last asked, in ns.
+    pub asked_at: u64 = 0
+    /// For `main`.
+    pub ask: bool = false
+    pub get: Option<Edition> = .None
+    pub stop: bool = false
+    pub swap: bool = false
+    /// The overlay was up and has to come back as the new version. When it was told to close, in ns.
+    pub bounce: bool = false
+    pub left_at: u64 = 0
+}
+
+/// The only place swapdeck updates itself from.
+priv const HOME: str = "https://github.com/killerapp/swapdeck/releases/download/"
+priv const EDITIONS_PATH: str = "/repos/killerapp/swapdeck/releases?per_page=10"
+priv const DAY_NS: u64 = 86_400_000_000_000
+
+/// `(0, 14, 2)` for `0.14.2` or `v0.14.2`. Anything else, such as `0.15.0-rc1`, is nothing.
+pub fn version_of(text: str) -> Option<(u64, u64, u64)> {
+    let t = if text.starts_with("v") { text[1..text.len()].clone() } else { text.clone() }
+    let parts = t.split(".")
+    if parts.len() != 3 { return .None }
+    let n: [u64; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let p = parts[i]
+        if p.len() == 0 || p.len() > 6 { return .None }
+        for j in 0..p.len() {
+            let b = p.byte(j)
+            if b < '0' || b > '9' { return .None }
+            n[i] = n[i] * 10 + (b - '0').to_u64()
+        }
+    }
+    .Some((n[0], n[1], n[2]))
+}
+
+/// Whether version `a` comes after `b`. Never when either isn't a plain version.
+pub fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = version_of(a) else { return false }
+    let .Some(y) = version_of(b) else { return false }
+    if x.0 != y.0 { return x.0 > y.0 }
+    if x.1 != y.1 { return x.1 > y.1 }
+    x.2 > y.2
+}
+
+/// The newest release after `now` that has a checked file for this system, or nothing. A release's
+/// files arrive a while after it, and GitHub's "pre-release" mark doesn't count: swapdeck is alpha.
+pub fn edition_after(list: Vec<Release>, now: str, windows: bool) -> Option<Edition> {
+    let best: Option<Edition> = .None
+    let top = now.clone()
+    for r in list {
+        if r.draft || !r.tag_name.starts_with("v") || !is_newer(r.tag_name, top) { continue }
+        let version = r.tag_name[1..r.tag_name.len()].clone()
+        let name = if windows { "swapdeck-$version-windows-x64.zip" } else { "swapdeck_${version}_amd64.deb" }
+        let .Some(f) = r.assets.find({ x => x.name == name }) else { continue }
+        // The address is GitHub's word, and it becomes a program that runs.
+        if f.browser_download_url != "$HOME${r.tag_name}/$name" || f.sha() == "" || f.size == 0 { continue }
+        top = version.clone()
+        best = .Some(Edition { version, file: f, day: day_of(r.published_at.clone() ?? "") })
+    }
+    best
+}
+
+/// The command that installs it on Linux, as in the README.
+pub fn Edition.command(e: Edition) -> str {
+    "curl -fLo /tmp/swapdeck.deb ${e.file.browser_download_url} && echo '${e.file.sha()}  /tmp/swapdeck.deb' | sha256sum -c && sudo apt install /tmp/swapdeck.deb"
+}
+
+/// What a restart would cut off, or nothing.
+pub fn Deck.restart_hold(d: Deck) -> str {
+    if !d.library.moves.is_empty() || d.builds.haul is .Some(_) { return "Waiting for the download to finish" }
+    if d.conf.saving { return "Waiting for the settings to be saved" }
+    if d.conf.is_open() && d.conf.draft != d.conf.text { return "Save or undo the changes in Set up first" }
+    ""
+}
+
+pub fn on_update(mut d: Deck, move msg: UpdateMsg) {
+    match move msg {
+        .Check => d.update.look(d.now)
+        .Auto => {
+            d.update.auto = !d.update.auto
+            d.update.auto_changed = true
+        }
+        .Get => {
+            let .Offered(e) = d.update.stage else { return }
+            if !d.update.can { return }
+            d.update.fault = ""
+            d.update.get = .Some(e.clone())
+            d.update.stage = .Loading { edition: e.clone(), got: 0, step: .Loading }
+        }
+        .Stop => d.update.stop = true
+        .Restart => if d.update.stage is .Ready { .. } && d.restart_hold() == "" {
+            d.update.fault = ""
+            d.update.swap = true
+        }
+        .Copy => {
+            let .Offered(e) = d.update.stage else { return }
+            d.connect.clip = e.command()
+            d.update.copied = true
+        }
+    }
+}
+
+/// Asks GitHub, unless something is under way.
+priv fn Update.look(mut u: Update, now: u64) {
+    match u.stage {
+        .Unasked | .Newest | .Offered(_) | .Failed(_) => {}
+        _ => return
+    }
+    u.asked_at = now
+    u.fault = ""
+    u.copied = false
+    u.ask = true
+    u.stage = .Asking
+}
+
+/// Asks by itself at the start and once a day, when the person wants that.
+pub fn Update.look_daily(mut u: Update, now: u64) {
+    if !u.auto || u.asked_at != 0 && now - std.num.min(u.asked_at, now) < DAY_NS { return }
+    u.look(now)
+}
+
+pub enum UpdateNews {
+    Found(Updating)
+    Moving { got: u64, step: HaulStep }
+    /// The new program is ready to take over.
+    Fetched(str)
+    /// A stop has no reason.
+    Stopped(str)
+}
+
+pub fn hear_update(mut u: Update, move news: UpdateNews) {
+    match move news {
+        .Found(s) => u.stage = s
+        .Moving { got, step } => if u.stage is .Loading { edition, .. } { u.stage = .Loading { edition: edition.clone(), got, step } }
+        .Fetched(program) => if u.stage is .Loading { edition, .. } { u.stage = .Ready { edition: edition.clone(), program } }
+        .Stopped(why) => if u.stage is .Loading { edition, .. } { u.stage = .Offered(edition.clone()); u.fault = why }
+    }
+}
+
+// What the page says.
+
+pub fn Update.text(u: Update) -> str {
+    match u.stage {
+        .Unasked => ""
+        .Asking => "Asking GitHub."
+        .Newest => "This is the newest version."
+        .Offered(e) => "Version ${e.version} is out, from ${e.day} (${size_text(e.file.size)})."
+        .Loading { edition, got, step } => match step {
+            .Checking => "Checking that ${edition.version} arrived intact."
+            .Unpacking => "Trying ${edition.version}."
+            .Retrying => "The connection broke off. Trying again."
+            .Loading => "Downloading ${edition.version}: ${size_text(got)} of ${size_text(edition.file.size)}."
+        }
+        .Ready { edition, .. } => "Version ${edition.version} is ready. It starts when you restart swapdeck."
+        .Leaving => "Restarting."
+        .Failed(why) => "$why."
+    }
+}
+
+/// The button at the bottom left of every page: its words, whether it can be pressed, and what it does.
+/// Nothing while there is no update.
+pub fn Deck.update_button(d: Deck) -> Option<(str, bool, Msg)> {
+    match d.update.stage {
+        .Offered(e) => .Some(if d.update.can { ("Update to ${e.version}", true, Msg.Update(.Get)) } else { ("${e.version} is out", true, Msg.Open(.Settings)) })
+        .Loading { edition, got, .. } => .Some(("Downloading ${got * 100 / std.num.max(edition.file.size, 1)}%", false, Msg.Open(.Settings)))
+        .Ready { .. } => .Some(("Restart to update", d.restart_hold() == "", Msg.Update(.Restart)))
+        .Leaving => .Some(("Restarting", false, Msg.Open(.Settings)))
+        _ => .None
+    }
+}
+
+// The work.
+
+pub enum UpdateJob { Check, Get(Edition) }
+
+/// The task that does the work, and how the window reaches it.
+pub struct Updater { jobs: std.sync.Channel<UpdateJob>, stops: std.sync.Channel<bool>, news: std.sync.Channel<UpdateNews> }
+
+pub fn Updater.new() -> Updater { Updater { jobs: std.sync.Channel.new<UpdateJob>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<UpdateNews>(0) } }
+
+pub fn Updater.close(p: Updater) { p.jobs.close(); p.stops.close(); p.news.close() }
+
+pub fn Updater.release(move p: Updater) {
+    let Updater { jobs, stops, news } = move p
+    jobs.release(); stops.release(); news.release()
+}
+
+/// Sends what the window asked for and takes in what came back. True when there was any.
+pub fn Updater.turn(p: Updater, mut u: Update) -> bool {
+    if u.ask { u.ask = false; let _ = p.jobs.try_send(.Check) }
+    if u.stop { u.stop = false; let _ = p.stops.try_send(true) }
+    if std.mem.take(mut u.get) is .Some(e) { let _ = p.jobs.try_send(.Get(e)) }
+    let any = false
+    while p.news.try_recv() is .Ok(n) { hear_update(mut u, n); any = true }
+    any
+}
+
+/// Checks and fetches, one after the other, until the channel closes. `exe` is this program's path.
+pub fn update_work(site: Site, tar: str, exe: str, jobs: std.sync.Channel<UpdateJob>, stops: std.sync.Channel<bool>, news: std.sync.Channel<UpdateNews>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    // The window that started this one may take a moment to end.
+    if !sweep(exe) {
+        std.tasks.sleep(std.time.nanos(3_000_000_000)) catch { _ => return }
+        let _ = sweep(exe)
+    }
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let said: UpdateNews = match job {
+            .Check => .Found(ask_editions(site))
+            .Get(e) => {
+                // A stop left over from the last one isn't about this one.
+                while stops.try_recv() is .Ok(_) {}
+                let program = ""
+                match fetch_edition(site, tar, exe, e, mut program, |got, step| {
+                    let _ = news.try_send(.Moving { got, step })
+                    stops.try_recv() is .Ok(_)
+                }) {
+                    .Whole => .Fetched(program)
+                    .Stopped => .Stopped("")
+                    .Failed(why) => .Stopped(why)
+                }
+            }
+        }
+        if news.send(move said) is .Err(_) { return }
+    }
+}
+
+priv fn ask_editions(site: Site) -> Updating needs { std.sys.Process } {
+    try {
+        let list = parse_releases(std.text.from_utf8_lossy(fetch_bytes(site, "${site.base}$EDITIONS_PATH", "", REPLY_MAX)?))?
+        if edition_after(list, VERSION, on_windows()) is .Some(e) { .Offered(e) } else { .Newest }
+    } catch {
+        NoAnswer { why } => .Failed(why)
+        std.json.Bad { .. } => .Failed("GitHub's answer didn't make sense")
+    }
+}
+
+/// The folder an update waits in, beside the program so that it can be moved into place in one step.
+priv const WAITING: str = "swapdeck-update"
+
+/// Fetches `e` beside `exe`, checks it against GitHub's SHA-256, unpacks it and has it say its version.
+/// `program` gets where it is. `tell` answers true to stop.
+pub fn fetch_edition(site: Site, tar: str, exe: str, e: Edition, mut program: str, tell: |u64, HaulStep| -> bool) -> Fetched
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+{
+    let home = folder_of(exe)
+    if home == "" { return .Failed("swapdeck can't tell where its own program is") }
+    let dir = "$home/$WAITING"
+    let place = "$dir/${e.file.name}"
+    let open = "$dir/unpacked"
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return .Failed("swapdeck can't write to its own folder, $home. Download the update by hand") }
+    try {
+        // What an older update left.
+        for x in entries(dir) { if x.kind is .File && x.name.starts_with("swapdeck-") && x.name != e.file.name && x.name != "${e.file.name}.part" { std.sys.Fs.remove("$dir/${x.name}")? } }
+        // Named by an earlier try. It is checked once more, as it has been lying here.
+        if std.sys.Fs.exists(place)? { std.sys.Fs.rename(place, "$place.part")? }
+        let end = fetch_file(site, e.file.browser_download_url, place, e.file.size, e.file.sha(), |got, _, step| tell(got, match step { .Retrying => .Retrying, .Checking => .Checking, _ => .Loading }))
+        if !(end is .Whole) { return end }
+        let _ = tell(e.file.size, .Unpacking)
+        if std.sys.Fs.exists(open)? { std.sys.Fs.remove_tree(open)? }
+        std.sys.Fs.make_dir_all(open)?
+        if !unpack(tar, place, open) { return .Failed("Can't unpack the update. The disk may be full") }
+        let new = "$open/${program_file()}"
+        if !std.sys.Fs.exists(new)? { return .Failed("There is no swapdeck in ${e.file.name}") }
+        // One that can't start, or is another version, never takes over.
+        if says(new, "--version") != "swapdeck ${e.version}" { return .Failed("The new version doesn't start on this computer, so nothing was changed") }
+        program = new
+        .Whole
+    } catch { std.sys.IoError { path, .. } => .Failed("Can't write to $path") }
+}
+
+priv fn program_file() -> str { if on_windows() { "swapdeck.exe" } else { "swapdeck" } }
+
+/// What a program prints with `arg`, or nothing when it fails or takes over 15 seconds.
+priv fn says(program: str, arg: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(program)
+    std.sys.arg(mut c, arg)
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => return "" }
+    let from = std.sys.Clock.now()
+    let got = std.bytes.Bytes.new()
+    loop {
+        if std.tasks.scope_cancelled() || got.len() > 4_096 || std.sys.Clock.now() - from > 15_000_000_000 { child.abort(); return "" }
+        let n = child.read_stdout_within(mut got, STEP_NS) catch { std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut { continue }
+            child.abort()
+            return ""
+        } }
+        if n == 0 { break }
+    }
+    let out = child.close() catch { std.sys.IoError { .. } => return "" }
+    if code_of(out.status) != 0 { return "" }
+    std.text.from_utf8_lossy(got.view_of()).trim().clone()
+}
+
+/// Where the old program goes. A `swapdeck gpu` that still runs can hold on to the first of these.
+priv fn aside(exe: str, n: u64) -> str { if n == 0 { "$exe.old" } else { "$exe.old$n" } }
+priv const ASIDES: u64 = 9
+
+/// Puts `new` in the place of `exe`, which may be running, and says why not when it can't. Then
+/// `exe` is as it was.
+pub fn take_over(exe: str, new: str) -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(new) catch { std.sys.IoError { .. } => false }) { return "The update is gone from $new. Check for it again" }
+    let _ = sweep(exe)
+    for n in 0..ASIDES {
+        let old = aside(exe, n)
+        if std.sys.Fs.exists(old) catch { std.sys.IoError { .. } => true } { continue }
+        std.sys.Fs.rename(exe, old) catch { std.sys.IoError { .. } => return "swapdeck can't replace its own program, $exe. Download the update by hand" }
+        let fine = try { std.sys.Fs.rename(new, exe)?; true } catch { std.sys.IoError { .. } => false }
+        if !fine {
+            std.sys.Fs.rename(old, exe) catch { std.sys.IoError { .. } => return "The update failed halfway. Rename $old back to ${last_part(exe)}" }
+            return "swapdeck can't put the update in place. Nothing was changed"
+        }
+        // The rest of the download. What can't be deleted now does no harm.
+        std.sys.Fs.remove_tree("${folder_of(exe)}/$WAITING") catch { std.sys.IoError { .. } => {} }
+        return ""
+    }
+    "Older versions of swapdeck are still running. Close them and try again"
+}
+
+/// Deletes the programs that updates replaced. False when one is still running.
+pub fn sweep(exe: str) -> bool needs { std.sys.Fs } {
+    let clean = true
+    for n in 0..ASIDES {
+        let old = aside(exe, n)
+        if !(std.sys.Fs.exists(old) catch { std.sys.IoError { .. } => false }) { continue }
+        std.sys.Fs.remove(old) catch { std.sys.IoError { .. } => clean = false }
+    }
+    clean
+}
+
+/// Carries out a restart, a step each turn of the window's loop. True means the new swapdeck is up and
+/// this window should close.
+pub fn Deck.move_over(mut d: Deck, exe: str, dir: str) -> bool needs { Strip, std.sys.Fs } {
+    if d.update.swap {
+        d.update.swap = false
+        let .Ready { edition, program } = d.update.stage else { return false }
+        let why = take_over(exe, program)
+        if why != "" { d.update.stage = .Offered(edition.clone()); d.update.fault = why.clone(); d.fault = why; return false }
+        d.update.stage = .Leaving
+        d.update.left_at = d.now
+        d.update.bounce = Strip.alive() != 0
+        if d.update.bounce { let _ = Strip.stop() }
+        return false
+    }
+    if !(d.update.stage is .Leaving) || d.update.left_at == 0 { return false }
+    if d.update.bounce {
+        // Its last act is to write down that it is off. Only then can the new one say that it is on. If it
+        // stays, it is asking about a pause that would never end, and goes on as the old version.
+        let gone = Strip.alive() == 0 && !load_place(dir).on
+        if !gone && d.now - d.update.left_at < 5_000_000_000 { return false }
+        if gone { let _ = Strip.start() }
+    }
+    d.update.left_at = 0
+    if Strip.again() != 0 { return true }
+    d.fault = "swapdeck is updated but couldn't restart itself. Close it and open it again"
+    false
+}

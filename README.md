@@ -143,8 +143,9 @@ swapdeck uses one of those tools, `config__get_config`, for one thing: showing t
 - The overlay's "GB in RAM" is what an engine keeps in the computer's memory once the card is full. It can't see engines that run as `python`.
 - The overlay has been tried only on an NVIDIA card. It can't show over a game in exclusive full screen.
 - llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, add its SSH address to change its settings and models from here. Without SSH, Models shows its settings to look at only. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
-- Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds, unless you turn on "Check when I open Models". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
+- Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds or updates, unless you turn on "Check when I open Models" or "Check for updates by itself". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
+- **Settings** can check for a newer swapdeck, when you press the button or, if you turn that on, at the start and once a day. On Windows, Update downloads it from this repository's releases, checks it against GitHub's SHA-256 and tries that it starts, and Restart to update puts it in place of `swapdeck.exe`, and brings the overlay back too. Only the program is replaced, not the other files from the zip. The old one stays as `swapdeck.exe.old` until the next start. The program isn't signed, so that check covers what GitHub serves, not who built it. On Linux it gives you the install command.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.
 - Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
 - llama-swap needs a restart to read a changed config file, unless it was started with `-watch-config`. Then it reloads at once, which unloads every model and cuts off running answers.
@@ -209,6 +210,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `linux/deb.sh` | makes the Linux `.deb` from a release's `tar.gz` |
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
+| `src/app/update.blood` | updating swapdeck itself |
 
 ## Schedulers: help wanted
 
