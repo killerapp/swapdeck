@@ -74,7 +74,35 @@ jobs:
           $zip = "swapdeck-$version-windows-x64.zip"
           Compress-Archive pack\* $zip
           "$((Get-FileHash $zip).Hash.ToLower())  $zip" | Out-File -Encoding ascii "$zip.sha256"
+          "VERSION=$version" >> $env:GITHUB_ENV
           Get-ChildItem pack -Recurse -File | Select-Object Length, FullName
+      # The same files as the zip, installed for one person with a Start menu entry and an uninstaller.
+      - name: Make the installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE) { throw "Couldn't install Inno Setup" }
+          }
+          & $iscc /Qp "/DVersion=$env:VERSION" win\swapdeck.iss
+          if ($LASTEXITCODE) { throw "Inno Setup couldn't make the installer" }
+          $setup = "swapdeck-$env:VERSION-windows-x64-setup.exe"
+          "$((Get-FileHash $setup).Hash.ToLower())  $setup" | Out-File -Encoding ascii "$setup.sha256"
+      - name: Install it and take it off again
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = "$env:LOCALAPPDATA\Programs\swapdeck"
+          $link = "$([Environment]::GetFolderPath('Programs'))\swapdeck.lnk"
+          $p = Start-Process ".\swapdeck-$env:VERSION-windows-x64-setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "The installer ended with $($p.ExitCode)" }
+          if ((& "$app\swapdeck.exe" --version) -ne "swapdeck $env:VERSION") { throw "The installed program doesn't answer" }
+          if (-not (Test-Path $link)) { throw "There is no Start menu shortcut" }
+          $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "The uninstaller ended with $($p.ExitCode)" }
+          # The uninstaller goes on in a copy of itself for a moment.
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app\swapdeck.exe"); $i++) { Start-Sleep 1 }
+          if ((Test-Path "$app\swapdeck.exe") -or (Test-Path $link)) { throw "Uninstalling left the program or its shortcut" }
       # From the pull requests' "Release note" parts, see release-notes.sh. Run by hand, this shows what the next
       # release would say. A problem here never stops a release: the notes are then written by hand.
       - name: Write the release notes
@@ -105,7 +133,7 @@ jobs:
           elif [ -s notes.md ] && [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body | tr -d '[:space:]')" ]; then
             gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
           fi
-          gh release upload "$GITHUB_REF_NAME" swapdeck-*.zip* --clobber
+          gh release upload "$GITHUB_REF_NAME" swapdeck-*.zip* swapdeck-*-setup.exe* --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -116,5 +144,7 @@ jobs:
         continue-on-error: true
         with:
           name: swapdeck
-          path: swapdeck-*.zip*
+          path: |
+            swapdeck-*.zip*
+            swapdeck-*-setup.exe*
           retention-days: 3

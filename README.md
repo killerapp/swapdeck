@@ -207,6 +207,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 | `src/gpu/gpu.blood`, `src/gpu/gpu_book.blood`, `src/gpu/gpu_outside.blood`, `src/gpu/gpu_command.blood` | `swapdeck gpu`: the rules, the files, who else is on the card, the commands |
 | `src/overlay/overlay.blood`, `win/overlay.c` | the Windows overlay |
 | `win/icon.ps1`, `win/swapdeck.ico` | the program's icon |
+| `win/swapdeck.iss` | the Windows installer |
 | `linux/deb.sh` | makes the Linux `.deb` from a release's `tar.gz` |
 | `src/app/view.blood` | the window |
 | `src/app/main.blood` | settings, command line, and the loop joining them |
@@ -215,7 +216,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 ### Releases
 
 1. Every pull request has a **Release note**: a sentence or two for the people who use swapdeck, or "none".
-2. Set `VERSION` in `src/app/main.blood` and push a tag such as `v0.15.0`. The [workflow](.github/workflows/windows.yml) builds the zip and makes a draft release with notes from those sentences, and from the title where there is no sentence.
+2. Set `VERSION` in `src/app/main.blood` and push a tag such as `v0.15.0`. The [workflow](.github/workflows/windows.yml) builds the zip and the Windows installer and makes a draft release with notes from those sentences, and from the title where there is no sentence.
 3. Read the draft, change what you like and publish it. Nobody is offered the update before that. The app shows what is above "All changes" under What's new.
 
 With an `ANTHROPIC_API_KEY` secret in the repository, Claude first shortens the notes to a few lines. Without one, or if that fails, they are used as they are. `bash .github/release-notes.sh v0.15.0 main` shows the notes a release would get now.
