@@ -2,6 +2,8 @@
 
 `swapdeck gpu` lets renders, model servers, simulations and tests take turns on one card, or share it when they fit together. It is an early version: try it in a folder of its own first.
 
+More about swapdeck: the [README](../README.md) and the [website](https://killerapp.github.io/swapdeck/).
+
 ```
 swapdeck gpu init --memory 24564
 swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 --expected 20m -- python render.py
