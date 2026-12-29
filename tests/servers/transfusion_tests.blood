@@ -1,0 +1,113 @@
+namespace swapdeck
+
+// Cut down from what transfusion's first release (f3746a0) answered.
+priv const TF_STATUS: str = r#"{"schema_version":1,"service":"transfusion","uptime_secs":3,"hold_active":false,"event_seq":6,"totals":{"requests_total":1},"memory":{"source":"nvidia-smi","total_mib":24576,"live_used_mib":2048},"desired_models":[],"loaded_models":[],"models":[{"id":"a","actual":"ready","unlisted":false,"active_requests":2,"vram_mib":14000},{"id":"nomic/embed","actual":"cold","unlisted":false,"active_requests":0},{"id":"hidden one","actual":"starting","unlisted":true,"active_requests":0}],"recent_evictions":[]}"#
+
+priv const TF_ANALYTICS: str = r#"{"schema_version":1,"totals":{},"per_model":[],"recent_requests":[{"seq":1,"at_uptime_ms":3916,"model_id":"a","requested_model":"a","client_protocol":"openai","backend_protocol":"openai","translated":false,"stream":true,"status":200,"duration_ms":700,"ttft_ms":200,"prompt_tokens":21,"completion_tokens":50,"tok_per_sec":71.4},{"seq":2,"at_uptime_ms":9000,"model_id":"a","client_protocol":"anthropic","stream":false,"status":503,"duration_ms":0,"ttft_ms":0,"prompt_tokens":0,"completion_tokens":0,"tok_per_sec":0.0,"error_kind":"load_hold"}]}"#
+
+priv fn looked() -> Snapshot { parse_status(TF_STATUS, 1_000_000) catch { _ => Snapshot {} } }
+
+priv fn on_transfusion() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.transfusion = true
+    d.wall = 2_000_000_000
+    hear(mut d, .Up)
+    hear(mut d, .Snapshot(looked()))
+    d
+}
+
+test "reads transfusion's status" {
+    let s = looked()
+    assert s.models.len() == 3 && s.models[0].state == "ready" && s.models[1].state == "stopped" && s.models[2].state == "starting"
+    assert s.flights.len() == 2 && s.flights[0].model == "a" && s.flights[0].id != s.flights[1].id
+    assert s.gauges.used.len() == 1 && s.gauges.used[0].value == 2_147_483_648.0
+}
+
+test "a budget from the settings isn't a reading of the card" {
+    let s = parse_status(TF_STATUS.replace("nvidia-smi", "static"), 1) catch { _ => { assert false; return } }
+    assert s.gauges.used.is_empty() && s.gauges.total.is_empty()
+}
+
+test "something else at the address isn't taken for transfusion" {
+    let other = try { let _ = parse_status(r#"{"status":"ok"}"#, 1)?; false } catch { _ => true }
+    assert other
+}
+
+test "reads transfusion's requests, newest first" {
+    let rows = parse_requests(TF_ANALYTICS, 1_800_000_000_000) catch { _ => { assert false; return } }
+    assert rows.len() == 2 && rows[0].id == 2 && rows[1].id == 1
+    assert rows[0].req_path == "/v1/messages" && rows[0].error_msg == "load_hold" && rows[0].resp_status_code == 503
+    assert rows[1].tokens.prompt_ms == 200 && rows[1].tokens.decode_ms == 500 && rows[1].tokens.tokens_per_second == 100.0
+    assert seconds_of(rows[1].timestamp) == 1_800_000_003
+}
+
+test "a whole answer's prompt time stays unknown" {
+    let rows = parse_requests(TF_ANALYTICS.replace("\"stream\":true", "\"stream\":false"), 0) catch { _ => { assert false; return } }
+    assert rows[1].tokens.prompt_ms == -1 && rows[1].tokens.tokens_per_second == 71.4
+}
+
+test "only loading and unloading are asked of transfusion" {
+    let d = on_transfusion()
+    assert d.out.is_empty()
+    on(mut d, .Pause)
+    on(mut d, .Open(.Analytics))
+    on(mut d, .Chart(.Time))
+    tick(mut d)
+    assert d.out.is_empty()
+    on(mut d, .Load("nomic/embed"))
+    assert d.out == [.Load("nomic/embed")]
+}
+
+test "unloading a busy model on transfusion says to force it" {
+    let d = on_transfusion()
+    on(mut d, .Unload("a"))
+    assert d.ask is .Some(_)
+    on(mut d, .Yes)
+    assert d.out == [.ForceUnload("a")]
+    d.out = []
+    on(mut d, .Unload("nomic/embed"))
+    assert d.out == [.Unload("nomic/embed")]
+}
+
+test "analytics come from transfusion's requests" {
+    let d = on_transfusion()
+    let rows = parse_requests(TF_ANALYTICS, (d.wall - 100) * 1_000) catch { _ => { assert false; return } }
+    hear(mut d, .Rows(rows.clone()))
+    let .Some(u) = d.usage else { assert false; return }
+    assert total(u.buckets).requests == 2 && d.unsaved.is_empty()
+    // Only the streamed one says how long reading its prompt took.
+    assert total(u.buckets).read_speed() == 105.0
+    // The same two again, their start worked out a second later.
+    let again = parse_requests(TF_ANALYTICS, (d.wall - 99) * 1_000) catch { _ => { assert false; return } }
+    hear(mut d, .Rows(again))
+    assert d.saved.len() == 2
+    on(mut d, .Chart(.Time))
+    assert d.saved.len() == 2
+}
+
+test "a model up is one that answered, even with an error of its own" {
+    assert !load_failed(200, "{}")
+    assert !load_failed(400, r#"{"error":{"code":400,"type":"invalid_request_error","message":"no chat here"}}"#)
+    assert load_failed(503, r#"{"error":{"type":"insufficient_vram","message":"no room"}}"#)
+    assert load_failed(404, r#"{"error":{"type":"not_found_error","message":"unknown model: x"}}"#)
+    assert load_failed(401, "")
+}
+
+test "only names an address can carry are unloaded" {
+    assert fits_address("nomic/embed") && fits_address("qwen3:8b")
+    assert !fits_address("hidden one") && !fits_address("a?b") && !fits_address("a\r\nb") && !fits_address("")
+}
+
+test "the kind of server is kept, and changing it connects again" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.servers = [Server {}]
+    let s = d.current()
+    assert !s.transfusion
+    s.transfusion = true
+    d.save_server(0, move s)
+    assert d.transfusion && d.redial && !d.manages() && d.current().transfusion
+    let saved = read_settings_text(std.json.encode(settings_of(d)))
+    assert saved.now().transfusion
+    let old = read_settings_text(r#"{"servers":[{"url":"http://127.0.0.1:8080"}]}"#)
+    assert !old.now().transfusion
+}

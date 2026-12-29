@@ -165,7 +165,7 @@ priv fn swap_text(d: Deck, side: Side) -> str {
         let paused = if d.pause.all { "$QUIET, llama-swap is paused${side.hold.left(d)}" } else { "$QUIET  outside llama-swap" }
         return "$GREEN_DOT$STRONG$other$paused"
     }
-    if d.link is .Down { denied, .. } { return if denied { "$AMBER_DOT${AMBER}API key refused" } else { "$GREY_DOT${QUIET}llama-swap is off" } }
+    if d.link is .Down { denied, .. } { return if denied { "$AMBER_DOT${AMBER}API key refused" } else { "$GREY_DOT$QUIET${d.product()} is off" } }
     if !d.is_live() { return "$GREY_DOT${QUIET}Connecting" }
     if d.fault != "" { return "$AMBER_DOT$AMBER${short(plain(d.fault[0..std.text.find(d.fault, ": ") catch { _ => d.fault.len() }]))}" }
     if d.pause.all { return paused_text(side.hold, d) }
@@ -250,9 +250,12 @@ pub enum Pick { Nothing, Do(Msg), PauseFor(i64), Cards }
 pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
     let out: Vec<(str, Pick)> = []
     if d.fault != "" { out.push(("!${plain(d.fault)}", .Nothing)) }
-    if d.link is .Down { .. } { out.push(("!llama-swap can't be reached", .Nothing)) }
-    if d.is_live() && d.pause_known {
-        if d.is_busy(.Pause) { out.push(("!Pausing", .Nothing)) }
+    if d.link is .Down { .. } { out.push(("!${d.product()} can't be reached", .Nothing)) }
+    // transfusion has no pause, so there is never word of one.
+    if d.is_live() && (d.pause_known || d.transfusion) {
+        if d.transfusion {
+            if d.loads_held { out.push(("!A hold file is stopping new models from loading", .Nothing)) }
+        } else if d.is_busy(.Pause) { out.push(("!Pausing", .Nothing)) }
         else if d.is_busy(.Resume) { out.push(("!Resuming", .Nothing)) }
         else if d.pause.all {
             out.push(("Resume", .Do(.Resume)))
@@ -301,7 +304,7 @@ pub fn run_overlay(dir: str) -> u8
     loop {
         let s = load_settings(dir).now()
         let (key, _) = read_key(s.key_file)
-        if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), mut p, dir) { break }
+        if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path(), ssh: s.ssh != "", transfusion: s.transfusion }, s.tunnel(ssh_path()), mut p, dir) { break }
     }
     p.on = false
     save_place(dir, p)
@@ -319,9 +322,9 @@ priv fn overlay_session(s: Server, to: Target, way: Tunnel, mut p: Place, dir: s
     let door = std.sync.Atomic.new(0u64)
     let again = scope {
         let line = fork { if to.ssh { keep_ssh(way, door, files, news) } }
-        let states = fork { follow(to, door, "/api/events", true, news) }
+        let states = fork { if to.transfusion { follow_transfusion(to, door, news) } else { follow(to, door, "/api/events", true, news) } }
         // It tells when something else asks for the pause too.
-        let logs = fork { follow(to, door, "/api/events/logs?stream=proxy", false, news) }
+        let logs = fork { if !to.transfusion { follow(to, door, "/api/events/logs?stream=proxy", false, news) } }
         let a = fork { work(to, door, jobs, news) }
         let again = overlay_loop(s, jobs, news, mut p, dir)
         jobs.close()
@@ -343,6 +346,7 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
     let r: [i32; 5] = [-1, -1, -1, -1, -1]
     d.me = "The overlay"
     d.ssh = s.ssh.clone()
+    d.transfusion = s.transfusion
     if d.ssh != "" { d.reach = .Opening }
     d.skim = true
     d.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
@@ -439,7 +443,7 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
         if d.now - checked >= CHECK_NS {
             checked = d.now
             let now = load_settings(dir).now()
-            if now.place() != s.place() || now.key_file != s.key_file {
+            if now.place() != s.place() || now.transfusion != s.transfusion || now.key_file != s.key_file {
                 if asking { Strip.unask() }
                 return true
             }

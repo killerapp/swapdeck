@@ -115,10 +115,10 @@ pub fn connect_notes(d: Deck) -> Vec<str> {
     // The other two read the key by themselves.
     let reads = d.connect.guide == .ClaudeCode || d.connect.guide == .Python
     if d.key_file == "" {
-        out.push(if reads { "swapdeck has no key file. If llama-swap wants a key, put it in place of none." } else { "Key: swapdeck has no key file. If llama-swap wants no key either, any text will do." })
+        out.push(if reads { "swapdeck has no key file. If ${d.product()} wants a key, put it in place of none." } else { "Key: swapdeck has no key file. If ${d.product()} wants no key either, any text will do." })
     } else if !reads { out.push("Key: the text inside ${d.key_file}") }
     if d.ssh != "" { out.push("This is for programs on ${d.current().title()}. From here the address leads to this computer.") }
-    else if is_local(d.url) && d.connect.guide != .OpenWebUi { out.push("This address works only on the computer llama-swap runs on.") }
+    else if is_local(d.url) && d.connect.guide != .OpenWebUi { out.push("This address works only on the computer ${d.product()} runs on.") }
     out
 }
 

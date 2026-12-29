@@ -98,6 +98,10 @@ pub struct Deck {
     pub ssh: str = ""
     pub reach: Reach = .Direct
     pub url: str = ""
+    /// The server is transfusion, not llama-swap.
+    pub transfusion: bool = false
+    /// transfusion's hold file is stopping models from loading.
+    pub loads_held: bool = false
     pub key_file: str = ""
     /// This computer's name, and whether llama-swap runs on it. Only then are its files here.
     pub computer: str = ""
@@ -213,6 +217,7 @@ pub fn Deck.reset(mut d: Deck) {
     d.timed_from = 0; d.timed = false
     d.engines = []; d.models = []; d.hidden = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
     d.pause = Pause {}
+    d.loads_held = false
     d.paused_here = false
     d.paused_models_here = []
     d.pauses = []
@@ -236,6 +241,12 @@ pub fn Deck.reset(mut d: Deck) {
 
 pub fn Deck.is_live(d: Deck) -> bool { d.link is .Live }
 
+/// What the server in use is called.
+pub fn Deck.product(d: Deck) -> str { if d.transfusion { "transfusion" } else { "llama-swap" } }
+
+/// transfusion only loads and unloads; the rest of what swapdeck asks is llama-swap's.
+priv fn Deck.can_ask(d: Deck, job: Job) -> bool { !d.transfusion || job is .Load(_) || job is .Unload(_) || job is .ForceUnload(_) }
+
 /// Requests llama-swap is working on for `model`, or for every model when it is empty.
 pub fn Deck.flying(d: Deck, model: str) -> u64 {
     let n: u64 = 0
@@ -248,6 +259,7 @@ pub fn Deck.is_paused(d: Deck, model: str) -> bool { d.pause.all || d.pause.mode
 pub fn Deck.is_busy(d: Deck, job: Job) -> bool { d.busy.contains(job) }
 
 fn Deck.send(mut d: Deck, move job: Job) {
+    if !d.can_ask(job) { return }
     if job.is_fetch() {
         if d.out.contains(job) { return }
     } else {
@@ -307,7 +319,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
                 title: "Unload $id?"
                 body: "${plural(n, "request is", "requests are")} still running on it and will be cut off."
                 verb: "Unload"
-                step: .Ask(.Unload(id))
+                step: .Ask(if d.transfusion { .ForceUnload(id) } else { .Unload(id) })
             })
         }
         .Cancel(id) => d.send(.Cancel(id))
@@ -459,6 +471,7 @@ pub fn hear(mut d: Deck, move news: News) {
             d.hidden = []
             d.flights = []
             d.pause = Pause {}
+            d.loads_held = false
             d.paused_here = false
             d.paused_models_here = []
             d.pauses = []
@@ -470,6 +483,16 @@ pub fn hear(mut d: Deck, move news: News) {
             d.logs = []
             d.held = []
             d.ask = .None
+        }
+        .Snapshot(s) => {
+            // A config can leave a model off its list. It still matters while it holds the card.
+            d.models = s.models.filter { x => !x.unlisted || x.is_up() }
+            d.hidden = s.models.filter { x => x.unlisted && !x.is_up() }
+            d.models_at = d.now
+            d.flights = s.flights.clone()
+            d.flights_at = d.now
+            d.loads_held = s.held
+            add_gauges(mut d.gauges, s.gauges.clone())
         }
         .Told(e) => match move e {
             .Models(m) => {
@@ -513,7 +536,10 @@ pub fn hear(mut d: Deck, move news: News) {
         .Settings(r) => d.remote = r
         .Version(v) => d.version = v
         .Rows(r) => {
-            if d.keep || d.is_timing() && d.timed {
+            if d.transfusion {
+                let _ = d.remember(r)
+                d.ask_usage()
+            } else if d.keep || d.is_timing() && d.timed {
                 // When none of a full page is known, there may be more behind it.
                 let gap = d.remember(r) == r.len() && r.len() >= 100
                 if gap { d.catch_up() }
@@ -568,7 +594,8 @@ pub fn Job.deed(job: Job) -> str {
 priv fn Deck.ask_usage(mut d: Deck) {
     d.usage_stale = false
     d.usage_at = d.now
-    if d.keep {
+    // transfusion adds nothing up itself, so the rows it hands over are.
+    if d.keep || d.transfusion {
         d.usage = .Some(usage_of(d.saved, d.span, d.only, d.wall, d.zone))
         return
     }

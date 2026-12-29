@@ -1,0 +1,206 @@
+/// Talking to transfusion (github.com/KirinDave/transfusion), a server in llama-swap's style. It takes
+/// the same OpenAI requests but has its own way of telling what it is doing, so this asks every couple
+/// of seconds and puts the answers into the news the window already understands.
+///
+/// It has no pause, no log feed, no way to stop one request, and it doesn't name the app behind one.
+namespace swapdeck
+
+/// How often the status is asked for. transfusion reads the card each time.
+priv const EVERY_NS: u64 = 2_000_000_000
+/// The most finished requests transfusion keeps.
+priv const KEPT: u64 = 128
+
+@derive(std.Json)
+priv struct TfModel { id: str, actual: str = "", unlisted: bool = false, active_requests: u64 = 0 }
+@derive(std.Json)
+priv struct TfMemory { source: str = "", total_mib: u64 = 0, live_used_mib: u64 = 0 }
+@derive(std.Json)
+priv struct TfStatus {
+    service: str = ""
+    uptime_secs: u64 = 0
+    hold_active: bool = false
+    memory: TfMemory = TfMemory {}
+    models: Option<Vec<TfModel>> = .None
+}
+
+@derive(std.Json)
+priv struct TfRequest {
+    seq: u64
+    at_uptime_ms: u64 = 0
+    model_id: str = ""
+    client_protocol: str = ""
+    stream: bool = false
+    status: i64 = 0
+    duration_ms: u64 = 0
+    ttft_ms: u64 = 0
+    prompt_tokens: i64 = 0
+    completion_tokens: i64 = 0
+    tok_per_sec: f64 = 0.0
+    error_kind: str = ""
+}
+@derive(std.Json)
+priv struct TfAnalytics { recent_requests: Option<Vec<TfRequest>> = .None }
+
+/// One look at transfusion.
+pub struct Snapshot {
+    pub models: Vec<Model> = []
+    /// One for each request being answered. transfusion only says how many each model has.
+    pub flights: Vec<Flight> = []
+    pub gauges: Gauges = Gauges {}
+    /// A hold file on its computer is stopping models from loading.
+    pub held: bool = false
+    /// Seconds it has been running.
+    pub uptime: u64 = 0
+}
+
+/// llama-swap's word for a model's state.
+priv fn state_word(actual: str) -> str { if actual == "cold" { "stopped" } else { actual.clone() } }
+
+/// Reads `/v1/transfusion/status`. `now` is this computer's clock in unix ms.
+pub fn parse_status(text: str, now: i64) -> Snapshot fails { std.json.Bad, NoAnswer } {
+    let s = std.json.decode<TfStatus>(text)?
+    if s.service != "transfusion" { fail NoAnswer { why: "That address doesn't answer as transfusion does" } }
+    let out = Snapshot { held: s.hold_active, uptime: s.uptime_secs, gauges: Gauges { id: "gpu0", now } }
+    for m in s.models.clone() ?? [] {
+        out.models.push(Model { id: m.id.clone(), state: state_word(m.actual), unlisted: m.unlisted })
+        for i in 0..m.active_requests { out.flights.push(Flight { id: "${m.id} $i", model: m.id.clone() }) }
+    }
+    // Without a card it can read, its figures are only the budget from its settings.
+    let guessed = s.memory.source.starts_with("static") || s.memory.source.ends_with("fallback")
+    if !guessed && s.memory.total_mib > 0 {
+        out.gauges.used = [Reading { at: now, value: s.memory.live_used_mib.to_f64() * 1_048_576.0 }]
+        out.gauges.total = [Reading { at: now, value: s.memory.total_mib.to_f64() * 1_048_576.0 }]
+    }
+    out
+}
+
+/// Reads `/v1/transfusion/analytics` into llama-swap's rows, newest first. `started` is when
+/// transfusion did, in unix ms, because it times requests from then.
+pub fn parse_requests(text: str, started: i64) -> Vec<Row> fails { std.json.Bad } {
+    let all = std.json.decode<TfAnalytics>(text)?.recent_requests ?? []
+    let out: Vec<Row> = []
+    for back in 0..all.len() {
+        let r = all[all.len() - 1 - back]
+        let t = Tokens { input_tokens: r.prompt_tokens, output_tokens: r.completion_tokens, tokens_per_second: r.tok_per_sec }
+        // Only a streamed answer shows when the prompt had been read.
+        if r.stream && r.ttft_ms > 0 && r.ttft_ms < r.duration_ms {
+            t.prompt_ms = r.ttft_ms.to_i64()
+            t.decode_ms = (r.duration_ms - r.ttft_ms).to_i64()
+            t.tokens_per_second = r.completion_tokens.to_f64() * 1_000.0 / t.decode_ms.to_f64()
+        }
+        let at = started + r.at_uptime_ms.to_i64()
+        out.push(Row {
+            id: r.seq
+            timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: at * 1_000_000 })
+            model: r.model_id.clone()
+            req_path: if r.client_protocol == "anthropic" { "/v1/messages" } else { "/v1/chat/completions" }
+            resp_status_code: r.status
+            tokens: t
+            duration_ms: r.duration_ms
+            error_msg: r.error_kind.clone()
+        })
+    }
+    out
+}
+
+/// transfusion reads a model's name in an address as it is written, without decoding it.
+pub fn fits_address(id: str) -> bool {
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b <= 32 || b >= 127 || b == '?' || b == '#' || b == '%' { return false }
+    }
+    id != ""
+}
+
+@derive(std.Json)
+priv struct Said { role: str, content: str }
+@derive(std.Json)
+priv struct Nudge { model: str, messages: Vec<Said>, max_tokens: u64 }
+
+/// transfusion has no request that only loads, so this asks the model for one token.
+pub fn load_body(id: str) -> str { std.json.encode(Nudge { model: id.clone(), messages: [Said { role: "user", content: "." }], max_tokens: 1 }) }
+
+/// Whether an answer to that request says transfusion didn't load the model. Any other error is the
+/// model's own, which means it is up: one for embeddings has no chat.
+pub fn load_failed(status: u16, body: str) -> bool {
+    if status < 400 { return false }
+    for kind in ["not_found_error", "load_hold", "no_free_port", "insufficient_vram", "config_error", "backend_start_error", "upstream_connect_error", "upstream_write_error", "upstream_eof"] {
+        if body.starts_with("{\"error\":{\"type\":\"$kind\"") { return true }
+    }
+    // Not transfusion's or a model's: something in front of it, such as a proxy asking for a key.
+    status == 401 || status == 403
+}
+
+/// Does what transfusion can of llama-swap's jobs. Nothing else is asked of it.
+priv fn perform_transfusion(to: Target, job: Job) -> News needs { http.Client, std.sys.Process } {
+    let fault = try {
+        match job {
+            .Load(id) => {
+                let r = reach(to, Ask { method: .Post, path: "/v1/chat/completions", headers: ["Content-Type: application/json", "X-Title: swapdeck"], body: load_body(id), total_ms: LOAD_MS })?
+                if !load_failed(r.status, r.body) { return .Done { job: job.clone(), fault: .None } }
+                fault_text(r.status, r.body)
+            }
+            .Unload(id) | .ForceUnload(id) => if !fits_address(id) {
+                "transfusion can't take a name with spaces or special characters in an address"
+            } else {
+                let force = if job is .ForceUnload(_) { "?force=true" } else { "" }
+                let r = reach(to, Ask { method: .Post, path: "/v1/transfusion/unload/$id$force", total_ms: STOP_MS })?
+                if r.is_ok() { return .Done { job: job.clone(), fault: .None } }
+                fault_text(r.status, r.body)
+            }
+            _ => "transfusion can't do that"
+        }
+    } catch {
+        BadKey {} => "The API key has characters that can't be sent"
+        NoAnswer { why } => why
+        e => explain(e)
+    }
+    .Done { job: job.clone(), fault: .Some(fault.replace("llama-swap", "transfusion")) }
+}
+
+/// What one round of asking found.
+priv fn round_of(to: Target, started: i64, wall: i64) -> (Snapshot, Vec<Row>, i64) needs { http.Client, std.sys.Process } fails { http.ClientError, BadKey, NoAnswer, std.json.Bad } {
+    let r = reach(to, Ask { method: .Get, path: "/v1/transfusion/status", total_ms: 10_000 })?
+    if r.status == 401 || r.status == 403 { fail NoAnswer { why: "transfusion refused the API key" } }
+    if !r.is_ok() { fail NoAnswer { why: "That address doesn't answer as transfusion does (${r.status})" } }
+    let seen = parse_status(r.body, wall)?
+    // It tells its age in whole seconds, so keep the first answer's start until it has clearly restarted.
+    let since = wall - seen.uptime.to_i64() * 1_000
+    let start = if started == 0 || since - started > 3_000 || started - since > 3_000 { since } else { std.num.min(started, since) }
+    let a = reach(to, Ask { method: .Get, path: "/v1/transfusion/analytics?limit=$KEPT", total_ms: 10_000 })?
+    let rows = if a.is_ok() { parse_requests(a.body, start)? } else { [] }
+    (seen, rows, start)
+}
+
+/// Asks transfusion how things are until the window closes, in place of llama-swap's event stream.
+pub fn follow_transfusion(way: Target, door: std.sync.Atomic<u64>, news: std.sync.Channel<News>)
+    needs { http.Client, std.sys.Process, std.sys.Clock, std.tasks.Tasks }
+{
+    let started: i64 = 0
+    let up = false
+    while !std.tasks.scope_cancelled() {
+        let .Some(to) = way.through(door) else {
+            std.tasks.sleep(std.time.nanos(200_000_000)) catch { _ => return }
+            continue
+        }
+        let fault: str = try {
+            let (seen, rows, start) = round_of(to, started, std.sys.Clock.wall().ns / 1_000_000)?
+            started = start
+            if !up && news.send(.Up) is .Err(_) { return }
+            up = true
+            if news.send(.Snapshot(move seen)) is .Err(_) { return }
+            if news.send(.Rows(move rows)) is .Err(_) { return }
+            ""
+        } catch {
+            BadKey {} => "The API key has characters that can't be sent"
+            NoAnswer { why } => why
+            std.json.Bad { .. } => "transfusion's answer didn't make sense"
+            e => explain(e).replace("llama-swap", "transfusion")
+        }
+        if fault != "" && !std.tasks.scope_cancelled() {
+            up = false
+            if news.send(.Down { why: fault.clone(), denied: fault.ends_with("API key") }) is .Err(_) { return }
+        }
+        std.tasks.sleep(std.time.nanos(EVERY_NS)) catch { _ => return }
+    }
+}

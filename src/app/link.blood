@@ -5,18 +5,18 @@ namespace swapdeck
 /// Where llama-swap is. The key is only ever sent to `url`; it is not saved or shown. `tool` is the curl
 /// that `https://` addresses go through. With `ssh`, `url` is its address over there, and requests go to the
 /// port here that ssh carries there.
-pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl", pub ssh: bool = false }
+pub struct Target { pub url: str, pub key: str = "", pub tool: str = "curl", pub ssh: bool = false, pub transfusion: bool = false }
 
 /// The way in while there is one. `door` is the port `keep_ssh` holds open, or 0.
 pub fn Target.through(to: Target, door: std.sync.Atomic<u64>) -> Option<Target> {
-    if !to.ssh { return .Some(Target { url: to.url.clone(), key: to.key.clone(), tool: to.tool.clone() }) }
+    if !to.ssh { return .Some(Target { url: to.url.clone(), key: to.key.clone(), tool: to.tool.clone(), transfusion: to.transfusion }) }
     let port = door.load(.Acquire)
     if port == 0 { return .None }
     // Whatever follows the host and port stays.
     let rest = to.url["http://".len()..to.url.len()]
     let at = rest.find("/") catch { std.NotFound { .. } => rest.len() }
     let path = rest[at..rest.len()]
-    .Some(Target { url: "http://127.0.0.1:$port$path", key: to.key.clone(), tool: to.tool.clone() })
+    .Some(Target { url: "http://127.0.0.1:$port$path", key: to.key.clone(), tool: to.tool.clone(), transfusion: to.transfusion })
 }
 
 /// Something to ask of llama-swap.
@@ -24,6 +24,8 @@ pub fn Target.through(to: Target, door: std.sync.Atomic<u64>) -> Option<Target> 
 pub enum Job {
     Load(str)
     Unload(str)
+    /// Unload although requests are running. llama-swap does so anyway; transfusion has to be told.
+    ForceUnload(str)
     Pause
     Resume
     PauseModel(str)
@@ -63,6 +65,8 @@ pub enum News {
     /// Something about the files on llama-swap's computer, over SSH.
     Files(FileNews)
     Told(Event)
+    /// What transfusion said, which has no events like llama-swap's.
+    Snapshot(Snapshot)
     Cards(Vec<Card>)
     Rows(Vec<Row>)
     Gauges(Gauges)
@@ -89,7 +93,7 @@ pub fn Job.route(job: Job) -> (http.Method, str) {
     match job {
         // Any request through `/upstream/` loads the model first. llama-swap's own page does the same.
         .Load(id) => (.Get, "/upstream/${url_name(id)}/")
-        .Unload(id) => (.Post, "/api/models/unload/${url_name(id)}")
+        .Unload(id) | .ForceUnload(id) => (.Post, "/api/models/unload/${url_name(id)}")
         .Pause => (.Post, "/api/models/pause")
         .Resume => (.Post, "/api/models/resume")
         .PauseModel(id) => (.Post, "/api/models/pause/${url_name(id)}")
@@ -231,7 +235,7 @@ priv fn missed(job: Job) -> News {
 pub fn work(to: Target, door: std.sync.Atomic<u64>, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { http.Client, std.sys.Process } {
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
-        let done = if to.through(door) is .Some(t) { perform(t, job) } else { missed(job) }
+        let done = if to.through(door) is .Some(t) { if t.transfusion { perform_transfusion(t, job) } else { perform(t, job) } } else { missed(job) }
         if news.send(move done) is .Err(_) { return }
     }
 }

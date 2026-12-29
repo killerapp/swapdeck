@@ -8,6 +8,8 @@ pub enum FormMsg {
     Edit { index: u64, over_ssh: bool }
     /// 0 reaches it directly, 1 over SSH.
     Way(u64)
+    /// 0 is llama-swap, 1 is transfusion.
+    Kind(u64)
     EditName(ui.FieldChange)
     EditSsh(ui.FieldChange)
     EditUrl(ui.FieldChange)
@@ -23,6 +25,7 @@ pub struct Form {
     /// The server as it was, with what the form doesn't show.
     pub was: Server = Server {}
     pub over_ssh: bool = false
+    pub transfusion: bool = false
     /// Why it can't be saved as typed.
     pub wrong: str = ""
     pub name: ui.TextField = ui.TextField {}
@@ -35,7 +38,7 @@ pub struct Form {
 priv const USUAL_URL: str = "http://127.0.0.1:8080"
 
 priv fn form_for(s: Server, index: u64, over_ssh: bool) -> Form {
-    let f = Form { open: true, index, was: s.clone(), over_ssh: over_ssh || s.ssh != "" }
+    let f = Form { open: true, index, was: s.clone(), over_ssh: over_ssh || s.ssh != "", transfusion: s.transfusion }
     f.name.set(s.name)
     f.ssh.set(s.ssh)
     f.url.set(s.url)
@@ -53,6 +56,7 @@ pub fn Form.server(f: Form) -> Server {
     s.ssh = if f.over_ssh { f.ssh.value.trim().clone() } else { "" }
     s.url = tidy_url(f.url.value)
     s.key_file = unquoted(f.key.value)
+    s.transfusion = f.transfusion
     s
 }
 
@@ -80,6 +84,7 @@ pub fn on_form(mut d: Deck, move msg: FormMsg) {
             if over_ssh && s.ssh == "" { d.form.ssh.set(host_of(s.url)); d.form.url.set(USUAL_URL) }
         }
         .Way(n) => d.form.over_ssh = n == 1
+        .Kind(n) => d.form.transfusion = n == 1
         .EditName(x) => { let _ = d.form.name.apply_change(x) }
         .EditSsh(x) => { let _ = d.form.ssh.apply_change(x) }
         .EditUrl(x) => { let _ = d.form.url.apply_change(x) }
