@@ -3,9 +3,10 @@ namespace swapdeck
 
 pub const VERSION: str = "0.15.0"
 const USAGE: str = """
-Usage: swapdeck [--url URL] [--key-file PATH]
+Usage: swapdeck [--url URL | --transfusion URL] [--key-file PATH]
 
   --url URL         where llama-swap is, such as http://127.0.0.1:8080
+  --transfusion URL a transfusion server there, in place of llama-swap
   --key-file PATH   a text file holding llama-swap's API key
   --overlay         show only the overlay (Windows)
   --version         print the version
@@ -155,9 +156,12 @@ priv fn read_args(move s: Settings, args: Vec<str>) -> Option<Settings> fails { 
     while i < args.len() {
         let a = args[i]
         if a == "--help" || a == "-h" || a == "--version" { return .None }
-        if a != "--url" && a != "--key-file" { fail BadUse { why: "unknown option $a" } }
+        if a != "--url" && a != "--transfusion" && a != "--key-file" { fail BadUse { why: "unknown option $a" } }
         if i + 1 >= args.len() { fail BadUse { why: "$a needs a value" } }
-        if a == "--url" { s.use_url(tidy_url(args[i + 1])) } else if s.server < s.servers.len() { s.servers[s.server].key_file = args[i + 1].clone() }
+        if a == "--url" || a == "--transfusion" {
+            s.use_url(tidy_url(args[i + 1]))
+            if a == "--transfusion" { s.servers[s.server].transfusion = true }
+        } else if s.server < s.servers.len() { s.servers[s.server].key_file = args[i + 1].clone() }
         i += 2
     }
     .Some(s)
@@ -173,8 +177,8 @@ priv fn session(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, to: Target,
     let door = std.sync.Atomic.new(0u64)
     let again = scope {
         let line = fork { if to.ssh { keep_ssh(way, door, files, news) } }
-        let states = fork { follow(to, door, "/api/events", true, news) }
-        let logs = fork { follow(to, door, "/api/events/logs?stream=proxy&stream=upstream", false, news) }
+        let states = fork { if to.transfusion { follow_transfusion(to, door, news) } else { follow(to, door, "/api/events", true, news) } }
+        let logs = fork { if !to.transfusion { follow(to, door, "/api/events/logs?stream=proxy&stream=upstream", false, news) } }
         // Loading holds a worker until the model is up, so there are a few.
         let a = fork { work(to, door, jobs, news) }
         let b = fork { work(to, door, jobs, news) }
@@ -342,7 +346,7 @@ pub fn main() -> u8 {
                 if trouble != "" { d.fault = trouble }
                 open_history(mut d, dir)
                 let s = d.current()
-                if !session(mut r, mut d, Target { url: s.url.clone(), key, tool: site.tool.clone(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), hub, depot, updater, exe, dir) { break }
+                if !session(mut r, mut d, Target { url: s.url.clone(), key, tool: site.tool.clone(), ssh: s.ssh != "", transfusion: s.transfusion }, s.tunnel(ssh_path()), hub, depot, updater, exe, dir) { break }
                 d.reset()
                 d.fault = save_settings(dir, settings_of(d))
             }

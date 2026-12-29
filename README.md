@@ -48,6 +48,24 @@ swapdeck --url http://127.0.0.1:9292 --key-file path/to/api-key.txt
 
 The key file holds only the key. swapdeck remembers where the file is, never the key. Without a key file it uses the `LLAMA_SWAP_API_KEY` environment variable.
 
+## transfusion
+
+[transfusion](https://github.com/KirinDave/transfusion) is KirinDave's server in llama-swap's style, written in Blood. swapdeck can talk to it in place of llama-swap: choose **transfusion** under **Server** when you add or edit a server, or start with `swapdeck --transfusion http://127.0.0.1:8080`. It is not in a release yet, so build swapdeck from source.
+
+What works: models and their state, **Load** and **Unload**, how many requests each model is answering, the card's memory, a word when a hold file is stopping loads, **Analytics** and **Activity**, **Connect an app**, and SSH connections. swapdeck asks every two seconds, so changes show a moment late.
+
+What doesn't, mostly because transfusion has no way to ask for it:
+
+- No pause or resume, no stopping a single request, and no names of the apps behind requests.
+- No logs, and no readings of the card's load, power or temperature.
+- The Models pages (config file, model files, engines, queue) are off: its config is TOML, which swapdeck doesn't edit.
+- **Load** asks the model for one token, because transfusion only loads on a request. That request shows up in Activity.
+- **Unload** doesn't work on a model whose name has spaces or other characters that an address has to encode.
+- Analytics start from the 128 requests transfusion keeps. Turn on usage history to keep more. A request's time leaves out the wait for its model to load.
+- `swapdeck gpu` knows llama-swap only.
+
+This was tried on Linux with transfusion's first release (commit f3746a0) and stand-in models. It has not been tried on a graphics card or on Windows, where the overlay is.
+
 ## How lean it is
 
 The overlay takes about **2 MB** in Task Manager, a fifth of a second of processor time a minute, and **no measurable GPU**. It is drawn by the processor, and only when something on it changes. On Windows the whole program is one 5 MB file with nothing to install.
@@ -182,6 +200,7 @@ The program is in `src/`, its tests in `tests/` under the same folder names, the
 |---|---|
 | `src/app/wire.blood` | the shapes llama-swap sends |
 | `src/app/link.blood` | the network tasks |
+| `src/servers/transfusion.blood` | talking to transfusion |
 | `src/servers/secure.blood` | `https://` addresses, through curl |
 | `src/servers/remote.blood`, `src/servers/remote_view.blood` | the settings of a llama-swap on another computer without SSH |
 | `src/servers/server.blood` | the list of servers, and going from one to another |

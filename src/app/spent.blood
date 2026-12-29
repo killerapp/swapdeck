@@ -63,7 +63,7 @@ pub fn took_text(ms: i64) -> str { if ms <= 0 { "–" } else { span_text(ms.to_u
 
 /// The analytics are reading llama-swap's own records request by request, because the time view
 /// needs more than its totals and swapdeck keeps no history.
-pub fn Deck.is_timing(d: Deck) -> bool { !d.keep && d.measure == .Time }
+pub fn Deck.is_timing(d: Deck) -> bool { !d.keep && !d.transfusion && d.measure == .Time }
 
 /// Shows the times once the requests are in, and asks for those that are missing.
 pub fn Deck.ask_times(mut d: Deck) {

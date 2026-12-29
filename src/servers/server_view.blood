@@ -71,7 +71,7 @@ priv fn about(d: Deck, mut v: ui.View<Msg>) {
                 v.text("name", s.title(), ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
                 if way_text(s) != s.title() { ui.kit.badge(mut v, "way", way_text(s), .Neutral, DARK) }
             }
-            v.text_box("where", if d.version == "" { where_text(s) } else { "${where_text(s)}  ·  llama-swap ${d.version}" }, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+            v.text_box("where", if s.transfusion { "${where_text(s)}  ·  transfusion" } else if d.version == "" { where_text(s) } else { "${where_text(s)}  ·  llama-swap ${d.version}" }, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
             if d.reach is .Failed(why) { v.text_box("why", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
         }
         if d.reach is .Failed(_) || d.link is .Down { .. } { button(mut v, "again", "Try again", .Secondary, false, .Reconnect) }
@@ -98,13 +98,15 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
     v.col("manage", ui.Box { gap: 2.0, style: st }) { mut v =>
         subheading(mut v, "title", "Manage")
         let up = d.models.filter({ m => m.is_up() }).len()
-        let state = if d.pause.all { "Paused" } else { "Taking requests" }
+        let state = if d.loads_held { "Loads on hold" } else if d.pause.all { "Paused" } else { "Taking requests" }
         v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
             cell(mut v, "label", "Requests", .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             cell(mut v, "now", "$state  ·  ${d.flights_text()}  ·  $up of ${plural(d.models.len(), "model", "models")} loaded", .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
-            pause_button(d, mut v, .Sm)
+            if !d.transfusion { pause_button(d, mut v, .Sm) }
         }
-        if d.manages() {
+        if d.transfusion {
+            v.text_box("why", "Its settings are a TOML file, which swapdeck doesn't edit yet.", .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        } else if d.manages() {
             manage_row(mut v, "config", "Settings", config_text(d.conf), config_more(d.conf), "Set up models", .View(2))
             manage_row(mut v, "files", "Models", root_text(d.library), files_text(d.library), "See models", .View(0))
             manage_row(mut v, "engines", "Engines", if d.builds.looking && d.builds.plans.is_empty() { "Looking" } else { engines_text(d.builds) }, "", "See engines", .View(3))
@@ -179,7 +181,7 @@ priv fn server_list(d: Deck, mut v: ui.View<Msg>) {
                 dot(mut v, "dot", if on { color } else { t.border })
                 v.col("words", ui.Box { gap: 1.0 }) { mut v =>
                     cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
-                    cell(mut v, "where", where_text(s), .Fill, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                    cell(mut v, "where", if s.transfusion { "${where_text(s)}  ·  transfusion" } else { where_text(s) }, .Fill, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
                 }
                 cell(mut v, "way", if way_text(s) == s.title() { "" } else { way_text(s) }, .Fixed(140.0), ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
                 v.row("acts", ui.Box { w: .Fixed(210.0), gap: 12.0, align: .Center, justify: .End }) { mut v =>
@@ -223,13 +225,18 @@ pub fn server_form(d: Deck, mut v: ui.View<Msg>) {
                 choices(mut v, "way", ["Directly", "Over SSH"], if f.over_ssh { 1 } else { 0 }, { n => .Form(.Way(n)) })
             }
             form_field(mut v, "name", "Name", f.name, "Optional", { move x => .EditName(move x) })
+            let product = if f.transfusion { "transfusion" } else { "llama-swap" }
+            v.row("kind", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                v.text("label", "Server", ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+                choices(mut v, "which", ["llama-swap", "transfusion"], if f.transfusion { 1 } else { 0 }, { n => .Form(.Kind(n)) })
+            }
             if f.over_ssh {
                 form_field(mut v, "ssh", "SSH address", f.ssh, "What you would type after ssh, such as you@gpu-box or a name from your SSH config. swapdeck uses this computer's own ssh and its keys, and stores no password.", { move x => .EditSsh(move x) })
-                form_field(mut v, "url", "llama-swap address, as seen on that computer", f.url, "Usually http://127.0.0.1:8080", { move x => .EditUrl(move x) })
+                form_field(mut v, "url", "$product address, as seen on that computer", f.url, "Usually http://127.0.0.1:8080", { move x => .EditUrl(move x) })
             } else {
-                form_field(mut v, "url", "llama-swap address", f.url, "For example http://127.0.0.1:8080. On another computer, its files can only be looked at this way. SSH can change them too.", { move x => .EditUrl(move x) })
+                form_field(mut v, "url", "$product address", f.url, if f.transfusion { "For example http://127.0.0.1:8080" } else { "For example http://127.0.0.1:8080. On another computer, its files can only be looked at this way. SSH can change them too." }, { move x => .EditUrl(move x) })
             }
-            form_field(mut v, "key", "API key file on this computer", f.key, "A text file holding only the key. swapdeck remembers where the file is, not the key. Leave it empty if llama-swap has no key.", { move x => .EditKey(move x) })
+            form_field(mut v, "key", "API key file on this computer", f.key, "A text file holding only the key. swapdeck remembers where the file is, not the key. Leave it empty if $product has no key.", { move x => .EditKey(move x) })
             if f.wrong != "" { v.text_box("wrong", f.wrong, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
             v.row("end", ui.Box { gap: 8.0, justify: .End }) { mut v =>
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Form(.Close))

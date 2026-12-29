@@ -12,6 +12,8 @@ pub struct Server {
     /// llama-swap's address. With `ssh`, the address it has on that computer.
     pub url: str = "http://127.0.0.1:8080"
     pub key_file: str = ""
+    /// The server there is transfusion, not llama-swap.
+    pub transfusion: bool = false
     /// llama-swap's config file, and whether the person chose it.
     pub config_file: str = ""
     pub config_by_hand: bool = false
@@ -63,6 +65,7 @@ pub fn Deck.current(d: Deck) -> Server {
     s.ssh = d.ssh.clone()
     s.url = d.url.clone()
     s.key_file = d.key_file.clone()
+    s.transfusion = d.transfusion
     s.config_file = d.conf.file.clone()
     s.config_by_hand = d.conf.by_hand && d.conf.file != ""
     s.models_folder = d.library.root.clone()
@@ -78,7 +81,7 @@ pub fn Deck.all_servers(d: Deck) -> Vec<Server> {
 }
 
 /// swapdeck can read and change the files on llama-swap's computer.
-pub fn Deck.manages(d: Deck) -> bool { d.here || d.reach is .Open }
+pub fn Deck.manages(d: Deck) -> bool { !d.transfusion && (d.here || d.reach is .Open) }
 
 /// Puts server `at` in place of the one in use. `main` connects to it next.
 pub fn Deck.take_up(mut d: Deck, at: u64) {
@@ -87,6 +90,7 @@ pub fn Deck.take_up(mut d: Deck, at: u64) {
     d.ssh = s.ssh.clone()
     d.url = s.url.clone()
     d.key_file = s.key_file.clone()
+    d.transfusion = s.transfusion
     d.here = s.ssh == "" && (s.here || is_here(s.url, d.computer))
     d.reach = if s.ssh == "" { .Direct } else { .Opening }
     d.conf = Conf { by_hand: s.config_by_hand }
@@ -140,7 +144,7 @@ pub fn Deck.save_server(mut d: Deck, at: u64, move s: Server) {
         if s.models_folder == old.models_folder { s.models_folder = "" }
         if s.here == old.here { s.here = false }
     }
-    let same = old.place() == s.place() && old.key_file == s.key_file && old.config_file == s.config_file && old.models_folder == s.models_folder && old.here == s.here
+    let same = old.place() == s.place() && old.key_file == s.key_file && old.transfusion == s.transfusion && old.config_file == s.config_file && old.models_folder == s.models_folder && old.here == s.here
     d.servers[at] = move s
     if at == d.server && !same { d.take_up(at) }
 }

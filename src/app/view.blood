@@ -182,7 +182,7 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         }
         // The overlay and pausing are one click away from every page.
         if d.overlay_can { overlay_switch(d, mut v) }
-        if d.is_live() && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
+        if d.is_live() && !d.transfusion && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
     }
 }
 
@@ -272,6 +272,13 @@ priv fn away_page(d: Deck, mut v: ui.View<Msg>) {
     let s = d.current()
     let st = panel(mut v)
     let soft = ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)
+    if d.transfusion {
+        v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
+            subheading(mut v, "title", "Not for transfusion yet")
+            v.text_box("why", "transfusion keeps its models in a TOML file that swapdeck doesn't edit. Live, Analytics, Activity and Connect an app work.", .Fill, .Hug, soft)
+        }
+        return
+    }
     if s.ssh != "" {
         v.col("away", ui.Box { gap: 10.0, style: st }) { mut v =>
             subheading(mut v, "title", if d.reach is .Opening { "Opening the SSH connection" } else { "Not connected over SSH" })
@@ -332,20 +339,21 @@ priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
 /// Whether llama-swap takes requests, and the switch for it.
 priv fn control(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
-    let color = if d.pause.all { amber() } else { green() }
+    let color = if d.pause.all || d.loads_held { amber() } else { green() }
     let st = panel(mut v)
     v.row("control", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
         dot(mut v, "dot", color)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
-            let title = if d.is_busy(.Pause) { "Pausing" } else if d.is_busy(.Resume) { "Resuming" } else if d.pause.all { "Paused" } else { "Taking requests" }
+            let title = if d.loads_held { "Loads on hold" } else if d.is_busy(.Pause) { "Pausing" } else if d.is_busy(.Resume) { "Resuming" } else if d.pause.all { "Paused" } else { "Taking requests" }
             v.text("title", title, ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
             v.text_box("detail", control_text(d), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
-        pause_button(d, mut v, .Lg)
+        if !d.transfusion { pause_button(d, mut v, .Lg) }
     }
 }
 
 priv fn control_text(d: Deck) -> str {
+    if d.loads_held { return "A hold file on its computer stops new models from loading · ${d.flights_text()}" }
     if d.pause.all {
         let since = if d.paused_at == 0 { "" } else { " Paused for ${uptime_text((d.now - std.num.min(d.paused_at, d.now)) / 1_000_000)}." }
         let who = if d.paused_here { "" } else { " This window didn't start it." }
@@ -382,7 +390,7 @@ priv fn one_card(g: Gauges, number: str, mut v: ui.View<Msg>) {
             let name = if g.name == "" { "Graphics card" } else { g.name.replace("NVIDIA GeForce ", "") }
             subheading(mut v, "name", if number == "" { name.clone() } else { "GPU $number · $name" })
             let small = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
-            let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else if g.used.is_empty() { "No readings from llama-swap" } else { "Last hour" }
+            let note = if g.idle { "llama-swap reads the card only while a model is loaded" } else if g.used.is_empty() { "No readings of the card yet" } else { "Last hour" }
             v.text("note", note, small)
         }
         if g.used.is_empty() { return }
@@ -477,7 +485,7 @@ priv fn models(d: Deck, mut v: ui.View<Msg>) {
             button(mut v, "connect", "Connect an app", .Ghost, false, .Connect(.Show))
         }
         if d.models.is_empty() && d.hidden.is_empty() {
-            v.text("none", "Models in llama-swap's config.yaml show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+            v.text("none", "Models in ${d.product()}'s config show up here.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
         for i in 0..d.models.len() { model_row(d, d.models[i], i, mut v) }
         if d.show_hidden { for i in 0..d.hidden.len() { model_row(d, d.hidden[i], d.models.len() + i, mut v) } }
@@ -489,7 +497,7 @@ priv fn state_of(d: Deck, m: Model) -> (ui.Color, str) {
     let t = theme()
     let since = (d.now - std.num.min(d.models_at, d.now)) / 1_000_000
     if m.peerID != "" { return (t.subtle, "On ${m.peerID}") }
-    if m.state == "ready" { return (green(), "Loaded for ${uptime_text(m.uptimeMs + since)}") }
+    if m.state == "ready" { return (green(), if d.transfusion { "Loaded" } else { "Loaded for ${uptime_text(m.uptimeMs + since)}" }) }
     if m.state == "starting" {
         let far = if m.loadingProgress is .Some(p) { " ${(p * 100.0).to_u64()}%" } else { "" }
         return (amber(), "Loading$far")
@@ -545,11 +553,13 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
             }
         }
         if m.peerID != "" || d.pause.all { return }
+        if d.transfusion && (m.state == "stopping" || !up && d.loads_held) { return }
         if up {
             button(mut v, "unload", "Unload", .Ghost, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
         } else if !d.is_paused(m.id) && m.state != "stopping" {
             button(mut v, "load", "Load", .Ghost, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
         }
+        if d.transfusion { return }
         if d.is_paused(m.id) {
             button(mut v, "resume", "Resume", .Secondary, d.is_busy(.ResumeModel(m.id.clone())), .ResumeModel(m.id.clone()))
         } else {
@@ -573,13 +583,14 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
                 let app = app_of(f.req_headers)
                 let engine = d.engine(f.model)
                 v.col("what", ui.Box { gap: 1.0 }) { mut v =>
-                    cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
+                    cell(mut v, "app", if d.transfusion { "A request" } else { app.name }, .Fill, if app.named { strong } else { soft })
                     cell(mut v, "model", if engine == "" { f.model } else { "${f.model} on $engine" }, .Fill, soft)
                 }
                 v.col("where", ui.Box { gap: 1.0 }) { mut v =>
                     cell(mut v, "path", f.req_path, .Fill, soft)
                     cell(mut v, "from", if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, .Fill, soft)
                 }
+                if d.transfusion { return }
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
                 button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
             }
@@ -612,7 +623,7 @@ priv fn analytics_page(d: Deck, mut v: ui.View<Msg>) {
     }
     let all = total(u.buckets)
     if all.requests == 0 {
-        empty(mut v, "No requests in this time", if d.keep { "Finished requests show up here." } else { "llama-swap forgets its history when it restarts. swapdeck can keep its own if you turn that on in Settings." })
+        empty(mut v, "No requests in this time", if d.keep { "Finished requests show up here." } else if d.transfusion { "transfusion keeps its last 128 requests. swapdeck can keep its own history if you turn that on in Settings." } else { "llama-swap forgets its history when it restarts. swapdeck can keep its own if you turn that on in Settings." })
         return
     }
     v.scroll("numbers", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
@@ -882,11 +893,16 @@ priv fn logs_page(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         heading(mut v, "Logs")
+        if d.transfusion { return }
         let newest = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
         v.text("order", if d.hold { "${plural(d.held.len(), "new line", "new lines")} waiting" } else { "Newest first" }, newest)
         v.space()
         choices(mut v, "from", ["All", "llama-swap", "Models"], d.logs_from, { n => .LogsFrom(n) })
         button(mut v, "hold", if d.hold { "Follow" } else { "Hold still" }, .Secondary, false, .HoldLogs)
+    }
+    if d.transfusion {
+        empty(mut v, "No logs from transfusion", "It prints them where it runs and doesn't send them over the network.")
+        return
     }
     if d.logs.is_empty() {
         if d.is_live() { empty(mut v, "Nothing logged yet", "") }
@@ -921,12 +937,12 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
             v.space()
             button(mut v, "servers", "Change", .Secondary, false, .Open(.Server))
         }
-        v.text_box("server_help", "llama-swap's address, its API key and other servers are on that page.", .Fill, .Hug, help)
+        v.text_box("server_help", "${d.product()}'s address, its API key and other servers are on that page.", .Fill, .Hug, help)
         toggle(mut v, "history", "Keep usage history", d.keep, .Keep)
         let told = if d.keep {
-            "${plural(d.saved.len(), "request", "requests")} kept. Analytics come from here, so they last when llama-swap restarts. Requests that finish while swapdeck is closed are added next time, unless llama-swap restarted in between. To delete what is kept, turn this off first."
+            "${plural(d.saved.len(), "request", "requests")} kept. Analytics come from here, so they last when ${d.product()} restarts. Requests that finish while swapdeck is closed are added next time, unless ${d.product()} restarted in between. To delete what is kept, turn this off first."
         } else {
-            "llama-swap forgets its history when it restarts. Turn this on and swapdeck keeps its own on this computer: times, models, token counts and speeds, never prompts or answers. llama-swap's settings aren't touched."
+            "${d.product()} forgets its history when it restarts. Turn this on and swapdeck keeps its own on this computer: times, models, token counts and speeds, never prompts or answers. ${d.product()}'s settings aren't touched."
         }
         v.text_box("history_help", told, .Fill, .Hug, help)
         if d.has_saved && !d.keep { v.row("clear", ui.Box { }) { mut v => button(mut v, "forget", "Delete kept history", .Secondary, false, .Forget) } }

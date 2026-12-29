@@ -56,13 +56,23 @@ pub fn saved_of(r: Row) -> Saved {
     }
 }
 
+/// transfusion says how long ago it started only to the second, so the same request can come out a
+/// second or two apart from one run of swapdeck to the next.
+priv fn Deck.has_about(d: Deck, s: Saved) -> bool {
+    for off in [-2i64, -1, 1, 2] { if d.seen.contains(Saved { id: s.id, at: s.at + off }.key()) { return true } }
+    false
+}
+
 /// Adds the rows it doesn't have yet, and says how many that was.
 pub fn Deck.remember(mut d: Deck, rows: Vec<Row>) -> u64 {
     let n: u64 = 0
     // They come newest first; the file reads oldest first.
     for back in 0..rows.len() {
-        let s = saved_of(rows[rows.len() - 1 - back])
-        if s.at == 0 || !d.seen.insert(s.key()) { continue }
+        let r = rows[rows.len() - 1 - back]
+        let s = saved_of(r)
+        // Where transfusion can't tell the prompt's time, the whole request's would pass for it.
+        if d.transfusion && r.tokens.prompt_ms < 0 { s.read_ms = 0.0 }
+        if s.at == 0 || d.transfusion && d.has_about(s) || !d.seen.insert(s.key()) { continue }
         if d.keep { d.unsaved.push(s.clone()) }
         d.saved.push(s)
         n += 1
@@ -73,6 +83,8 @@ pub fn Deck.remember(mut d: Deck, rows: Vec<Row>) -> u64 {
 
 /// Asks for what finished while swapdeck wasn't looking.
 pub fn Deck.catch_up(mut d: Deck) {
+    // transfusion hands over all it has each time.
+    if d.transfusion { return }
     let since: i64 = 0
     for s in d.saved { since = std.num.max(since, s.at) }
     let job = Job.FetchHistory { since }
