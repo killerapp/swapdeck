@@ -17,10 +17,10 @@ You don't need Ollama to run and manage local models either: [llama-swap](https:
 **Linux x64**, Ubuntu 24.04 or newer:
 
 ```
-curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/download/v0.14.2/swapdeck_0.14.2_amd64.deb && sudo apt install /tmp/swapdeck.deb
+curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck_0.15.0_amd64.deb && sudo apt install /tmp/swapdeck.deb
 ```
 
-**Windows x64:** [download the ZIP](https://github.com/killerapp/swapdeck/releases/download/v0.14.2/swapdeck-0.14.2-windows-x64.zip), unpack it and open `swapdeck.exe`. The program isn't signed, so Windows may warn you the first time.
+**Windows x64:** [download the ZIP](https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64.zip), unpack it and open `swapdeck.exe`. The program isn't signed, so Windows may warn you the first time.
 
 On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases).
 
