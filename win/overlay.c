@@ -27,6 +27,7 @@ static int s_x, s_y, s_right;          /* a top corner: the right one when s_rig
 enum { TEXT = 8192 };
 static wchar_t s_text[TEXT];
 static int s_stale;
+static int s_left = -1;                 /* of a timed pause, in thousandths, or -1 */
 static POINT s_grab;                   /* where a drag began, and the window then */
 static RECT s_from;
 
@@ -36,6 +37,12 @@ static int32_t s_now[5] = { -1, -1, -1, -1, -1 };
 static int32_t s_past[PAST];
 
 static const int FONT_PX[3] = { 15, 19, 26 };
+/* The strip's height for a size of text. */
+static int tall(int px) { return px * 17 / 10; }
+/* The most room a model's name takes, in heights of text. */
+enum { NAME_EM = 9 };
+/* The share of the card's memory from which its meter stands out. */
+#define FULL 0.9f
 
 enum { MENU_OPEN = 1, MENU_SMALL, MENU_MEDIUM, MENU_LARGE, MENU_HIDE, MENU_LINES = 100 };
 
@@ -113,6 +120,7 @@ static void add_lines(HMENU m) {
     wcscpy(copy, s_menu);
     for (wchar_t *line = copy, *end; (end = wcschr(line, L'\n')); line = end + 1, id++) {
         *end = 0;
+        if (!*line) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); continue; }
         int inner = *line == L'\t', grey = *line == L'!';
         const wchar_t *text = line + (inner || grey);
         /* A line followed by inner ones opens them. */
@@ -124,14 +132,18 @@ static void add_lines(HMENU m) {
 static void show_menu(void) {
     HMENU m = CreatePopupMenu();
     POINT p;
-    AppendMenuW(m, MF_STRING, MENU_OPEN, L"Open swapdeck");
-    if (s_menu[0]) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     add_lines(m);
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING | (s_size == 0 ? MF_CHECKED : 0), MENU_SMALL, L"Small");
-    AppendMenuW(m, MF_STRING | (s_size == 1 ? MF_CHECKED : 0), MENU_MEDIUM, L"Medium");
-    AppendMenuW(m, MF_STRING | (s_size == 2 ? MF_CHECKED : 0), MENU_LARGE, L"Large");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (s_menu[0]) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, MENU_OPEN, L"Open swapdeck");
+    /* In bold, as it is what a double click does. */
+    SetMenuDefaultItem(m, MENU_OPEN, FALSE);
+    HMENU sizes = CreatePopupMenu();
+    if (sizes) {
+        AppendMenuW(sizes, MF_STRING | (s_size == 0 ? MF_CHECKED : 0), MENU_SMALL, L"Small");
+        AppendMenuW(sizes, MF_STRING | (s_size == 1 ? MF_CHECKED : 0), MENU_MEDIUM, L"Medium");
+        AppendMenuW(sizes, MF_STRING | (s_size == 2 ? MF_CHECKED : 0), MENU_LARGE, L"Large");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sizes, L"Size");
+    }
     AppendMenuW(m, MF_STRING, MENU_HIDE, L"Turn off the overlay");
     GetCursorPos(&p);
     /* A menu only closes on a click elsewhere if its owner is in front. */
@@ -148,6 +160,30 @@ static void show_menu(void) {
     if (pick >= MENU_LINES) { s_picked = pick - MENU_LINES; s_events |= 1u << SD_PICKED; }
 }
 
+/* How near an edge a dragged strip is taken the rest of the way, at 96 dots an inch. */
+enum { SNAP = 12 };
+
+/* `at`, or `edge` if it is within `near` of it. */
+static int snap(int at, int edge, int within) { return at - edge <= within && edge - at <= within ? edge : at; }
+
+/* Moves (x, y) onto a side of the screen, or of what the taskbar leaves of it, when close. */
+static void to_edges(HWND w, int *x, int *y) {
+    RECT r;
+    MONITORINFO mi;
+    GetWindowRect(w, &r);
+    int wide = r.right - r.left, high = r.bottom - r.top;
+    RECT at = { *x, *y, *x + wide, *y + high };
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    UINT dpi = GetDpiForWindow(w);
+    int within = MulDiv(SNAP, dpi ? (int)dpi : 96, 96);
+    const RECT *edges[2] = { &mi.rcWork, &mi.rcMonitor };
+    for (int i = 0; i < 2; i++) {
+        *x = snap(snap(*x, edges[i]->left, within), edges[i]->right - wide, within);
+        *y = snap(snap(*y, edges[i]->top, within), edges[i]->bottom - high, within);
+    }
+}
+
 static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_LBUTTONDOWN:
@@ -159,8 +195,9 @@ static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (GetCapture() == w) {
             POINT p;
             GetCursorPos(&p);
-            SetWindowPos(w, NULL, s_from.left + p.x - s_grab.x, s_from.top + p.y - s_grab.y, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            int x = s_from.left + p.x - s_grab.x, y = s_from.top + p.y - s_grab.y;
+            to_edges(w, &x, &y);
+            SetWindowPos(w, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             note_place();
         }
         return 0;
@@ -236,32 +273,36 @@ static void logo(Canvas c, float x, float y, float size) {
 
 /* A slot holds something that changes, and keeps its width while it does. It is `17 shown 19 other
  * 19 other 20`: as wide as the widest of them. 17 is for numbers, which sit on the right and never
- * get narrower than they have been. 18 is for words, which sit on the left. */
+ * get narrower than they have been. 18 is for words, which sit on the left: their room is as wide as
+ * the widest of the others, and what is shown is cut with "…" if it doesn't fit. */
 enum { SLOT_RIGHT = 17, SLOT_LEFT, SLOT_OR, SLOT_END, SLOTS = 20 };
 static int s_widest[SLOTS];
 
 /* Draws `text` from `x` up to the end or the slot's next mark, or only measures it when `c` has nowhere
  * to draw. Gives the x it ended at and leaves `text` there. Bytes below 4 change the ink:
  * 1 quiet, 2 strong, 3 amber. Or they are a picture: 4 the logo, 5 card use lately, 6 its
- * memory, 14 to 16 a green, amber or grey dot. A tab is a line between groups. */
-static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wchar_t **text, int x) {
-    int h = px * 2, draw = c.bits != NULL, slot = 0;
+ * memory, 14 to 16 a green, amber or grey dot. A tab is a line between groups. 7 cuts the text that
+ * follows to NAME_EM, and 8 is that much room. Text is cut at `end`, too, unless it is 0. */
+static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wchar_t **text, int x, int end) {
+    int h = tall(px), draw = c.bits != NULL, slot = 0, capped = 0;
     const wchar_t *p = *text;
     while (*p && *p != SLOT_OR && *p != SLOT_END) {
         if (*p == SLOT_RIGHT || *p == SLOT_LEFT) {
             int right = *p == SLOT_RIGHT, n = slot < SLOTS ? slot++ : SLOTS - 1;
             const wchar_t *shown = p + 1;
-            int own = 0, widest = right ? s_widest[n] : 0;
+            int own = 0, widest = right ? s_widest[n] : 0, others = 0;
             do {
                 p++;
                 int first = p == shown;
-                int wide = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 }, &p, 0);
+                int wide = lay_out(dc, quiet, strong, px, (Canvas){ NULL, 0, 0 }, &p, 0, 0);
                 if (first) own = wide;
-                if (wide > widest) widest = wide;
+                else others = 1;
+                if ((right || !first) && wide > widest) widest = wide;
             } while (*p == SLOT_OR);
             if (*p) p++;
+            if (!right && !others) widest = own;
             s_widest[n] = widest;
-            lay_out(dc, quiet, strong, px, c, &shown, right ? x + widest - own : x);
+            lay_out(dc, quiet, strong, px, c, &shown, right ? x + widest - own : x, right ? 0 : x + widest);
             x += widest;
             continue;
         }
@@ -275,6 +316,8 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wc
             p++;
             continue;
         }
+        if (*p == 7) { capped = 1; p++; continue; }
+        if (*p == 8) { x += px * NAME_EM; p++; continue; }
         if (*p == 4) {
             float size = px * 0.95f;
             logo(c, (float)x, (h - size) / 2, size);
@@ -283,9 +326,9 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wc
             continue;
         }
         if (*p == 5) {
-            float step = px / 8.0f, tall = px * 1.05f, foot = (h + tall) / 2;
+            float step = px / 8.0f, high = px * 1.05f, foot = (h + high) / 2;
             for (int i = 0; i < PAST; i++) {
-                float up = tall * s_past[i] / 100;
+                float up = high * s_past[i] / 100;
                 box(c, x + i * step, foot - 1, step * 0.72f, 1, 0, TRACK);
                 box(c, x + i * step, foot - up, step * 0.72f, up, 0, BLUE);
             }
@@ -294,11 +337,11 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wc
             continue;
         }
         if (*p == 6) {
-            float wide = px * 3.0f, tall = px * 0.32f, top = (h - tall) / 2;
+            float wide = px * 3.0f, high = px * 0.32f, top = (h - high) / 2;
             float full = s_now[3] > 0 && s_now[2] > 0 ? (float)s_now[2] / s_now[3] : 0;
             float fill = wide * (full > 1 ? 1 : full);
-            box(c, (float)x, top, wide, tall, tall / 2, TRACK);
-            box(c, (float)x, top, full > 0 && fill < tall ? tall : fill, tall, tall / 2, BLUE);
+            box(c, (float)x, top, wide, high, high / 2, TRACK);
+            box(c, (float)x, top, full > 0 && fill < high ? high : fill, high, high / 2, full >= FULL ? AMBER : BLUE);
             x += (int)wide;
             p++;
             continue;
@@ -317,8 +360,15 @@ static int lay_out(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c, const wc
         TEXTMETRICW tm;
         GetTextExtentPoint32W(dc, p, n, &sz);
         GetTextMetricsW(dc, &tm);
-        if (draw) TextOutW(dc, x, (h - tm.tmHeight) / 2, p, n);
-        x += sz.cx;
+        int wide = sz.cx, stop = end;
+        if (capped && (!stop || x + px * NAME_EM < stop)) stop = x + px * NAME_EM;
+        capped = 0;
+        if (stop && x + wide > stop) {
+            wide = stop > x ? stop - x : 0;
+            RECT cut = { x, (h - tm.tmHeight) / 2, x + wide, h };
+            if (draw && wide) DrawTextW(dc, p, n, &cut, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+        } else if (draw) TextOutW(dc, x, (h - tm.tmHeight) / 2, p, n);
+        x += wide;
         p += n;
     }
     *text = p;
@@ -330,13 +380,13 @@ static int lay_out_all(HDC dc, HFONT quiet, HFONT strong, int px, Canvas c) {
     const wchar_t *p = s_text;
     SelectObject(dc, quiet);
     SetTextColor(dc, RGB(176, 176, 184));
-    return lay_out(dc, quiet, strong, px, c, &p, px * 3 / 4) + px * 3 / 4;
+    return lay_out(dc, quiet, strong, px, c, &p, px * 3 / 4, 0) + px * 3 / 4;
 }
 
 static int paint(void) {
     UINT dpi = GetDpiForWindow(s_wnd);
     int px = MulDiv(FONT_PX[s_size], dpi ? (int)dpi : 96, 96);
-    int h = px * 2, ok = 0;
+    int h = tall(px), ok = 0;
     float radius = px * 0.55f;
     HDC screen = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screen);
@@ -362,6 +412,7 @@ static int paint(void) {
         for (int i = 0; i < w * h; i++) bits[i] = BACK;
         SetBkMode(dc, TRANSPARENT);
         lay_out_all(dc, quiet, strong, px, (Canvas){ bits, w, h });
+        if (s_left >= 0) box((Canvas){ bits, w, h }, radius, h - 3.0f, (w - 2 * radius) * s_left / 1000, 2, 1, AMBER);
         GdiFlush();
         /* GDI leaves alpha at 0. Set it, with a hairline edge so the box shows on dark windows too. */
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
@@ -424,6 +475,13 @@ int32_t sd_overlay_open(int32_t x, int32_t y, int32_t right, int32_t size) {
     if (!s_wnd) return 0;
     ShowWindow(s_wnd, SW_SHOWNOACTIVATE);
     return 1;
+}
+
+/* How much of a timed pause is left, in thousandths, or -1. It is drawn at the next show. */
+void sd_overlay_countdown(int32_t left) {
+    if (left > 1000) left = 1000;
+    if (left != s_left) s_stale = 1;
+    s_left = left;
 }
 
 /* Sets the text (UTF-8) and draws it if it differs. */
@@ -941,6 +999,7 @@ int32_t sd_overlay_cards(void) { return 0; }
 int32_t sd_overlay_others(int32_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t sd_overlay_lent_memory(uint32_t pid) { (void)pid; return 0; }
 void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len; }
+void sd_overlay_countdown(int32_t left) { (void)left; }
 int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }
 void sd_overlay_unask(void) {}
 int32_t sd_overlay_brand(void) { return 1; }

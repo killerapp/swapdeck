@@ -1,6 +1,6 @@
 <h1><img src="docs/logo.svg" width="36" alt=""> swapdeck</h1>
 
-**See what your GPU is doing, without NVIDIA's overlay.** On Windows, swapdeck's overlay is a small strip over your other windows with the card's load, temperature and memory, the processor, the loaded model, the engine running it and its speed. Right-click it to pause or unload the model.
+**See what your GPU is doing, without NVIDIA's overlay.** On Windows, swapdeck's overlay is a small strip over your other windows with the card's load, temperature and memory, the processor, the loaded model and its speed. Right-click it to pause or unload the model and to see the engine running it.
 
 You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's window, and on Windows its overlay, show and control what it is doing.
 
@@ -81,7 +81,7 @@ llama-swap does all of that swapping, and has a web page of its own. swapdeck is
 
 ## What it does
 
-- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), resume, unload the model, change its size or turn it off. With more than one graphics card it shows the biggest; "Show all graphics cards" in the right-click menu adds the others on the same line.
+- **Overlay** (Windows, off by default) is a strip over your other windows with the card, the processor and the loaded model. Switch it on from any page, then drag it anywhere. Right-click it to pause (for a while or until you resume), add 30 minutes to a timed pause, resume, unload the model, leave out the CPU, change its size or turn it off. It keeps one width, a line along its bottom runs down with a timed pause, and dragged near a screen edge it snaps to it. With more than one graphics card it shows the biggest; "Show all graphics cards" in the right-click menu adds the others on the same line.
 - **Connected** names the llama-swap this window talks to. Click it to see where its config file, models and engines are and to manage them, and to add other servers and switch between them. A server is on this computer, reached over SSH, or at a web address. Over SSH you can change its settings too. At a web address you can watch and pause it, but not change its files.
 - **Live** pauses and resumes everything or one model, stops a running request, and shows each graphics card's last hour. Each model is labelled with the engine it runs on. Each running request shows which app sent it, when the app says so. Requests that wait for another model are listed apart, in the order they will be served, with what each waits for.
 - **Connect an app** gives ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI's API.
