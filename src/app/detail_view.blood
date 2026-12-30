@@ -27,8 +27,14 @@ pub fn link_row(mut v: ui.View<Msg>, key: str, label: str, more: str, right: str
             cell(mut v, "label", label, .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             cell(mut v, "more", more, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
             v.text("right", right, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            v.text("arrow", "›", ink(mut v, 15.0, ui.FACE_REGULAR, t.subtle))
         }
     }
+}
+
+/// A panel's heading, in line with the words in the rows under it.
+priv fn inset_heading(mut v: ui.View<Msg>, key: str, text: str) {
+    v.row(key, ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => subheading(mut v, "title", text) }
 }
 
 /// A number that leads somewhere.
@@ -87,7 +93,7 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
     let (color, doing) = state_of(d, m)
     v.row("top", ui.Box { h: .Fixed(30.0), gap: 10.0, align: .Center }) { mut v =>
         heading(mut v, title_of(m))
-        dot(mut v, "dot", color)
+        if m.state != "ready" && m.state != "stopped" { dot(mut v, "dot", color) }
         v.text("state", doing, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         v.space()
         if m.peerID == "" && !d.pause.all && d.is_live() { model_buttons(d, m, mut v) }
@@ -115,7 +121,7 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
         let rows = d.rows.filter { r => r.model == m.id }
         let st = panel(mut v)
         v.col("recent", ui.Box { gap: 2.0, style: st }) { mut v =>
-            subheading(mut v, "title", "Recent requests")
+            inset_heading(mut v, "heading", "Recent requests")
             if rows.is_empty() { v.text("none", "None yet", ink(mut v, 12.5, ui.FACE_REGULAR, theme().muted)) }
             past_rows(d, rows[0..std.num.min(rows.len(), 8)].to_vec(), mut v)
         }
@@ -190,7 +196,7 @@ priv fn gauge_detail(d: Deck, n: u64, mut v: ui.View<Msg>) {
     }
     let st = panel(mut v)
     v.col("loaded", ui.Box { gap: 2.0, style: st }) { mut v =>
-        subheading(mut v, "title", "Loaded now")
+        inset_heading(mut v, "heading", "Loaded now")
         let up = d.models.filter { m => m.is_up() }
         if up.is_empty() { v.text("none", "No model is loaded", ink(mut v, 12.5, ui.FACE_REGULAR, theme().muted)) }
         for m in up { link_row(mut v, "up${m.id}", title_of(m), d.engine(m.id), "", .Show(.Model(m.id.clone()))) }
@@ -202,7 +208,7 @@ priv fn versions_page(d: Deck, mut v: ui.View<Msg>) {
     v.scroll("versions", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         let st = panel(mut v)
         v.col("server", ui.Box { gap: 2.0, style: st }) { mut v =>
-            subheading(mut v, "title", d.current().title())
+            inset_heading(mut v, "heading", "This server")
             link_row(mut v, "swap", "llama-swap", "", if d.version == "" { "Not told" } else { d.version }, .Open(.Server))
             for m in d.models {
                 let engine = d.engine_label(m.id)
@@ -212,7 +218,7 @@ priv fn versions_page(d: Deck, mut v: ui.View<Msg>) {
         }
         let st = panel(mut v)
         v.col("app", ui.Box { gap: 2.0, style: st }) { mut v =>
-            subheading(mut v, "title", "This app")
+            inset_heading(mut v, "heading", "This app")
             link_row(mut v, "app", "swapdeck", "", VERSION, .Open(.Settings))
         }
     }

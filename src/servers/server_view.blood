@@ -27,8 +27,6 @@ fn way_text(s: Server) -> str {
 fn where_text(s: Server) -> str { if s.ssh != "" { "${s.ssh}  ·  ${s.url} there" } else { s.url.clone() } }
 
 pub fn server_page(d: Deck, mut v: ui.View<Msg>) {
-    let (_, word) = link_state(d)
-    v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => heading(mut v, word) }
     v.scroll("server", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         about(d, mut v)
         if d.is_live() { manage(d, mut v) }
@@ -39,16 +37,13 @@ pub fn server_page(d: Deck, mut v: ui.View<Msg>) {
 priv fn about(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let s = d.current()
-    let (color, _) = link_state(d)
     let st = panel(mut v)
     v.row("about", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
-        dot(mut v, "dot", color)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             v.row("title", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                v.text("name", s.title(), ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
-                if way_text(s) != s.title() { ui.kit.badge(mut v, "way", way_text(s), .Neutral, DARK) }
+                v.text("where", where_text(s), ink(mut v, 15.0, ui.FACE_MEDIUM, t.text))
+                ui.kit.badge(mut v, "way", way_text(s), .Neutral, DARK)
             }
-            v.text_box("where", where_text(s), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
             if d.reach is .Failed(why) { v.text_box("why", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
         }
         if d.reach is .Failed(_) || d.link is .Down { .. } { button(mut v, "again", "Try again", .Secondary, false, .Reconnect) }
@@ -79,10 +74,10 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let st = panel(mut v)
     v.col("manage", ui.Box { gap: 2.0, style: st }) { mut v =>
-        subheading(mut v, "title", "Manage")
+        v.row("heading", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => subheading(mut v, "title", "Manage") }
         let up = d.models.filter({ m => m.is_up() }).len()
         let state = if d.pause.all { "Paused" } else { "Taking requests" }
-        v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
+        v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             cell(mut v, "label", "Requests", .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             cell(mut v, "now", "$state  ·  ${d.flights_text()}  ·  $up of ${plural(d.models.len(), "model", "models")} loaded", .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
         }
@@ -148,24 +143,23 @@ priv fn server_list(d: Deck, mut v: ui.View<Msg>) {
     let st = panel(mut v)
     v.col("servers", ui.Box { gap: 2.0, style: st }) { mut v =>
         v.row("top", ui.Box { align: .Center }) { mut v =>
-            subheading(mut v, "title", "Servers")
+            subheading(mut v, "title", "Other servers")
             v.space()
             button(mut v, "add", "Add a server", .Secondary, false, .Form(.Add))
         }
         let all = d.all_servers()
         for i in 0..all.len() {
             let s = all[i]
-            let on = i == d.server
+            // The one in use is the card at the top.
+            if i == d.server { continue }
             v.row_at("server", i, ui.Box { gap: 12.0, h: .Fixed(40.0), align: .Center }) { mut v =>
-                let (color, _) = link_state(d)
-                dot(mut v, "dot", if on { color } else { t.border })
+                if d.left_paused.contains(s.place()) { dot(mut v, "dot", amber()) }
                 v.col("words", ui.Box { gap: 1.0 }) { mut v =>
                     cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
                     cell(mut v, "where", where_text(s), .Fill, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
                 }
                 cell(mut v, "way", if way_text(s) == s.title() { "" } else { way_text(s) }, .Fixed(140.0), ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
                 v.row("acts", ui.Box { w: .Fixed(210.0), gap: 12.0, align: .Center, justify: .End }) { mut v =>
-                    if on { return }
                     // This computer always stays.
                     if s.ssh != "" || !is_local(s.url) { button(mut v, "drop", "Remove", .Ghost, false, .DropServer(i)) }
                     button(mut v, "edit", "Edit", .Ghost, false, .Form(.Edit { index: i, over_ssh: false }))
