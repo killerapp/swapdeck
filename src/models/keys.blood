@@ -1,0 +1,259 @@
+/// Reads and sets any key of llama-swap's config file by its path from the top, such as
+/// `["globalTTL"]` or `["models", "small", "timeouts", "connect"]`. Like the edits in conf.blood, one
+/// that would change anything else is refused.
+namespace swapdeck
+
+/// What a key is to hold.
+pub enum KeyValue {
+    /// No line at all, so llama-swap's own value counts.
+    Gone
+    /// Written as it is: a number, `true`, or `{a: 1}`.
+    Word(str)
+    /// Text, written in quotes.
+    Text(str)
+    /// A list of texts, one on each line.
+    List(Vec<str>)
+}
+
+/// What a key holds now.
+@derive(std.Eq)
+pub enum Stored {
+    Unset
+    /// A single value, without its quotes.
+    One(str)
+    List(Vec<str>)
+    /// The names in a map, each with its value when that is a single one.
+    Map(Vec<(str, Option<str>)>)
+    /// Something a row can't show, such as a list of lists.
+    Other
+}
+
+priv fn single(v: str) -> str { if v.starts_with("p") || v.starts_with("s") { v[1..v.len()].clone() } else { v.clone() } }
+
+priv fn stored(facts: Vec<Fact>, at: str) -> Stored {
+    let .Some(v) = look(facts, at) else { return .Unset }
+    if v == "{" {
+        let out: Vec<(str, Option<str>)> = []
+        for k in below(facts, at) {
+            let inner = look(facts, "$at$SEP$k") ?? ""
+            out.push((k.clone(), if inner == "{" || inner == "[" { .None } else { .Some(single(inner)) }))
+        }
+        return .Map(out)
+    }
+    if v == "[" {
+        let out: Vec<str> = []
+        for i in below(facts, at) {
+            let item = look(facts, "$at$SEP$i") ?? ""
+            if item == "{" || item == "[" { return .Other }
+            out.push(single(item))
+        }
+        return .List(out)
+    }
+    // `key:` with nothing after it, or `~`, says as little as no line.
+    let s = single(v)
+    if v.starts_with("p") && (s == "" || s == "~" || s == "null") { .Unset } else { .One(s) }
+}
+
+/// What the file holds at each of `paths`. Reading many at once parses the file once.
+pub fn keys_at(text: str, paths: Vec<Vec<str>>) -> Vec<Stored> {
+    let facts = facts_of(text) catch { _ => return paths.map { _ => Stored.Unset } }
+    paths.map { p => stored(facts, path_of(p)) }
+}
+
+pub fn key_at(text: str, path: Vec<str>) -> Stored {
+    let facts = facts_of(text) catch { _ => return .Unset }
+    stored(facts, path_of(path))
+}
+
+/// A name as a key or a list item: bare when that is safe, else in quotes.
+priv fn written_name(name: str) -> str {
+    if name == "" { return quoted(name) }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b == '.') { return quoted(name) }
+    }
+    name.clone()
+}
+
+/// What `lines`, the value of a key `x`, mean on their own, moved to `at`.
+priv fn meant(lines: Vec<str>, at: str) -> Vec<Fact> fails { CantEdit } {
+    let facts = facts_of(std.text.join(lines, "\n"))?
+    let out: Vec<Fact> = []
+    for f in facts {
+        if under(f.path, "x") { out.push(Fact { path: "$at${f.path[1..f.path.len()]}", value: f.value.clone() }) }
+    }
+    out
+}
+
+priv fn one_word(token: str) -> str fails { CantEdit } {
+    let t = token.trim()
+    if t.contains("\n") { fail CantEdit { why: "Write the value on one line." } }
+    let facts = facts_of("x: $t") catch { _ => fail CantEdit { why: "$t isn't a value YAML can read." } }
+    if facts.find({ f => f.path == "x" }) is .None { fail CantEdit { why: "$t isn't a value YAML can read." } }
+    t.clone()
+}
+
+priv fn odd_at(path: Vec<str>) -> CantEdit { CantEdit { why: "${std.text.join(path, ".")} is written in a way swapdeck can't edit safely. Change it by hand." } }
+
+/// The list after `indent: ` for the items wanted. An item that stays keeps its line, with the comments above it.
+priv fn item_lines(old: Vec<str>, texts: Vec<str>, want: Vec<str>, indent: u64, end: str) -> Vec<str> {
+    let blocks: Vec<(str, Vec<str>)> = []
+    let held: Vec<str> = []
+    let n: u64 = 0
+    for line in old {
+        if line.trim().starts_with("-") && n < texts.len() {
+            held.push(line.replace("\r", ""))
+            blocks.push((texts[n].clone(), std.mem.replace(mut held, [])))
+            n += 1
+        } else {
+            held.push(line.replace("\r", ""))
+        }
+    }
+    let out: Vec<str> = []
+    let used: Vec<u64> = []
+    for w in want {
+        let found: Option<u64> = .None
+        for i in 0..blocks.len() { if blocks[i].0 == w && !used.contains(i) { found = .Some(i); break } }
+        if found is .Some(i) {
+            used.push(i)
+            for l in blocks[i].1 { out.push("$l$end") }
+        } else {
+            out.push("${pad(indent)}- ${quoted(w)}$end")
+        }
+    }
+    out
+}
+
+/// The file with the key at `path` holding `value`. Maps on the way that aren't there yet are added, and
+/// one left with nothing in it goes, unless someone wrote a comment in it.
+pub fn with_key(text: str, path: Vec<str>, value: KeyValue) -> str fails { CantEdit } {
+    let facts = facts_of(text)?
+    let at = path_of(path)
+    let there = look(facts, at) is .Some(_)
+    let lines = text.split("\n")
+    let end = cr(lines)
+    let odd = odd_at(path)
+    if value is .Gone {
+        if !there { return text.clone() }
+        let .Some(k) = find_key(lines, path) else { fail odd }
+        // Up to the model, or the top of the file, as long as there is nothing else in the map.
+        let floor: u64 = if path[0] == "models" { 2 } else { 0 }
+        let top = path.len()
+        while top > floor + 1 && below(facts, path_of(path.slice(0, top - 1))).len() == 1 { top -= 1 }
+        let .Some(t) = find_key(lines, path.slice(0, top)) else { fail odd }
+        let noted = false
+        for i in t.at..t.end { if (i < k.at || i >= k.end) && lines[i].contains("#") { noted = true } }
+        if noted && top < path.len() {
+            let changes: Vec<Change> = [Change { path: at.clone(), now: [] }]
+            let up = path_of(path.slice(0, path.len() - 1))
+            if below(facts, up).len() == 1 { changes.push(change(up, "p")) }
+            // The second change takes the first with it, so the order matters.
+            return checked(text, std.text.join(spliced(lines, k.at, k.end, []), "\n"), changes)?
+        }
+        let from = t.at
+        if top == 1 && from > 0 && lines[from - 1].trim() == "" && t.end == lines.len() { from -= 1 }
+        let out = spliced(lines, from, t.end, [])
+        // The file keeps its last line break.
+        if t.end == lines.len() && text.ends_with("\n") { out.push("") }
+        return checked(text, std.text.join(out, "\n"), [Change { path: path_of(path.slice(0, top)), now: [] }])?
+    }
+    if there {
+        let .Some(k) = find_key(lines, path) else { fail odd }
+        let line = lines[k.at].clone()
+        let rest = line[k.colon + 1..line.len()].trim()
+        if value is .List(want) {
+            let old = look(facts, at) ?? ""
+            if old == "[" && !rest.starts_with("[") {
+                let texts: Vec<str> = below(facts, at).map { i => single(look(facts, "$at$SEP$i") ?? "") }
+                let body = lines.slice(k.at + 1, k.end)
+                let indent = k.indent + 2
+                for l in body { if l.trim().starts_with("-") { indent = indent_of(l); break } }
+                let items = item_lines(body, texts, want, indent, end)
+                let snippet: Vec<str> = ["x:"]
+                for l in items { snippet.push(l.clone()) }
+                let now: Vec<Fact> = []
+                if want.is_empty() { now.push(Fact { path: at.clone(), value: "[" }) } else { now = meant(snippet, at)? }
+                if want.is_empty() { lines[k.at] = "${line[0..k.colon + 1]} []$end" }
+                return checked(text, std.text.join(spliced(lines, k.at + 1, k.end, items), "\n"), [Change { path: at.clone(), now }])?
+            }
+        }
+        for i in k.at + 1..k.end { if !is_note(lines[i]) { fail odd } }
+        let token = match value {
+            .Word(w) => one_word(w)?
+            .Text(s) => quoted(s)
+            .List(want) => "[${std.text.join(want.map { s => quoted(s) }, ", ")}]"
+            .Gone => ""
+        }
+        if rest.starts_with("[") || rest.starts_with("{") {
+            let from = k.colon + 1
+            while line.byte(from) == ' ' { from += 1 }
+            let close = if line.byte(from) == '[' { "]" } else { "}" }
+            let to = from
+            for i in from..line.len() { if line.byte(i) == close.byte(0) { to = i + 1 } }
+            if to == from { fail odd }
+            lines[k.at] = "${line[0..from]}$token${line[to..line.len()]}"
+        } else {
+            let .Some(w) = value_at(line, k.colon) else { fail odd }
+            lines[k.at] = replaced(line, w, token)
+        }
+        return checked(text, std.text.join(lines, "\n"), [Change { path: at.clone(), now: meant(["x: $token"], at)? }])?
+    }
+    // Go down as far as the file goes, and write the rest there.
+    let depth: u64 = 0
+    while depth + 1 < path.len() && look(facts, path_of(path.slice(0, depth + 1))) is .Some(_) { depth += 1 }
+    if path[0] == "models" && depth < 2 { fail CantEdit { why: "swapdeck can't find that model in the file." } }
+    let into = lines.len()
+    let indent: u64 = 0
+    let new: Vec<str> = []
+    let changes: Vec<Change> = []
+    if depth > 0 {
+        let .Some(k) = find_key(lines, path.slice(0, depth)) else { fail odd }
+        let .Some(w) = value_at(lines[k.at], k.colon) else { fail odd }
+        if w.from != w.to { fail odd }
+        let inner = inside(lines, k)
+        indent = if inner.is_empty() { k.indent + 2 } else { inner[0].indent }
+        into = k.end
+        let here = path_of(path.slice(0, depth))
+        if inner.is_empty() {
+            if look(facts, here) != .Some("{") { changes.push(Change { path: here.clone(), now: [Fact { path: here, value: "{" }] }) }
+        }
+    } else {
+        while into > 0 && lines[into - 1].trim() == "" { into -= 1 }
+        if into > 0 { new.push(end.clone()) }
+    }
+    let now: Vec<Fact> = []
+    for i in depth..path.len() - 1 {
+        new.push("${pad(indent)}${written_name(path[i])}:$end")
+        now.push(Fact { path: path_of(path.slice(0, i + 1)), value: "{" })
+        indent += 2
+    }
+    let name = written_name(path[path.len() - 1])
+    match value {
+        .List(want) => if want.is_empty() {
+            new.push("${pad(indent)}$name: []$end")
+            now.push(Fact { path: at.clone(), value: "[" })
+        } else {
+            new.push("${pad(indent)}$name:$end")
+            let snippet: Vec<str> = ["x:"]
+            for s in want { new.push("${pad(indent + 2)}- ${quoted(s)}$end"); snippet.push("  - ${quoted(s)}") }
+            for f in meant(snippet, at)? { now.push(f.clone()) }
+        }
+        .Word(w) => {
+            let token = one_word(w)?
+            new.push("${pad(indent)}$name: $token$end")
+            for f in meant(["x: $token"], at)? { now.push(f.clone()) }
+        }
+        .Text(s) => {
+            new.push("${pad(indent)}$name: ${quoted(s)}$end")
+            for f in meant(["x: ${quoted(s)}"], at)? { now.push(f.clone()) }
+        }
+        .Gone => {}
+    }
+    changes.push(Change { path: path_of(path.slice(0, depth + 1)), now })
+    if into == lines.len() && into > 0 {
+        // The file ends without a line break. The line above needs one now.
+        lines[into - 1].push(end)
+        if end != "" { let last = new.pop() ?? ""; new.push(last.replace("\r", "")) }
+    }
+    checked(text, std.text.join(spliced(lines, into, into, new), "\n"), changes)?
+}

@@ -1,0 +1,229 @@
+/// Every setting llama-swap v286's config file takes, with a short label, what it does and what it is
+/// when the file doesn't say. The page under Set up is drawn from this list.
+namespace swapdeck
+
+/// One setting. `path` is its place in the file, with `*` where a name or a number in a list goes.
+pub struct Opt {
+    pub path: str
+    /// text, number, switch, command, list, map, section, any, or `choice:` and the words.
+    pub kind: str
+    pub fallback: str = ""
+    pub label: str = ""
+    pub help: str = ""
+    /// The heading it comes under.
+    pub part: str = ""
+    /// An entry that has it can't do without it.
+    pub needed: bool = false
+    pub secret: bool = false
+}
+
+pub fn options() -> Vec<Opt> {
+    let out: Vec<Opt> = []
+    let part = ""
+    for line in OPTIONS.split("\n") {
+        let l = line.trim()
+        if l == "" { continue }
+        if l.starts_with("# ") { part = l[2..l.len()].clone(); continue }
+        let cells = l.split("|")
+        let kind = cells[1].clone()
+        let needed = kind.ends_with("!")
+        if needed { kind = kind[0..kind.len() - 1].clone() }
+        let secret = kind.ends_with("*")
+        if secret { kind = kind[0..kind.len() - 1].clone() }
+        out.push(Opt { path: cells[0].clone(), kind, fallback: cells[2].clone(), label: cells[3].clone(), help: cells[4].clone(), part: part.clone(), needed, secret })
+    }
+    out
+}
+
+/// path | kind | when unset | label | help. A kind ending in `!` is required, in `*` is hidden on screen.
+priv const OPTIONS: str = r#"
+# Loading and unloading
+healthCheckTimeout|number|120|Time allowed to load|Seconds a model may take to get ready. 15 at least.
+globalTTL|number|0|Unload idle models after|Seconds without a request. 0 keeps them loaded.
+unloadTimeout|number|10|Time allowed to stop|Seconds before a model's program is killed.
+startPort|number|5800|First port for models|${PORT} counts up from here.
+sendLoadingState|switch|false|Tell chat apps a model is loading|Sends progress in the reasoning field.
+hooks|section||At startup|Things llama-swap does when it starts.
+hooks.on_startup|section||When llama-swap starts|
+hooks.on_startup.preload|list||Load these models|Models that share the card need a group, or they swap each other out.
+hooks.on_startup.profile|text||Turn on this profile|The name of one under Profiles.
+# Requests
+globalConcurrencyLimit|number|0|Requests at once, all models|More are refused with error 429. 0 is no limit.
+maxRequestBodyMB|number|250|Largest request, MB|Raise it for big audio files or many pictures.
+includeAliasesInList|switch|false|List other names too|Shows each model's aliases in the model list.
+upstream|section||Pass-through addresses|The /upstream address.
+upstream.ignorePaths|list|web page files|Paths that don't load a model|Regular expressions.
+# Models running together
+groups|map||Groups|Which models stay loaded together.
+groups.*|section||Group|
+groups.*.members|list!||Models in it|A model can be in one group.
+groups.*.swap|switch|true|One at a time|Off lets all its models run together.
+groups.*.exclusive|switch|true|Unload other groups|When one of these loads.
+groups.*.persistent|switch|false|Never unloaded by others|
+matrix|section||Matrix|Allowed combinations. Use this or groups, not both.
+matrix.vars|map!||Short names|Up to 8 letters or digits for each model.
+matrix.sets|map!||Allowed sets|Such as a & b, or a | b.
+matrix.evict_costs|map|1 each|Cost of unloading|Higher stays loaded longer.
+routing|section||Routing|How llama-swap picks what runs and what waits.
+routing.router|section||Which models fit together|
+routing.router.use|choice:group,matrix,capacity|group|Method|Groups, a matrix, or room on the card.
+routing.router.settings|section||Settings of each method|
+routing.router.settings.groups|map||Groups|Which models stay loaded together.
+routing.router.settings.groups.*|section||Group|
+routing.router.settings.groups.*.members|list!||Models in it|A model can be in one group.
+routing.router.settings.groups.*.swap|switch|true|One at a time|Off lets all its models run together.
+routing.router.settings.groups.*.exclusive|switch|true|Unload other groups|When one of these loads.
+routing.router.settings.groups.*.persistent|switch|false|Never unloaded by others|
+routing.router.settings.matrix|section||Matrix|
+routing.router.settings.matrix.vars|map!||Short names|Up to 8 letters or digits for each model.
+routing.router.settings.matrix.sets|map!||Allowed sets|Such as a & b, or a | b.
+routing.router.settings.matrix.evict_costs|map|1 each|Cost of unloading|Higher stays loaded longer.
+routing.router.settings.capacity|section||Capacity|
+routing.router.settings.capacity.pools|map!||Room there is|A name and a number, such as gpu0 and 24000.
+routing.scheduler|section||Queue|Which waiting request goes next.
+routing.scheduler.use|choice:fifo|fifo|Scheduler|
+routing.scheduler.settings|section||Queue settings|
+routing.scheduler.settings.fifo|section||fifo|
+routing.scheduler.settings.fifo.priority|map||Priorities|Higher goes first. 0 is usual.
+# Names and shortcuts
+macros|map||Macros|Text used again as ${name}. Can hold a path or options.
+profiles|map||Profiles|Sets of name swaps, switched while running.
+profiles.*|section||Profile|
+profiles.*.description|text||Description|
+profiles.*.pins|map!||Name swaps|Asked-for name, then the model that answers.
+selectors|map||Selectors|A made-up model name that picks a real one.
+selectors.*|section||Selector|
+selectors.*.strategy|choice:warm,pin,spillover,fit!||How it picks|
+selectors.*.targets|list!||Models to pick from|
+selectors.*.name|text||Shown as|
+selectors.*.description|text||Description|
+selectors.*.unlisted|switch|false|Hide from the model list|
+selectors.*.metadata|any||Extra details|Passed on in the model list.
+selectors.*.settings|section||Settings|
+selectors.*.settings.spillover|number|1|Requests before using the next|For spillover.
+selectors.*.settings.no_evict|switch|false|Refuse, don't unload|For fit.
+# Access and safety
+apiKeys|list*|none|API keys|Empty lets anyone who can reach llama-swap use it.
+auth|list||Sign-in rules|Instead of API keys, not with them.
+auth.*|section||Rule|
+auth.*.use|choice:apiKeys,authFile,allow,anonymous!||Kind|
+auth.*.settings|any||Settings|
+grants|list||Extra permissions|For requests already let in.
+grants.*|section||Permission|
+grants.*.use|choice:sourceIP,keyName,header,tailcatNode,rules!||Kind|
+grants.*.settings|any!||Condition|
+grants.*.grants|any||Allows|
+security|section||Browser access|
+security.cors|section||Web pages that may call|
+security.cors.allowedOrigins|list|any page|Allowed web addresses|Such as http://localhost:3000.
+security.cors.allowCredentials|switch|false|Allow cookies and keys|Needs addresses listed.
+security.cors.allowPrivateNetwork|switch|false|Allow public pages to reach a local address|Needs addresses listed.
+security.cors.allowedMethods|list|the usual|Allowed methods|
+security.cors.allowedHeaders|list|what is asked|Allowed headers|
+security.cors.exposedHeaders|list|none|Headers pages may read|
+security.cors.maxAge|number|86400|Browser remembers for, seconds|
+tailcat|section||Tailcat|Share models over a Tailcat network.
+tailcat.allow|list|nobody|Allowed computers|Node keys, or "*".
+tailcat.models|list||Shared models|
+tailcat.admin|switch|false|Share everything, not just models|
+tailcat.debug|switch|false|Detailed Tailcat logs|
+# Other servers
+peers|map||Other servers|Models on other computers, asked for here.
+peers.*|section||Server|
+peers.*.proxy|text!||Address|Such as http://192.168.1.20:8080.
+peers.*.apiKey|text*||API key|Sent to that server.
+peers.*.enablePassthroughAuth|switch|false|Forward the app's key|The other server sees your app's key.
+peers.*.tailcatKey|text||Tailcat key file|
+peers.*.models|list||Its models|Names, or add and remove patterns.
+peers.*.catalog|section||Find its models|
+peers.*.catalog.path|text|/v1/models|List address|
+peers.*.catalog.refresh|number|120|Seconds between checks|
+peers.*.catalog.limit|number|512|Most models kept|
+peers.*.catalog.transitive|switch|false|Include its own servers' models|
+peers.*.filters|section||Change requests|
+peers.*.filters.stripParams|text||Remove from requests|Names with commas between.
+peers.*.filters.setParams|map||Set in requests|
+peers.*.timeouts|section||Time limits|
+peers.*.timeouts.connect|number|30|Connect, seconds|
+peers.*.timeouts.keepalive|number|30|Keep alive, seconds|
+peers.*.timeouts.responseHeader|number|60|First reply, seconds|
+peers.*.timeouts.tlsHandshake|number|10|TLS handshake, seconds|
+peers.*.timeouts.idleConn|number|90|Idle connection, seconds|
+# Logs, history and monitoring
+logLevel|choice:debug,info,warn,error|info|How much to log|swapdeck needs info to notice other apps pausing.
+logTimeFormat|choice:,ansic,unixdate,rubydate,rfc822,rfc822z,rfc850,rfc1123,rfc1123z,rfc3339,rfc3339nano,kitchen,stamp,stampmilli,stampmicro,stampnano|no time|Time on log lines|
+logToStdout|text|proxy|What is printed|proxy, upstream, http, both or none.
+store|section||Saved history|
+store.path|text!||History file|Keeps llama-swap's history across restarts.
+store.persistCaptures|switch|false|Save requests and replies too|In a second file.
+metricsMaxInMemory|number|1000|Requests remembered|Without a history file.
+captureBuffer|number|5|Saved requests and replies, MB|0 turns it off.
+performance|section||Monitoring|CPU, memory and graphics card readings.
+performance.disabled|switch|false|Turn monitoring off|
+performance.every|text|5s|Time between readings|5s at least.
+performance.disableIdlePause|switch|false|Keep reading while idle|Costs power on a sleeping card.
+performance.monitors|list|found by itself|Monitors|
+performance.monitors.*|section||Monitor|
+performance.monitors.*.use|choice:sysmon,nvidia-smi,rocm-smi,lactd,mactop,ioreg,d3dkmt,sysfs,xpu-smi,testdata-smi!||Program|
+performance.monitors.*.settings|any||Settings|
+helpagent|section||Help page|In llama-swap's web page.
+helpagent.disable|switch|false|Turn the help page off|Also turns off its MCP address.
+ui|section||llama-swap's web page|
+ui.activity|section||Activity page|
+ui.activity.session_id|list|X-Session-ID, X-Litellm-Session-Id|Headers that name a session|
+ui.session|section||Sign-in|
+ui.session.ttl|text|168h|Signed out after unused|
+ui.session.maxLifetime|text|720h|Signed out after|
+ui.session.secret|text*||Cookie secret|32 characters at least. Keeps sign-ins over restarts.
+# Starting it
+models.*.cmd|command!||Start command|The program and options that run it.
+models.*.cmdStop|text||Stop command|Empty stops the program directly. ${PID} is its number.
+models.*.env|list||Environment variables|NAME=value, such as CUDA_VISIBLE_DEVICES=0.
+models.*.proxy|text|http://localhost:${PORT}|Address it listens on|Needed only with a port of your own.
+models.*.checkEndpoint|text|/health|Ready check|none skips the check.
+models.*.macros|map||Macros|Text for this model, used as ${name}.
+# Stopping it
+models.*.ttl|number|-1|Unload after no requests for|Seconds. 0 never, -1 the global one.
+models.*.unloadTimeout|number|the global one|Time allowed to stop|Seconds before it is killed.
+# Names and listing
+models.*.name|text||Shown as|
+models.*.description|text||Description|
+models.*.aliases|list||Also answers to|Other names apps can ask for.
+models.*.useModelName|text||Name sent to the program|If it expects its own.
+models.*.unlisted|switch|false|Hide from the model list|It still answers.
+models.*.metadata|any||Extra details|Passed on in the model list.
+models.*.capabilities|section||What it can do|Told to apps. Found by itself if unset.
+models.*.capabilities.in|list|found by itself|Takes in|text, image, audio.
+models.*.capabilities.out|list|found by itself|Gives out|
+models.*.capabilities.tools|switch|false|Calls tools|
+models.*.capabilities.context|number|found by itself|Context length|
+models.*.capabilities.reasoning|any|false|Reasoning effort|
+models.*.capabilities.reasoning_efforts|list|found by itself|Effort levels|
+models.*.capabilities.reranker|switch|false|Ranks results|
+models.*.capabilities.embeddings|switch|false|Makes embeddings|
+models.*.capabilities.voices|list|asks the model|Voices|
+models.*.capabilities.disableAuto|switch|false|Don't ask the model|
+# Requests
+models.*.concurrencyLimit|number|10|Requests at once|Waiting ones count. More are refused.
+models.*.filters|section||Change requests|Before the model sees them.
+models.*.filters.stripParams|text||Remove from requests|Names such as temperature, top_p.
+models.*.filters.setParams|map||Set in requests|A name ending in ? only fills a gap.
+models.*.filters.setParamsByID|map||Set by the name asked for|Each name becomes an extra model name.
+models.*.filters.setParamsByID.*|map||Settings|
+models.*.sendLoadingState|switch|the global one|Tell chat apps it is loading|
+models.*.timeouts|section||Time limits|
+models.*.timeouts.connect|number|30|Connect, seconds|
+models.*.timeouts.keepalive|number|30|Keep alive, seconds|
+models.*.timeouts.responseHeader|number|0|First reply, seconds|0 is no limit.
+models.*.timeouts.tlsHandshake|number|10|TLS handshake, seconds|
+models.*.timeouts.expectContinue|number|1|Expect-Continue, seconds|
+models.*.timeouts.idleConn|number|90|Idle connection, seconds|
+models.*.disableKeepAlives|switch|false|New connection each time|For programs that drop idle ones.
+models.*.disablePassthroughAuth|switch|false|Don't forward the app's key|
+models.*.compat|section||Compatibility|
+models.*.compat.ignoreWebsockets|switch|false|Websockets don't load it|
+models.*.async|section||Background jobs|Such as video.
+models.*.async.wait|number|60|Keep loaded after a job, seconds|0 waits without a limit.
+models.*.capacities|map||Room it needs|For the capacity method.
+models.*.evict_cost|number|0|Cost of unloading|Higher stays loaded longer.
+"#

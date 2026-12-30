@@ -175,7 +175,7 @@ pub fn Edition.command(e: Edition) -> str {
 pub fn Deck.restart_hold(d: Deck) -> str {
     if !d.library.moves.is_empty() || d.builds.haul is .Some(_) { return "Waiting for the download to finish" }
     if d.conf.saving { return "Waiting for the settings to be saved" }
-    if d.conf.is_open() && d.conf.draft != d.conf.text { return "Save or undo the changes in Set up first" }
+    if d.conf.is_open() && d.globals.is_edited(d.conf) { return "Save or discard the changes to llama-swap's settings first" }
     ""
 }
 

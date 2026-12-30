@@ -1,0 +1,25 @@
+/// The list of llama-swap's settings.
+namespace swapdeck
+
+test "every setting has a label, a kind that is known and one place" {
+    let all = options()
+    assert all.len() > 150
+    let seen: Vec<str> = []
+    for o in all {
+        assert o.path != "" && o.label != "" && o.part != ""
+        let plain: Vec<str> = ["text", "number", "switch", "command", "list", "map", "section", "any"]
+        assert plain.contains(o.kind.clone()) || o.kind.starts_with("choice:")
+        assert !seen.contains(o.path)
+        seen.push(o.path.clone())
+    }
+}
+
+test "a setting inside another comes with the one around it" {
+    let all = options()
+    for o in all {
+        let parts = o.path.split(".")
+        if parts.len() < 2 || o.path.starts_with("models.*.") && parts.len() == 3 { continue }
+        let around = std.text.join(parts.slice(0, parts.len() - 1), ".")
+        assert all.find({ a => a.path == around }) is .Some(_)
+    }
+}
