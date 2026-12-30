@@ -565,3 +565,43 @@ test "asks for llama-swap's version once, on Settings" {
     hear(mut d, .Down { why: "gone", denied: false })
     assert d.version == "" && !d.version_asked
 }
+
+test "a pause question counts the requests again" {
+    let d = live()
+    d.flights = [flight("1", "a"), flight("2", "a")]
+    on(mut d, .Pause)
+    let .Some(q) = d.ask else { assert false; return }
+    assert d.question_body(q) == "2 requests are still running and will be cut off."
+    d.flights = [flight("1", "a")]
+    assert d.question_body(q) == "1 request is still running and will be cut off."
+    d.flights = []
+    assert d.question_body(q) == "The requests that were running have finished. Nothing will be cut off."
+}
+
+test "a model has one name, unless two share it" {
+    let d = live()
+    d.named = [Model { id: "a", name: "Coder" }, Model { id: "b" }]
+    assert d.name_of("a") == "Coder" && d.name_of("b") == "b" && d.name_of("gone") == "gone"
+    d.named = [Model { id: "a", name: "Coder" }, Model { id: "b", name: "Coder" }]
+    assert d.name_of("a") == "a" && d.names_of(["a", "b"]) == "a, b"
+}
+
+test "a lost connection says where, and when it was last there" {
+    let d = live()
+    d.wall = 3_723
+    d.named = [Model { id: "a", name: "Coder" }]
+    hear(mut d, .Down { why: "Nothing is answering at that address", denied: false })
+    assert d.down_why() == "Nothing is answering at http://127.0.0.1:8100"
+    // A later try that fails doesn't move the time it was last heard.
+    d.wall = 9_000
+    hear(mut d, .Down { why: "Nothing is answering at that address", denied: false })
+    assert d.heard_at == 3_723 && time_of_day(d.heard_at, 0) == "01:02"
+    assert d.name_of("a") == "Coder" && d.says_down()
+}
+
+test "a failed request says why" {
+    let r = Row { id: 1, req_path: "/v1/embeddings", resp_status_code: 404, error_msg: "no router for requested model" }
+    assert r.failed() && r.kind() == "embeddings"
+    assert r.failure() == "Failed (404) on /v1/embeddings: no router for requested model"
+    assert !Row { id: 2, req_path: "/v1/chat/completions", resp_status_code: 200 }.failed()
+}

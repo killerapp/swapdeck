@@ -54,7 +54,7 @@ priv fn plan_row(d: Deck, p: Plan, i: u64, mut v: ui.View<Msg>) {
     let others = d.builds.others(p)
     let open = d.builds.switching == p.model
     v.row("plan$i", ui.Box { gap: 12.0, h: .Fixed(26.0), align: .Center }) { mut v =>
-        cell(mut v, "model", p.model, .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+        cell(mut v, "model", d.name_of(p.model), .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
         cell(mut v, "engine", engine_text(engine_of(p.exe), build_number(p.exe)), .Fixed(150.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
         let eyes = match p.sees { .Some(true) => "Text and images", .Some(false) => "Text only", .None => "" }
         cell(mut v, "eyes", eyes, .Fixed(110.0), ink(mut v, 12.5, ui.FACE_REGULAR, if p.sees is .Some(true) { t.text } else { t.muted }))
@@ -116,7 +116,7 @@ pub fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
         cell(mut v, "name", build_name(x, d.zone), .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
         cell(mut v, "on", x.on, .Fixed(80.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         cell(mut v, "size", size_text(x.bytes), .Fixed(70.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
-        let used = if users.is_empty() { if d.builds.names(x.dir) { "Named in llama-swap's config" } else { "Not used by any model" } } else { "Used by ${std.text.join(users, ", ")}" }
+        let used = if users.is_empty() { if d.builds.names(x.dir) { "Named in llama-swap's config" } else { "Not used by any model" } } else { "Used by ${d.names_of(users)}" }
         v.text_box("used", used, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, if users.is_empty() { t.subtle } else { t.muted }))
         move_button(d, x, mut v, .Ghost)
         if d.can_drop(x) { button(mut v, "drop", "Remove", .Ghost, false, .Builds(.Drop(x.dir.clone()))) }

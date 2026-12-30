@@ -23,7 +23,7 @@ pub fn waiting_panel(d: Deck, line: Vec<Waiting>, mut v: ui.View<Msg>) {
                 let app = app_of(f.req_headers)
                 v.col("what", ui.Box { gap: 1.0 }) { mut v =>
                     cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
-                    cell(mut v, "model", f.model, .Fill, soft)
+                    cell(mut v, "model", d.name_of(f.model), .Fill, soft)
                 }
                 cell(mut v, "why", w.why, .Fill, soft)
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
