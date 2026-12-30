@@ -105,6 +105,10 @@ pub struct Side {
     pub hold: Hold = Hold {}
     /// How many graphics cards there are.
     pub cards: i32 = 0
+    /// The server's name, when there is more than one to tell apart.
+    pub server: str = ""
+    /// llama-swap runs on another computer, so this one's card and processor say nothing about it.
+    pub far: bool = false
     /// The number of the card the readings are about, and the others when they are to be shown.
     pub main: i32 = 0
     pub others: Vec<OtherCard> = []
@@ -116,6 +120,8 @@ pub struct OtherCard { pub number: i32, pub busy: i32 = -1, pub heat: i32 = -1, 
 
 /// What the strip says. `r` is what `Strip.readings` gives.
 pub fn strip_text(d: Deck, r: [i32], side: Side) -> str {
+    let named = if side.server == "" { "" } else { "\t$STRONG${short(plain(side.server))}" }
+    if side.far { return "$LOGO$named\t${far_card(d.gauges)}\t$WORDS${swap_text(d, side)}$END" }
     let heat = heat_text(r[1])
     let memory = if r[3] <= 0 { "" } else { "  $METER  ${number("${gib(r[2])} GB", "${gib(r[3])} GB")}" }
     let graph = if r[0] < 0 && r[3] <= 0 { "" } else { "  $GRAPH" }
@@ -127,7 +133,18 @@ pub fn strip_text(d: Deck, r: [i32], side: Side) -> str {
         let used = if c.used < 0 { "" } else { "  ${number("${gib(c.used)} GB", "88.8 GB")}" }
         more = "$more\t${QUIET}GPU ${c.number} ${percent(c.busy)}${heat_text(c.heat)}$used"
     }
-    "$LOGO\t${QUIET}GPU$main ${percent(r[0])}$graph$heat$memory$more\t${QUIET}CPU ${percent(r[4])}\t$words"
+    "$LOGO$named\t${QUIET}GPU$main ${percent(r[0])}$graph$heat$memory$more\t${QUIET}CPU ${percent(r[4])}\t$words"
+}
+
+/// The card of another computer, as llama-swap there reads it. It only does while a model is loaded.
+priv fn far_card(g: Gauges) -> str {
+    let used = latest(g, g.used)
+    let busy = latest(g, g.util)
+    if used is .None && busy is .None { return "${QUIET}card not read" }
+    let total = if end_of(g.total) is .Some(x) { x.value } else { 0.0 }
+    let heat = if latest(g, g.temp) is .Some(c) { c.to_i32() } else { -1 }
+    let memory = if used is .Some(x) { "  ${number("${tenths(x / 1_073_741_824.0)} GB", "${tenths(total / 1_073_741_824.0)} GB")}" } else { "" }
+    "${QUIET}GPU ${percent(if busy is .Some(x) { (x + 0.5).to_i32() } else { -1 })}${heat_text(heat)}$memory"
 }
 
 priv fn heat_text(c: i32) -> str {
@@ -213,6 +230,9 @@ priv fn Hold.left(h: Hold, d: Deck) -> str {
     if h.until > 0 && d.pause_is_mine() { ", ${(h.until - d.wall + 59) / 60} min left" } else { "" }
 }
 
+/// A pause with a time on it that this overlay still has to end, or has just asked to.
+pub fn Hold.ends_here(h: Hold, d: Deck) -> bool { h.until > 0 && d.wall < h.until + 30 && d.pause.all && d.pause_is_mine() }
+
 /// Starts, ends and drops the timer. Only a pause that is the overlay's own and nobody else's ends by
 /// itself. True when `until` changed.
 pub fn Hold.step(mut h: Hold, mut d: Deck) -> bool {
@@ -286,6 +306,9 @@ priv fn clock_of(at: i64, zone: i64) -> str {
     "${two(s / 3600)}:${two(s % 3600 / 60)}"
 }
 
+/// How often another computer's card is asked for.
+priv const FAR_NS: u64 = 5_000_000_000
+
 /// How often the numbers are read, and how often Settings is checked for a new address.
 priv const READ_NS: u64 = 1_000_000_000
 priv const CHECK_NS: u64 = 10_000_000_000
@@ -310,7 +333,7 @@ pub fn run_overlay(dir: str) -> u8
 
 /// True means Settings changed and to connect again.
 priv fn overlay_session(s: Server, to: Target, way: Tunnel, mut p: Place, dir: str) -> bool
-    needs { Strip, std.sys.Fs, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+    needs { Strip, std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
 {
     let jobs = std.sync.Channel.new<Job>(0)
     let news = std.sync.Channel.new<News>(0)
@@ -337,7 +360,7 @@ priv fn overlay_session(s: Server, to: Target, way: Tunnel, mut p: Place, dir: s
 }
 
 priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>, mut p: Place, dir: str) -> bool
-    needs { Strip, std.sys.Fs, std.sys.Clock }
+    needs { Strip, std.sys.Fs, std.sys.Env, std.sys.Clock }
 {
     let d = Deck.start(s.url, s.key_file)
     let r: [i32; 5] = [-1, -1, -1, -1, -1]
@@ -347,6 +370,9 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
     d.skim = true
     d.zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     let side = Side {}
+    let computer = std.sys.Env.var("COMPUTERNAME") ?? ""
+    side.far = s.ssh != "" || !(s.here || is_here(s.url, computer))
+    if load_settings(dir).servers.len() > 1 { side.server = s.title() }
     // The overlay closed, or lost sight of llama-swap, before a pause ended.
     if p.url == s.place() { side.hold.until = p.until }
     let place: [i32; 5] = [0, 0, 0, 0, 0]
@@ -358,6 +384,7 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
     let checked = std.sys.Clock.now()
     let read: u64 = 0
     let looked: u64 = 0
+    let gauged: u64 = 0
     loop {
         d.now = std.sys.Clock.now()
         d.wall = std.sys.Clock.wall().ns / 1_000_000_000
@@ -415,13 +442,18 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
         } else if asking { Strip.unask(); asking = false }
         if d.fault == "" { fault_at = d.now }
         else if d.now - fault_at > FAULT_NS { d.fault = "" }
-        for j in std.mem.replace(mut d.out, []) { if j.is_for_strip() { let _ = jobs.try_send(j.clone()) } }
+        for j in std.mem.replace(mut d.out, []) { if j.is_for_strip() || side.far && j is .FetchGauges(_) { let _ = jobs.try_send(j.clone()) } }
         if d.now - read >= READ_NS {
             read = d.now
             Strip.readings(mut r)
-            side.cards = Strip.cards()
-            side.others = if p.every && side.cards > 1 { other_cards(mut side.main) } else { [] }
-            look_around(d, r, mut side, mut looked)
+            if !side.far {
+                side.cards = Strip.cards()
+                side.others = if p.every && side.cards > 1 { other_cards(mut side.main) } else { [] }
+                look_around(d, r, mut side, mut looked)
+            } else if d.is_live() && d.now - gauged >= FAR_NS {
+                gauged = d.now
+                d.send(.FetchGauges(d.gauges.newest()))
+            }
             Strip.show(bytes_of(strip_text(d, r, side)).view_of())
         }
         lines = menu_of(d, side)
@@ -439,7 +471,9 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
         if d.now - checked >= CHECK_NS {
             checked = d.now
             let now = load_settings(dir).now()
-            if now.place() != s.place() || now.key_file != s.key_file {
+            // A timed pause ends only while the overlay is at its server, so it stays until then.
+            let holding = side.hold.ends_here(d)
+            if now.place() != s.place() && !holding || now.place() == s.place() && now.key_file != s.key_file {
                 if asking { Strip.unask() }
                 return true
             }

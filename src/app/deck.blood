@@ -33,6 +33,11 @@ pub enum Step { Ask(Job), Forget, Move(u64), Library(HubJob), Leave, Fetch(Order
 /// What the person did.
 pub enum Msg {
     Open(Page)
+    /// Open one thing on top of the page, or go back from it.
+    Show(Detail)
+    Back
+    /// Set up one model in llama-swap's config.
+    SetUp(str)
     /// The address leads to this computer, although it doesn't look like it.
     Here
     /// Show one of the views of Models: files here, finding more, setting up, engines, the queue.
@@ -86,6 +91,10 @@ pub enum Msg {
 
 pub struct Deck {
     pub page: Page = .Live
+    /// What is open on top of the page, newest last.
+    pub trail: Vec<Detail> = []
+    /// Servers that were left while a pause from this window was on, by `Server.place`.
+    pub left_paused: Vec<str> = []
     /// The page of Models that was open last.
     pub models_page: Page = .Library
     pub link: Link = .Connecting
@@ -282,9 +291,9 @@ pub fn tidy_url(typed: str) -> str {
     }
 }
 
-/// Asks llama-swap for its version when a page that shows it is open.
+/// Asks llama-swap for its version, which every page shows.
 fn Deck.ask_version(mut d: Deck) {
-    if d.version_asked || d.page != .Settings && d.page != .Server || !d.is_live() { return }
+    if d.version_asked || !d.is_live() { return }
     d.version_asked = true
     d.send(.FetchVersion)
 }
@@ -296,7 +305,17 @@ pub fn on(mut d: Deck, move msg: Msg) {
             if n < 2 { d.library.finding = n == 1 }
             on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else if n == 3 { .Engines } else { .Queue }))
         }
+        .Show(what) => {
+            if d.trail.len() == 0 || d.trail[d.trail.len() - 1] != what { d.trail.push(what.clone()) }
+            d.ask_version()
+        }
+        .Back => { if d.trail.len() > 0 { let _ = d.trail.try_remove(d.trail.len() - 1) } }
+        .SetUp(id) => {
+            on(mut d, .View(2))
+            on(mut d, .Conf(.Pick(id.clone())))
+        }
         .Open(p) => {
+            d.trail = []
             // The file may have changed since it was last looked at.
             if p.shows_files() && d.conf.file != "" { d.conf.wish = .Read }
             if p == .Engines || p == .Server { d.builds.look = true }
@@ -324,7 +343,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             let n = d.flying("")
             if n == 0 { d.send(.Pause); return }
             d.ask = .Some(Question {
-                title: "Pause now?"
+                title: "Pause ${d.current().title()}?"
                 body: ""
                 verb: "Pause"
                 step: .Ask(.Pause)
@@ -591,7 +610,8 @@ pub fn Deck.says_down(d: Deck) -> bool {
 
 /// Why there is no connection, with the address in it rather than "that address".
 pub fn Deck.down_why(d: Deck) -> str {
-    if d.reach is .Failed(told) { return told.clone() }
+    // Whoever shows it ends the sentence.
+    if d.reach is .Failed(told) { return if told.ends_with(".") { told[0..told.len() - 1].clone() } else { told.clone() } }
     let .Down { why, .. } = d.link else { return "" }
     why.replace("that address", d.url)
 }

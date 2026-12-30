@@ -553,12 +553,12 @@ test "the overlay keeps no log lines" {
     assert d.logs.is_empty() && d.pauses == [""]
 }
 
-test "asks for llama-swap's version once, on Settings" {
+test "asks for llama-swap's version once a connection" {
     assert try { parse_version("{\"version\":\"286\",\"commit\":\"ab\"}")? == "v286" && parse_version("{\"version\":\"0\",\"commit\":\"ab\"}")? == "built from ab" && parse_version("{\"version\":\"local_ab\"}")? == "local_ab" && parse_version("{}")? == "" } catch { _ => false }
-    let d = live()
-    d.out = []
+    let d = Deck.start("http://127.0.0.1:8100", "")
+    hear(mut d, .Up)
     on(mut d, .Open(.Settings))
-    on(mut d, .Open(.Settings))
+    on(mut d, .Show(.Versions))
     assert d.out.filter({ j => j == .FetchVersion }).len() == 1
     hear(mut d, .Version("v286"))
     assert d.version == "v286"
@@ -623,4 +623,66 @@ test "a failed request says why" {
     assert r.failed() && r.kind() == "embeddings"
     assert r.failure() == "Failed (404) on /v1/embeddings: no router for requested model"
     assert !Row { id: 2, req_path: "/v1/chat/completions", resp_status_code: 200 }.failed()
+}
+
+test "things opened on a page draw, and Back returns" {
+    for what in [Detail.Model("a"), .Model("nothing"), .Flight("1"), .Flight("9"), .Past(1), .Past(9), .Gauge(0), .Gauge(3), .Versions] {
+        let d = live()
+        d.flights = [flight("1", "a")]
+        d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
+        d.gauges = Gauges { name: "card", now: 9_000, used: [Reading { at: 1_000, value: 1.0 }, Reading { at: 8_000, value: 2.0 }] }
+        on(mut d, .Show(what.clone()))
+        on(mut d, .Show(what.clone()))
+        assert d.trail.len() == 1
+        let w = ui.Scene.open<Msg>(256, 1040.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+        assert w.node_count() > 8
+        w.close()
+        on(mut d, .Back)
+        on(mut d, .Back)
+        assert d.trail.is_empty()
+        on(mut d, .Show(.Versions))
+        on(mut d, .Open(.Logs))
+        assert d.trail.is_empty()
+    }
+}
+
+test "a server left paused stays marked until you go back" {
+    let d = live()
+    d.servers = [Server {}, Server { name: "Rack", url: "http://rack:8080" }]
+    let here = d.current().place()
+    d.paused_here = true
+    d.pause = Pause { all: true }
+    d.move_to(1)
+    assert d.left_paused == [here]
+    // What `main` does before it connects to the other one.
+    d.reset()
+    d.move_to(0)
+    assert d.left_paused.is_empty()
+}
+
+test "the overlay names the server, and shows another computer's card from llama-swap" {
+    let d = live()
+    let r: [i32; 5] = [92, 64, 21_900, 24_564, 5]
+    assert !strip_text(d, r, Side {}).contains("Rack")
+    assert strip_text(d, r, Side { server: "Rack" }).contains("Rack")
+    let far = Side { server: "Rack", far: true }
+    let none = strip_text(d, r, far)
+    assert none.contains("card not read") && !none.contains("92%") && !none.contains("CPU")
+    d.gauges = Gauges { now: 9_000, used: [Reading { at: 8_000, value: 2_147_483_648.0 }], total: [Reading { at: 8_000, value: 8_589_934_592.0 }], util: [Reading { at: 8_000, value: 41.0 }], temp: [Reading { at: 8_000, value: 55.0 }] }
+    let read = strip_text(d, r, far)
+    assert read.contains("41%") && read.contains("55 °C") && read.contains("2.0 GB") && !read.contains("21.4")
+}
+
+test "a timed pause of this overlay's holds it at that server" {
+    let d = live()
+    d.paused_here = true
+    d.pause = Pause { all: true }
+    d.pauses = [""]
+    d.wall = 100
+    assert Hold { until: 200 }.ends_here(d)
+    assert !Hold {}.ends_here(d)
+    d.wall = 300
+    assert !Hold { until: 200 }.ends_here(d)
 }
