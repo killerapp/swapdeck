@@ -1,0 +1,253 @@
+/// llama-swap's settings that aren't about one model: what the config file says of them, and the edits
+/// changing them makes. What each is called and what it is without a line is in `options()`.
+namespace swapdeck
+
+/// The sections of `options()` this page leaves to other pages or to the person.
+priv fn not_here() -> Vec<str> { ["models", "routing", "matrix", "ui", "tailcat", "security", "peers", "profiles", "selectors"] }
+
+/// The settings with one value each, from the list of everything the file takes.
+pub fn settings() -> Vec<Opt> {
+    options().filter { o =>
+        let top = o.path.split(".")[0]
+        let one_value = o.kind == "number" || o.kind == "text" || o.kind == "switch" || o.kind.starts_with("choice:")
+        one_value && !o.secret && !o.path.contains("*") && !not_here().contains(top)
+    }
+}
+
+/// The words a choice can be.
+pub fn choices_of(o: Opt) -> Vec<str> {
+    let out: Vec<str> = []
+    let words = if o.kind.starts_with("choice:") { "${o.kind[7..o.kind.len()]}" } else { return out }
+    for w in words.split(",") { out.push("$w") }
+    out
+}
+
+/// The least number llama-swap takes.
+priv fn least(key: str) -> u64 {
+    match key { "healthCheckTimeout" => 15, "startPort" => 2, "maxRequestBodyMB" => 1, _ => 0 }
+}
+
+/// The parts of the file the page only names, because they hold keys or are too involved to change here.
+priv const BY_HAND: [str; 11] = ["apiKeys", "auth", "grants", "peers", "profiles", "selectors", "upstream", "security", "tailcat", "matrix", "ui"]
+
+/// One macro of the file.
+@derive(std.Eq)
+pub struct Macro { pub name: str, pub value: str, pub long: bool }
+
+@derive(std.Eq)
+pub struct Group { pub name: str, pub members: Vec<str>, pub swap: bool, pub exclusive: bool, pub persistent: bool }
+
+/// What the draft of the file says, as the page shows it.
+pub struct Globals {
+    /// Value by setting, only for those the file has a line for.
+    pub set: Map<str, str>
+    pub macros: Vec<Macro>
+    pub groups: Vec<Group>
+    /// Why groups can't be changed here, or "".
+    pub locked: str
+    pub elsewhere: Vec<str>
+    /// The models loaded when llama-swap starts.
+    pub preload: Vec<str>
+}
+
+priv fn in_file(key: str) -> str { path_of(key.split(".")) }
+
+/// Where the groups are: in the `routing` block when the file has a router there, else at the top.
+priv fn groups_at(facts: Vec<Fact>) -> Vec<str> {
+    if look(facts, path_of(["routing", "router"])) is .Some(_) { ["routing", "router", "settings", "groups"] } else { ["groups"] }
+}
+
+priv fn switch_at(facts: Vec<Fact>, path: str, usual: bool) -> bool {
+    match text_at(facts, path) { "true" => true, "false" => false, _ => usual }
+}
+
+pub fn globals_of(text: str) -> Globals fails { CantEdit } {
+    let facts = facts_of(text)?
+    let set: Map<str, str> = Map.new()
+    for s in settings() {
+        let at = in_file(s.path)
+        if look(facts, at) is .Some(_) { set.insert(s.path.clone(), text_at(facts, at)) }
+    }
+    let macros: Vec<Macro> = []
+    for name in below(facts, "macros") {
+        let value = text_at(facts, "macros$SEP$name")
+        let raw = look(facts, "macros$SEP$name") ?? ""
+        macros.push(Macro { name: name.clone(), long: value.contains("\n") || raw == "{" || raw == "[", value })
+    }
+    let way = groups_at(facts)
+    let groups: Vec<Group> = []
+    for name in below(facts, path_of(way)) {
+        let at = "${path_of(way)}$SEP$name"
+        let members: Vec<str> = []
+        for i in below(facts, "$at${SEP}members") { members.push(text_at(facts, "$at${SEP}members$SEP$i")) }
+        groups.push(Group {
+            name: name.clone(), members, swap: switch_at(facts, "$at${SEP}swap", true), exclusive: switch_at(facts, "$at${SEP}exclusive", true)
+            persistent: switch_at(facts, "$at${SEP}persistent", false)
+        })
+    }
+    let router = text_at(facts, path_of(["routing", "router", "use"]))
+    let locked = if look(facts, "matrix") is .Some(_) || router == "matrix" { "This file uses a swap matrix instead of groups. Change it by hand." }
+        else if router == "capacity" { "This file lets llama-swap choose by memory use instead of groups. Change it by hand." }
+        else { "" }
+    let elsewhere: Vec<str> = []
+    for k in BY_HAND { if look(facts, k) is .Some(_) { elsewhere.push(k.clone()) } }
+    let preload: Vec<str> = []
+    for i in below(facts, in_file(PRELOAD)) { preload.push(text_at(facts, "${in_file(PRELOAD)}$SEP$i")) }
+    Globals { set, macros, groups, locked: locked.clone(), elsewhere, preload }
+}
+
+priv fn is_digits(typed: str) -> bool {
+    if typed == "" || typed.len() > 9 { return false }
+    for i in 0..typed.len() { if typed.byte(i) < '0' || typed.byte(i) > '9' { return false } }
+    true
+}
+
+/// Seconds in a time such as `1m30s`. Nothing for what llama-swap wouldn't read.
+priv fn seconds_in(typed: str) -> Option<u64> {
+    let total: u64 = 0
+    let n: u64 = 0
+    let digits = false
+    for i in 0..typed.len() {
+        let b = typed.byte(i)
+        if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64(); digits = true; if n > 1_000_000 { return .None }; continue }
+        if !digits { return .None }
+        total += match b { 's' => n, 'm' => n * 60, 'h' => n * 3600, _ => return .None }
+        n = 0
+        digits = false
+    }
+    if digits || typed == "" { .None } else { .Some(total) }
+}
+
+/// How `typed` is written in the file for setting `s`, or why it can't be. Empty takes the line out.
+priv fn written(s: Opt, typed: str) -> KeyValue fails { CantEdit } {
+    let t = typed.trim()
+    if t == "" { return .Gone }
+    if s.path == "performance.every" {
+        if (seconds_in(t) ?? 0) < 5 { fail CantEdit { why: "${s.label}: write it as 15s or 1m, at least 5s." } }
+        return .Word(t.clone())
+    }
+    if s.kind == "number" {
+        let low = least(s.path)
+        let n = if is_digits(t) { std.num.parse_u64(t) catch { _ => 0 } } else { 0 }
+        if !is_digits(t) || n < low { fail CantEdit { why: "${s.label} is a whole number, $low or more." } }
+        return .Word("$n")
+    }
+    if s.kind == "switch" { return .Word(t.clone()) }
+    let words = choices_of(s)
+    if !words.is_empty() && !words.contains(t) { fail CantEdit { why: "${s.label} can't be $t. It is one of ${std.text.join(words.filter { w => w != "" }, ", ")}." } }
+    .Text(t.clone())
+}
+
+/// Sets one of `settings()`. An empty `typed` removes its line, so llama-swap's default applies.
+pub fn with_setting(text: str, key: str, typed: str) -> str fails { CantEdit } {
+    let s = settings().find({ s => s.path == key }) ?? fail CantEdit { why: "swapdeck doesn't know $key." }
+    let value = written(s, typed)?
+    let path = key.split(".")
+    let facts = facts_of(text)?
+    if key == "store.persistCaptures" && typed == "true" && look(facts, in_file("store.path")) == .None {
+        fail CantEdit { why: "Say where the history file is first." }
+    }
+    // `store:` needs a path, so the rest of it goes when the path does.
+    if key == "store.path" && typed.trim() == "" { return with_key(text, ["store"], .Gone)? }
+    with_key(text, path, value)?
+}
+
+priv const PRELOAD: str = "hooks.on_startup.preload"
+
+/// Has llama-swap load a model when it starts, or not.
+pub fn with_preload(text: str, model: str, on: bool) -> str fails { CantEdit } {
+    let list = globals_of(text)?.preload
+    if list.contains(model) == on { return text.clone() }
+    let next = if on { let l = list.clone(); l.push(model.clone()); l } else { list.filter { m => m != model } }
+    if next.is_empty() {
+        return with_key(text, PRELOAD.split(".").map { p => p.clone() }, .Gone)?
+    }
+    with_key(text, PRELOAD.split(".").map { p => p.clone() }, .List(next))?
+}
+
+priv fn name_ok(name: str) -> bool {
+    if name == "" || name.len() >= 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-') { return false }
+    }
+    true
+}
+
+priv fn use_of(name: str) -> str { "\u{24}{$name}" }
+
+priv fn is_bare(typed: str) -> bool {
+    typed == "true" || typed == "false" || is_digits(typed)
+}
+
+/// Sets a macro, adding it after the others when the file has none of that name.
+pub fn with_macro(text: str, name: str, value: str) -> str fails { CantEdit } {
+    if !name_ok(name) { fail CantEdit { why: "A macro's name is letters, digits, - and _, fewer than 64." } }
+    if name == "PORT" || name == "PID" || name == "MODEL_ID" { fail CantEdit { why: "llama-swap uses $name itself. Choose another name." } }
+    if value == "" { fail CantEdit { why: "Give $name a value, or remove it." } }
+    let facts = facts_of(text)?
+    // A macro may only use the ones written before it.
+    let all = below(facts, "macros")
+    let own = false
+    for other in all {
+        if other == name { own = true }
+        if (own || !all.contains(name)) && all.contains(name) && value.contains(use_of(other)) {
+            fail CantEdit { why: "llama-swap reads macros in order, so $name can't use $other, which isn't above it." }
+        }
+    }
+    let raw = look(facts, "macros$SEP$name") ?? ""
+    let kept_text = raw.starts_with("s")
+    let to: KeyValue = if is_bare(value) && !kept_text { .Word(value.clone()) } else { .Text(value.clone()) }
+    with_key(text, ["macros", name.clone()], to)?
+}
+
+pub fn without_macro(text: str, name: str) -> str fails { CantEdit } {
+    if text.contains(use_of(name)) { fail CantEdit { why: "$name is still used in the file, as ${use_of(name)}. Take that out first." } }
+    with_key(text, ["macros", name.clone()], .Gone)?
+}
+
+priv fn group_path(text: str, name: str) -> Vec<str> fails { CantEdit } {
+    let g = globals_of(text)?
+    if g.locked != "" { fail CantEdit { why: g.locked.clone() } }
+    let path = groups_at(facts_of(text)?)
+    path.push(name.clone())
+    path
+}
+
+/// Puts a model in a group or takes it out. A model is in one group at most, and a group has at least one.
+pub fn with_member(text: str, group: str, model: str, inside: bool) -> str fails { CantEdit } {
+    let g = globals_of(text)?
+    let path = group_path(text, group)?
+    path.push("members")
+    let members: Vec<str> = []
+    for x in g.groups { if x.name == group { members = x.members.clone() } }
+    if inside {
+        for x in g.groups { if x.name != group && x.members.contains(model) { fail CantEdit { why: "$model is in ${x.name} already. Take it out there first." } } }
+        if members.contains(model) { return text.clone() }
+        members.push(model.clone())
+    } else {
+        members = members.filter { m => m != model }
+        if members.is_empty() { fail CantEdit { why: "A group needs a model. Remove the group instead." } }
+    }
+    with_key(text, path, .List(members))?
+}
+
+/// Sets `swap`, `exclusive` or `persistent` of a group.
+pub fn with_group_flag(text: str, group: str, flag: str, on: bool) -> str fails { CantEdit } {
+    let path = group_path(text, group)?
+    path.push(flag.clone())
+    with_key(text, path, .Word(if on { "true" } else { "false" }))?
+}
+
+/// A new group holding `model`, which must be in no other.
+pub fn with_group(text: str, name: str, model: str) -> str fails { CantEdit } {
+    if !name_ok(name) { fail CantEdit { why: "A group's name is letters, digits, - and _." } }
+    let g = globals_of(text)?
+    if g.groups.find({ x => x.name == name }) is .Some(_) { fail CantEdit { why: "There is a group called $name already." } }
+    with_member(text, name, model, true)?
+}
+
+pub fn without_group(text: str, name: str) -> str fails { CantEdit } {
+    let path = group_path(text, name)?
+    with_key(text, path, .Gone)?
+}

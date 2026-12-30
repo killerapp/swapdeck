@@ -1,0 +1,134 @@
+/// The page of llama-swap's global settings, on the draft of a config file.
+namespace swapdeck
+
+priv const EVERYWHERE: str = r#"# Keep this comment.
+globalTTL: 600   # ten minutes
+logLevel: info
+
+macros:
+  engine: "/opt/llama/llama-server"
+  ctx: 4096
+
+models:
+  "small":
+    cmd: ${engine} --port ${PORT} -m small.gguf -c ${ctx}
+  "big":
+    cmd: ${engine} --port ${PORT} -m big.gguf
+"#
+
+priv fn globals_open() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8100", "")
+    d.conf.start("/c/config.yaml")
+    d.conf.load(EVERYWHERE)
+    d
+}
+
+priv fn type_global(mut d: Deck, key: str, text: str) {
+    d.globals.file = d.conf.file.clone()
+    let field = ui.TextField {}
+    field.set(text)
+    d.globals.typed.push(Typed { key: key.clone(), field })
+}
+
+test "the page leaves models, keys and involved sections to others" {
+    let keys = settings().map { s => s.path.clone() }
+    assert keys.contains("healthCheckTimeout") && keys.contains("startPort") && keys.contains("performance.every") && keys.contains("store.path")
+    for k in keys { assert !k.starts_with("models.") && !k.starts_with("ui.") && !k.starts_with("routing.") }
+}
+
+priv fn globals_case1() fails { CantEdit } {
+    let out = with_setting(EVERYWHERE, "globalTTL", "900")?
+    assert out == EVERYWHERE.replace("globalTTL: 600 ", "globalTTL: 900 ")
+    let added = with_setting(EVERYWHERE, "healthCheckTimeout", "300")?
+    assert added.contains("healthCheckTimeout: 300") && added.contains("# Keep this comment.")
+    assert with_setting(added, "healthCheckTimeout", "")?.trim_end() == EVERYWHERE.trim_end()
+}
+
+test "a setting changes its own line and nothing else" { globals_case1() catch { CantEdit { why } => { assert why == "" } } }
+
+test "what llama-swap would refuse is refused here" {
+    for (key, value) in [("healthCheckTimeout", "5"), ("startPort", "x"), ("logLevel", "loud"), ("performance.every", "2s"), ("store.persistCaptures", "true"), ("maxRequestBodyMB", "0")] {
+        let ok = try { let _ = with_setting(EVERYWHERE, key, value)?; true } catch { _ => false }
+        assert !ok
+    }
+}
+
+priv fn globals_case2() fails { CantEdit } {
+    let added = with_macro(EVERYWHERE, "gpu", "-ngl 99")?
+    assert added.contains("gpu: \"-ngl 99\"") && globals_of(added)?.macros.len() == 3
+    assert with_macro(EVERYWHERE, "ctx", "8192")?.contains("ctx: 8192")
+    assert with_macro(added, "gpu", "")? == added catch { _ => true }
+    assert without_macro(added, "gpu")? == EVERYWHERE
+    let used = try { let _ = without_macro(EVERYWHERE, "ctx")?; false } catch { _ => true }
+    assert used
+    let reserved = try { let _ = with_macro(EVERYWHERE, "PORT", "1")?; false } catch { _ => true }
+    assert reserved
+    // ctx can't use a macro that only comes after it.
+    let order = try { let _ = with_macro(added, "ctx", "\u{24}{gpu}")?; false } catch { _ => true }
+    assert order
+}
+
+test "macros are added, changed and removed, and one in use stays" { globals_case2() catch { CantEdit { why } => { assert why == "" } } }
+
+priv fn globals_case3() fails { CantEdit } {
+    let made = with_group(EVERYWHERE, "chat", "small")?
+    assert globals_of(made)?.groups == [Group { name: "chat", members: ["small"], swap: true, exclusive: true, persistent: false }]
+    let two = with_group_flag(with_member(made, "chat", "big", true)?, "chat", "swap", false)?
+    let g = globals_of(two)?.groups[0]
+    assert g.members == ["small", "big"] && !g.swap
+    let other = try { let _ = with_group(two, "code", "small")?; false } catch { _ => true }
+    assert other
+    let emptied = try { let _ = with_member(made, "chat", "small", false)?; false } catch { _ => true }
+    assert emptied
+    assert without_group(two, "chat")?.trim_end() == EVERYWHERE.trim_end()
+}
+
+test "groups are made, filled and taken away" { globals_case3() catch { CantEdit { why } => { assert why == "" } } }
+
+priv fn globals_case4() fails { CantEdit } {
+    let file = "${EVERYWHERE}routing:\n  router:\n    use: group\n"
+    let made = with_group(file, "chat", "small")?
+    assert made.contains("settings:") && globals_of(made)?.groups.len() == 1
+    assert key_at(made, ["groups"]) == .Unset
+}
+
+test "a file with a routing router keeps its groups there" { globals_case4() catch { CantEdit { why } => { assert why == "" } } }
+
+priv fn globals_case5() fails { CantEdit } {
+    let one = with_preload(EVERYWHERE, "small", true)?
+    assert globals_of(one)?.preload == ["small"]
+    assert with_preload(one, "small", false)?.trim_end() == EVERYWHERE.trim_end()
+}
+
+test "models to load at start" { globals_case5() catch { CantEdit { why } => { assert why == "" } } }
+
+test "clicks and typing change only the draft until the lines are shown" {
+    let d = globals_open()
+    on(mut d, .Globals(.Choose { key: "sendLoadingState", value: "false" }))
+    assert !d.globals.is_edited(d.conf)
+    on(mut d, .Globals(.Choose { key: "sendLoadingState", value: "true" }))
+    assert d.globals.is_edited(d.conf) && d.conf.text == EVERYWHERE
+    type_global(mut d, "healthCheckTimeout", "300")
+    on(mut d, .Globals(.Review))
+    let .Some(r) = d.conf.review else { assert false; return }
+    assert r.lines.len() >= 2 && r.text.contains("healthCheckTimeout: 300") && r.text.contains("sendLoadingState: true")
+    on(mut d, .Conf(.No))
+    on(mut d, .Globals(.Discard))
+    assert !d.globals.is_edited(d.conf) && d.conf.draft == EVERYWHERE
+}
+
+test "a typed value that can't be written says why and keeps the typing" {
+    let d = globals_open()
+    type_global(mut d, "healthCheckTimeout", "soon")
+    on(mut d, .Globals(.Review))
+    assert d.conf.review is .None && d.conf.wrong != "" && d.globals.typed.len() == 1
+}
+
+test "a new macro typed but not added is part of the review" {
+    let d = globals_open()
+    type_global(mut d, "new:name", "gpu")
+    type_global(mut d, "new:value", "-ngl 99")
+    on(mut d, .Globals(.Review))
+    let .Some(r) = d.conf.review else { assert false; return }
+    assert r.text.contains("gpu: \"-ngl 99\"")
+}

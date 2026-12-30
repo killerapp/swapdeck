@@ -3,13 +3,13 @@
 namespace swapdeck
 
 @derive(Copy, std.Eq)
-pub enum Page { Live, Server, Library, Models, Engines, Queue, Analytics, Activity, Logs, Settings }
+pub enum Page { Live, Server, Library, Models, Engines, Queue, Global, Analytics, Activity, Logs, Settings }
 
 /// The pages that tell of files on llama-swap's computer.
 pub fn Page.shows_files(p: Page) -> bool { p == .Server || p.is_models() }
 
 /// The pages that share "Models" in the sidebar.
-pub fn Page.is_models(p: Page) -> bool { p == .Library || p == .Models || p == .Engines || p == .Queue }
+pub fn Page.is_models(p: Page) -> bool { p == .Library || p == .Models || p == .Engines || p == .Queue || p == .Global }
 
 pub enum Link {
     Connecting
@@ -83,6 +83,8 @@ pub enum Msg {
     Library(LibraryMsg)
     /// Something on the page where models are set up.
     Conf(ConfMsg)
+    /// Something on the page of settings for all of llama-swap.
+    Globals(GlobalsMsg)
     Builds(BuildsMsg)
     Connect(ConnectMsg)
     /// Something about a newer swapdeck.
@@ -200,6 +202,7 @@ pub struct Deck {
     pub library: Library = Library {}
     /// llama-swap's config file, and the edits to it.
     pub conf: Conf = Conf {}
+    pub globals: GlobalsPage = GlobalsPage {}
     /// The settings of a llama-swap on another computer.
     pub remote: Remote = Remote {}
     /// llama-swap's version, once it told, and whether it was asked.
@@ -303,7 +306,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
         .Here => { d.here = true; d.here_changed = true }
         .View(n) => {
             if n < 2 { d.library.finding = n == 1 }
-            on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else if n == 3 { .Engines } else { .Queue }))
+            on(mut d, .Open(if n < 2 { .Library } else if n == 2 { .Models } else if n == 3 { .Engines } else if n == 4 { .Queue } else { .Global }))
         }
         .Show(what) => {
             if d.trail.len() == 0 || d.trail[d.trail.len() - 1] != what { d.trail.push(what.clone()) }
@@ -326,6 +329,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             d.look_away()
         }
         .Conf(m) => on_conf(mut d, move m)
+        .Globals(m) => on_globals(mut d, move m)
         .Load(id) => d.send(.Load(id))
         .Unload(id) => {
             let n = d.flying(id)

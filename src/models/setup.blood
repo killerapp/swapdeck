@@ -171,7 +171,7 @@ priv fn Conf.fill(mut c: Conf) {
 }
 
 /// Makes `text` the file with the edits so far.
-priv fn Conf.redraft(mut c: Conf, text: str) fails { CantEdit } {
+pub fn Conf.redraft(mut c: Conf, text: str) fails { CantEdit } {
     c.entries = entries_of(text)?
     c.usual = default_ttl(text)
     c.draft = text.clone()
@@ -327,7 +327,7 @@ priv fn Conf.begin(mut c: Conf, id: str, name: str, path: str, vision: str) {
 }
 
 /// Keeps what is in the fields as part of the draft. False when it can't be, and `wrong` says why.
-priv fn Conf.keep(mut c: Conf) -> bool {
+pub fn Conf.keep(mut c: Conf) -> bool {
     if c.adding { return true }
     let text = typed_in(c) catch { CantEdit { why } => { c.wrong = why; return false } }
     if text != c.draft { c.redraft(text) catch { CantEdit { why } => { c.wrong = why; return false } } }

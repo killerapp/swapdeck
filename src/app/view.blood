@@ -104,6 +104,7 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
                     .Logs => logs_page(d, mut v)
                     .Engines => builds_page(d, mut v)
                     .Queue => queue_page(d, mut v)
+                    .Global => globals_page(d, mut v)
                     .Settings => settings_page(d, mut v)
                 }
             }
@@ -364,12 +365,12 @@ priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     let engines = if newer == 0 { "Engines" } else { "Engines · b$newer" }
     if d.ssh != "" {
         // Downloads only go to this computer.
-        let at = match d.page { .Models => 1, .Engines => 2, .Queue => 3, _ => 0 }
-        choices(mut v, "view", ["On ${d.current().title()}", "Set up", engines, "Queue"], at, { n => .View(if n == 0 { 0 } else { n + 1 }) })
+        let at = match d.page { .Models => 1, .Engines => 2, .Queue => 3, .Global => 4, _ => 0 }
+        choices(mut v, "view", ["On ${d.current().title()}", "Set up", engines, "Queue", "Global"], at, { n => .View(if n == 0 { 0 } else { n + 1 }) })
         return
     }
-    let at = match d.page { .Models => 2, .Engines => 3, .Queue => 4, _ => if d.library.finding { 1 } else { 0 } }
-    choices(mut v, "view", ["On this computer", "Find more", "Set up", engines, "Queue"], at, { n => .View(n) })
+    let at = match d.page { .Models => 2, .Engines => 3, .Queue => 4, .Global => 5, _ => if d.library.finding { 1 } else { 0 } }
+    choices(mut v, "view", ["On this computer", "Find more", "Set up", engines, "Queue", "Global"], at, { n => .View(n) })
 }
 
 /// Instead of the pages under Models when llama-swap's files are out of reach. What they show and change is
