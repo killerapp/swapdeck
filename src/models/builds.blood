@@ -68,6 +68,16 @@ pub enum BuildsMsg {
     Drop(str)
     /// Turn the check that needs no press on or off.
     Auto
+    /// Fetch the build on offer: the question before a download.
+    Update
+    /// Ask again about the build on offer in a day.
+    Later
+    /// Don't offer the build with this number again.
+    Skip(u64)
+    /// Stop saying that a build has arrived.
+    Seen
+    /// Open this page of llama.cpp's on GitHub in the browser.
+    Page(str)
 }
 
 /// Everything the page about engines keeps.
@@ -106,16 +116,31 @@ pub struct Builds {
     pub arrived: u64 = 0
     /// For `main`: delete this build.
     pub drop: Option<Build> = .None
-    /// Ask GitHub once when the pages about models are first opened. Off until the person turns it on.
+    /// Ask GitHub at the start and once a day. Off until the person turns it on.
     pub auto: bool = false
-    /// `auto` changed, so the settings need saving.
+    /// When it last asked by itself or for the person, in unix seconds, or 0.
+    pub asked_at: i64 = 0
+    /// Offer no build before this time, in unix seconds.
+    pub later: i64 = 0
+    /// Offer no build up to this number.
+    pub skip: u64 = 0
+    /// `auto`, `later` or `skip` changed, so the settings need saving.
     pub auto_changed: bool = false
+    /// For `main`: show this page in the browser.
+    pub open: str = ""
 }
 
-/// Asks GitHub by itself, once, when the pages about models are looked at and the person wants that.
+priv const DAY_S: i64 = 86_400
+
+/// Asks GitHub by itself at the start and once a day, when the person wants that. Only for this computer,
+/// which is the only one a build can be downloaded to.
 pub fn Deck.check_builds(mut d: Deck) {
-    if !d.builds.auto || !(d.builds.newest is .Unasked) || !d.here || !d.page.is_models() { return }
-    d.builds.newest = .Asking
+    let b = d.builds
+    if !b.auto || !d.here || d.ssh != "" || b.newest is .Asking { return }
+    if b.asked_at != 0 && d.wall >= b.asked_at && d.wall - b.asked_at < DAY_S { return }
+    // What an earlier answer said stays on show while this one is on its way.
+    if !(b.newest is .Known(_)) { d.builds.newest = .Asking }
+    d.builds.asked_at = d.wall
     d.builds.ask = true
 }
 
@@ -357,8 +382,19 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
         .Check => {
             if d.builds.newest is .Asking { return }
             d.builds.newest = .Asking
+            d.builds.asked_at = d.wall
             d.builds.ask = true
         }
+        .Update => {
+            let .Some(o) = d.builds.offer(d.overlay_can, d.wall) else { return }
+            on_builds(mut d, .Get(o.on.clone()))
+            // Why it can't be fetched is said on the page about engines.
+            if d.ask is .None { d.page = .Engines }
+        }
+        .Later => { d.builds.later = d.wall + DAY_S; d.builds.auto_changed = true }
+        .Skip(n) => { d.builds.skip = n; d.builds.auto_changed = true }
+        .Seen => d.builds.arrived = 0
+        .Page(url) => if url.starts_with(LLAMA_PAGES) { d.builds.open = url.clone() }
         .Look => d.builds.look = true
         .Auto => { d.builds.auto = !d.builds.auto; d.builds.auto_changed = true }
         .Drop(dir) => {
@@ -446,7 +482,7 @@ pub fn with_engines(text: str, models: Vec<str>, path: str) -> str fails { CantE
 /// GitHub's list, newest first. Its "latest" mark isn't used: llama.cpp marks every build as a
 /// pre-release. A build's files arrive one by one, so the very newest may not have ours yet.
 pub const GITHUB: str = "https://api.github.com"
-priv const RELEASES_PATH: str = "/repos/ggml-org/llama.cpp/releases?per_page=5"
+priv const RELEASES_PATH: str = "/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 pub fn parse_releases(text: str) -> Vec<Release> fails { std.json.Bad } { std.json.decode<Vec<Release>>(text)? }
 
@@ -565,6 +601,77 @@ pub fn Builds.newer(b: Builds, windows: bool) -> u64 {
     let n: u64 = 0
     for on in b.kinds() { if newest_for(list, on, windows) is .Some(o) && o.number > b.best(on) { n = std.num.max(n, o.number) } }
     n
+}
+
+/// The pages about llama.cpp that swapdeck opens. Their addresses are made here from build numbers,
+/// never taken from what GitHub says.
+pub const LLAMA_PAGES: str = "https://github.com/ggml-org/llama.cpp/"
+
+/// The release notes of build `n`.
+pub fn notes_page(n: u64) -> str { "${LLAMA_PAGES}releases/tag/b$n" }
+
+/// Everything that changed after build `from` up to build `to`.
+pub fn changes_page(from: u64, to: u64) -> str { "${LLAMA_PAGES}compare/b$from...b$to" }
+
+/// A newer build to tell the person about.
+pub struct Upgrade {
+    pub on: str
+    pub build: NewBuild
+    /// The newest build of its kind on disk.
+    pub have: u64
+}
+
+/// The build worth a banner: the highest that is newer than what is here, unless the person said later
+/// or skipped it. `now` is in unix seconds.
+pub fn Builds.offer(b: Builds, windows: bool, now: i64) -> Option<Upgrade> {
+    let .Known(list) = b.newest else { return .None }
+    if now < b.later { return .None }
+    let out: Option<Upgrade> = .None
+    let most = b.skip
+    for on in b.kinds() {
+        let have = b.best(on)
+        // Without a number here there is nothing to compare with.
+        if have == 0 { continue }
+        if newest_for(list, on, windows) is .Some(o) && o.number > have && o.number > most {
+            most = o.number
+            out = .Some(Upgrade { on: on.clone(), build: o, have })
+        }
+    }
+    out
+}
+
+/// One release's change, for judging whether an update is worth it.
+@derive(std.Eq)
+pub struct BuildChange { pub number: u64, pub title: str }
+
+priv const CHANGES_MAX: u64 = 8
+
+/// What the releases after build `have` say they changed, newest first.
+pub fn Builds.changes(b: Builds, have: u64) -> Vec<BuildChange> {
+    let .Known(list) = b.newest else { return [] }
+    let out: Vec<BuildChange> = []
+    for r in list {
+        let n = build_number(r.tag_name)
+        if r.draft || n <= have || have == 0 { continue }
+        out.push(BuildChange { number: n, title: note_title(r.body.clone() ?? "") })
+    }
+    out.sort_by { x, y => y.number.cmp(x.number) }
+    if out.len() > CHANGES_MAX { out.truncate(CHANGES_MAX) }
+    out
+}
+
+/// The first line of a release's notes that says something: llama.cpp puts the change's title there,
+/// above its list of files.
+pub fn note_title(body: str) -> str {
+    for raw in body.lines() {
+        let line = raw.trim()
+        if line == "" || line.starts_with("<") { continue }
+        // The list of files has begun.
+        if line.starts_with("**") || line.starts_with("#") || line.starts_with("[") || line.starts_with("- [") { break }
+        if line.len() > 140 { return "${line[0..line.floor_char_boundary(140)]}…" }
+        return line.clone()
+    }
+    ""
 }
 
 /// The build `p`'s model is running on now, when the config has named another one since.
