@@ -90,7 +90,7 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
   <div class="hero">
     <div>
       <h1>See what your GPU is doing, without NVIDIA’s overlay.</h1>
-      <p>On Windows, swapdeck’s overlay is a small strip over your other windows with the card, the processor, the loaded model and its speed. Right-click it to pause or unload the model. You don’t need Ollama either: <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a> runs your models, and swapdeck shows and controls them. Its window does more: models, engines, analytics and the queue. It is written in Blood, a new programming language.</p>
+      <p>A desktop window for <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a>, which runs your local models, and on Windows a small overlay for your card and the loaded model. Written in Blood, a new programming language.</p>
       <div class="row"><a class="go first" href="https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64-setup.exe">Download for Windows</a><a class="go" href="#start">Other ways to install</a><a class="go" href="https://github.com/killerapp/swapdeck">Source on GitHub</a></div>
       <small><b>Windows, and Linux with X11.</b> The overlay is Windows only.</small>
     </div>
@@ -98,11 +98,11 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
   </div>
 </header>
 
-<div class="note"><p><b>This is an early version, without any warranty.</b> The language it is written in is early too. <a href="#disclaimer">Read the disclaimer.</a></p></div>
+<div class="note"><p><b>Early version, without any warranty.</b> <a href="#disclaimer">Read the disclaimer.</a></p></div>
 
 <section class="deep" id="overlay">
   <h2>An overlay the processor draws</h2>
-  <p>A strip over your other windows with the card, the processor and the loaded model. It is off until you switch it on, it is Windows only, you can drag it anywhere, and you can pause from its right-click menu. It does not draw with the graphics card.</p>
+  <p>Windows only, and off until you switch it on. Drag it anywhere, and right-click to pause or unload. It does not draw with the graphics card.</p>
   <h3 style="margin-top:24px">What it cost, in older versions</h3>
   <div class="scroll"><table class="costs">
     <tr><th>Over a minute</th><th>swapdeck 0.7.1 overlay</th><th>NVIDIA’s overlay processes</th></tr>
@@ -111,37 +111,37 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
     <tr><td>Processor time</td><td>0.22 s</td><td>0.86 s</td></tr>
     <tr><td>GPU use, average</td><td>0%</td><td>0.07%</td></tr>
   </table></div>
-  <p class="fine" style="margin-top:14px"><b>These are not figures for the current version.</b> They are medians of three 60-second runs on 24 December 2026, beside NVIDIA Overlay 11.0.8 on one Windows 11 PC with an RTX 4090, with the card nearly idle. NVIDIA’s overlay also records and does much more. On 25 December, version 0.9.7 took 1.8 MB, 14 MB of private bytes, 0.17 s and 0% GPU.</p>
+  <p class="fine" style="margin-top:14px"><b>Not the current version.</b> Medians of three 60-second runs on 24 December 2026, on one Windows 11 PC with an RTX 4090, card nearly idle. NVIDIA Overlay 11.0.8 also records and does much more.</p>
 </section>
 
 <section id="does">
   <h2>More than an overlay</h2>
-  <p>llama-swap gives your local models one address and starts the right one when a request asks for it. Each model has its own start command, so one can run on llama.cpp and the next on vLLM. swapdeck is a desktop window for that, on Windows and Linux. It isn’t part of llama-swap, and it brings no engine of its own.</p>
+  <p>llama-swap gives your models one address and starts the right one on request. swapdeck is its window, on Windows and Linux. It is a separate project and brings no engine.</p>
   <div style="margin-top:28px">
     <figure><img class="shot" loading="lazy" src="../docs/tour.gif" width="832" height="560" alt="A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages"><figcaption>Demo data, recorded on Linux: a real llama-swap with stand-in models and made-up card readings.</figcaption></figure>
   </div>
   <div class="feature">
-    <div><h3>Run it live</h3><p>Pause everything or one model, load or unload a model, stop a running request, and watch each graphics card’s last hour. Each request shows which app sent it, when the app says so. Activity and Logs list finished requests and what llama-swap and the models print.</p><h3>Connect an app</h3><p>Ready-to-copy settings for Claude Code, Open WebUI, a Python script or anything that speaks OpenAI’s API.</p></div>
+    <div><h3>Run it live</h3><p>Pause, load, unload or stop a request. See the card’s last hour, which app sent each request (when it says), and the logs.</p><h3>Connect an app</h3><p>Copy settings for Claude Code, Open WebUI, Python or any OpenAI-style client.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/live.png" width="1040" height="700" alt="The Live page: the card’s memory, load, power and temperature, two running requests and the list of models"></figure>
   </div>
   <div class="feature">
-    <div><h3>Connected: which llama-swap, and where</h3><p>See which server the window talks to and where its config file, models and engines are. Add more and switch between them: on this computer, over SSH, or at a web address. Over SSH you can change its settings too. At a web address you can watch and pause, not change files.</p></div>
+    <div><h3>Connected: several servers</h3><p>Switch between llama-swap on this computer, over SSH or at a web address. At a web address you can watch and pause, not change files.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/connected.png" width="1040" height="700" alt="The Connected page, with the server in use, what can be managed on it, and a list of other servers"></figure>
   </div>
   <div class="feature">
-    <div><h3>Models: find them and set them up</h3><p>See which model files are on disk and an estimate of whether they fit your card. Find and download more from Hugging Face. Set context length, GPU layers and more in llama-swap’s config: you see the exact lines before anything is saved, a copy is kept, and Undo goes back.</p></div>
+    <div><h3>Models</h3><p>See what is on disk and whether it fits your card, and download more from Hugging Face. Edit llama-swap’s config: you see the changed lines before saving, and can undo.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/models.png" width="1040" height="700" alt="The models on disk, each with its size and whether it fits the card"></figure>
   </div>
   <div class="feature">
-    <div><h3>Engines: update when you choose</h3><p>See which llama.cpp build each model runs on and whether it takes images. Check GitHub for a newer build, download it beside those you have, and move one model or all of them over, or back. swapdeck checks each download against GitHub’s SHA-256, and never downloads a build or moves a model by itself.</p></div>
+    <div><h3>Engines</h3><p>See which llama.cpp build each model runs on. Download a newer one beside it and move models over, or back. Nothing moves by itself.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/engines.png" width="1040" height="525" alt="The Engines page: what each model runs on, the builds on this computer and a button to check GitHub for newer ones"><figcaption>Stand-in engine files.</figcaption></figure>
   </div>
   <div class="feature">
-    <div><h3>Queue: who goes first</h3><p>llama-swap makes a request wait when another model is in the way. Live lists who is waiting and for what. The Queue page explains how llama-swap picks the next one, and lets you set a priority for each model. llama-swap does the scheduling, not swapdeck.</p></div>
+    <div><h3>Queue</h3><p>See who is waiting and why, and set each model’s priority. llama-swap does the scheduling.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/queue.png" width="1040" height="510" alt="The Queue page: the four rules llama-swap follows and a priority for each model"></figure>
   </div>
   <div class="feature">
-    <div><h3>Analytics: what happened</h3><p>Requests, tokens and speed over the last hour to 30 days, for every model or one. The Time view shows how long requests waited, read and wrote, and the typical and slow answer. Keeping a history of your own is off until you turn it on, and it never saves prompts or answers.</p></div>
+    <div><h3>Analytics</h3><p>Requests, tokens, speed and waiting time, from an hour to 30 days. Your own history is opt-in and never saves prompts or answers.</p></div>
     <figure><img class="shot" loading="lazy" src="../docs/analytics.png" width="1040" height="700" alt="Analytics for 24 hours: totals, tokens written each hour and a row for each model"></figure>
   </div>
   <div class="trio">
@@ -153,7 +153,7 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
 
 <section id="gpu" class="blush">
   <h2>Take turns on one card</h2>
-  <p><code>swapdeck gpu</code> lets renders, tests and other programs take turns on the card, or share it when they fit together, from the command line. It goes by what each job says it needs and doesn’t measure the card. It is the newest and least tried part.</p>
+  <p><code>swapdeck gpu</code> lets programs take turns on the card, or share it when their declared needs fit. It doesn’t measure the card, and is the least tried part.</p>
   <pre>swapdeck gpu init --memory 24564
 swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- python render.py</pre>
   <p style="margin-top:16px"><a href="https://github.com/killerapp/swapdeck/blob/main/docs/gpu.md">How turns are decided</a></p>
@@ -162,14 +162,14 @@ swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- pyth
 <section id="tried">
   <h2>What’s been tried, and what hasn’t</h2>
   <table class="cards">
-    <tr><td>One Windows 11 PC, RTX 4090</td><td><b>Used there</b> with llama-swap v286. The overlay’s cost was measured there, on the versions above.</td></tr>
+    <tr><td>One Windows 11 PC, RTX 4090</td><td><b>Used there</b> with llama-swap v286.</td></tr>
     <tr><td><code>swapdeck gpu</code></td><td><b>One real job</b> on a card. Waiting, pausing and an arriving chat were tried only without a card.</td></tr>
     <tr><td>Servers over SSH</td><td><b>Only from Linux to a demo computer.</b> No connection has been made from Windows.</td></tr>
     <tr><td>Linux</td><td><b>Builds, passes the tests and installs.</b> X11 only. There is no overlay, and swapdeck doesn’t update itself.</td></tr>
     <tr><td>AMD and Intel cards</td><td><b>Not tried</b> in the overlay.</td></tr>
     <tr><td>Other llama-swap versions</td><td><b>Not tried.</b> Older ones may lack some of what swapdeck reads.</td></tr>
   </table>
-  <p style="margin-top:24px">Tried it somewhere else? <a href="https://github.com/killerapp/swapdeck/issues">Tell us what broke</a>, and which llama-swap version you have.</p>
+  <p style="margin-top:24px"><a href="https://github.com/killerapp/swapdeck/issues">Tell us what broke</a>, with your llama-swap version.</p>
 </section>
 
 <section id="start" class="blush">
@@ -177,9 +177,9 @@ swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- pyth
   <p>You need llama-swap running with at least one model.</p>
   <div class="steps">
     <div><p><b>Linux x64</b>, Ubuntu 24.04 or newer</p><pre>curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck_0.15.0_amd64.deb &amp;&amp; sudo apt install /tmp/swapdeck.deb</pre></div>
-    <div><p><b>Windows x64</b>: run the installer, which needs no administrator rights. It isn’t signed, so Windows may warn you.</p><p class="row"><a class="go first" href="https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64-setup.exe">Download the installer</a><a href="https://github.com/killerapp/swapdeck/releases/tag/v0.15.0">Or get the ZIP from the release page</a></p></div>
+    <div><p><b>Windows x64</b>: no administrator rights needed. It isn’t signed, so Windows may warn you.</p><p class="row"><a class="go first" href="https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64-setup.exe">Download the installer</a><a href="https://github.com/killerapp/swapdeck/releases/tag/v0.15.0">Or get the ZIP from the release page</a></p></div>
   </div>
-  <p>It looks for llama-swap at <code>http://127.0.0.1:8080</code>. For another address, click <b>Connected</b> at the top left. <a href="https://github.com/killerapp/swapdeck#readme">The README</a> has the rest.</p>
+  <p>It looks for llama-swap at <code>http://127.0.0.1:8080</code>; click <b>Connected</b> to change that. <a href="https://github.com/killerapp/swapdeck#readme">README</a></p>
 </section>
 
 <footer id="disclaimer">
@@ -193,11 +193,10 @@ swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- pyth
       <li>It can edit llama-swap’s config and delete model files. It asks first.</li>
       <li>A pause in llama-swap is shared by everything that uses it.</li>
       <li>Over <code>http://</code>, your API key and everything else travel unencrypted.</li>
-      <li>The Windows program isn’t signed.</li>
       <li>It isn’t part of llama-swap, and isn’t connected with the card-trading app SwapDeck.</li>
     </ul>
   </div>
-  <div class="end"><b>swapdeck, alpha</b><span>Also written in Blood: <a href="https://github.com/killerapp/blama">blama</a>, a separate engine. You don’t need it.</span></div>
+  <div class="end"><b>swapdeck, alpha</b><span>Also written in Blood: <a href="https://github.com/killerapp/blama">blama</a>, a separate engine.</span></div>
 </footer>
 </body>
 </html>
