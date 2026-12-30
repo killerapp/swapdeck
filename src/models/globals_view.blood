@@ -1,0 +1,363 @@
+/// The page of llama-swap's settings that aren't about one model. A click or a typed value changes only
+/// the draft of the config file; "Review changes" shows the lines, and the file is written after a yes.
+namespace swapdeck
+
+/// What the person did on the page.
+pub enum GlobalsMsg {
+    /// Typing in the field `key`: a setting, `macro:NAME`, or one of the fields for a new one.
+    Type { key: str, change: ui.FieldChange }
+    Choose { key: str, value: str }
+    /// Take the setting's line out, so llama-swap's default applies.
+    Usual(str)
+    Preload { model: str, on: bool }
+    Member { group: str, model: str, on: bool }
+    GroupFlag { group: str, flag: str, on: bool }
+    /// Make the group named in the field, with this model in it.
+    NewGroup(str)
+    DropGroup(str)
+    AddMacro
+    DropMacro(str)
+    Review
+    Discard
+}
+
+pub struct Typed { pub key: str, pub field: ui.TextField }
+
+/// What is typed on the page and not yet part of the draft.
+pub struct GlobalsPage {
+    pub file: str = ""
+    pub typed: Vec<Typed> = []
+}
+
+priv const NEW_NAME: str = "new:name"
+priv const NEW_VALUE: str = "new:value"
+priv const NEW_GROUP: str = "new:group"
+
+/// What is typed in `key`, if anything was.
+priv fn GlobalsPage.typed_in(p: GlobalsPage, key: str) -> Option<str> {
+    for t in p.typed { if t.key == key { return .Some(t.field.value.clone()) } }
+    .None
+}
+
+priv fn GlobalsPage.forget(mut p: GlobalsPage, key: str) {
+    p.typed = std.mem.replace(mut p.typed, []).filter { t => t.key != key }
+}
+
+pub fn GlobalsPage.is_edited(p: GlobalsPage, c: Conf) -> bool { c.draft != c.text || (p.file == c.file && !p.typed.is_empty()) }
+
+/// What the file says for the field `key`.
+priv fn there(g: Globals, key: str) -> str {
+    if key.starts_with("macro:") {
+        let name = key[6..key.len()]
+        for m in g.macros { if m.name == name { return m.value.clone() } }
+        return ""
+    }
+    if g.set.lookup(key) is .Some(v) { v.clone() } else { "" }
+}
+
+/// The draft with everything typed on the page.
+priv fn with_typed(p: GlobalsPage, draft: str) -> str fails { CantEdit } {
+    let out = draft.clone()
+    let new_name = (p.typed_in(NEW_NAME) ?? "").trim().clone()
+    let new_value = (p.typed_in(NEW_VALUE) ?? "").trim().clone()
+    for t in p.typed {
+        if t.key.starts_with("new:") { continue }
+        let value = t.field.value.trim()
+        let g = globals_of(out)?
+        if value == there(g, t.key) { continue }
+        out = if t.key.starts_with("macro:") { with_macro(out, t.key[6..t.key.len()], value)? } else { with_setting(out, t.key, value)? }
+    }
+    if new_name != "" || new_value != "" {
+        if globals_of(out)?.macros.find({ m => m.name == new_name }) is .Some(_) { fail CantEdit { why: "There is a macro called $new_name already." } }
+        out = with_macro(out, new_name, new_value)?
+    }
+    out
+}
+
+/// Makes `text` the draft, or says why not.
+priv fn take_draft(mut d: Deck, text: str) {
+    d.conf.redraft(text) catch { CantEdit { why } => d.conf.wrong = why }
+}
+
+pub fn on_globals(mut d: Deck, move msg: GlobalsMsg) {
+    if d.conf.saving || !d.conf.is_open() { return }
+    d.conf.wrong = ""
+    if d.globals.file != d.conf.file { d.globals = GlobalsPage { file: d.conf.file.clone() } }
+    // What was typed for a model on Set up is part of the draft first.
+    if !d.conf.keep() { return }
+    let draft = d.conf.draft.clone()
+    match move msg {
+        .Type { key, change } => {
+            let at: Option<u64> = .None
+            for i in 0..d.globals.typed.len() { if d.globals.typed[i].key == key { at = .Some(i) } }
+            if at is .Some(i) { let _ = d.globals.typed[i].field.apply_change(change) }
+            else {
+                let g = globals_of(draft) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+                let field = ui.TextField {}
+                field.set(there(g, key))
+                let _ = field.apply_change(change)
+                d.globals.typed.push(Typed { key, field })
+            }
+        }
+        .Choose { key, value } => {
+            d.globals.forget(key)
+            let g = globals_of(draft) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            // Choosing what already applies writes no line.
+            let usual = settings().find({ s => s.path == key }) ?? return
+            if g.set.lookup(key) is .None && value == usual.fallback { return }
+            let text = with_setting(draft, key, value) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .Usual(key) => {
+            d.globals.forget(key)
+            let text = with_setting(draft, key, "") catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .Preload { model, on } => {
+            let text = with_preload(draft, model, on) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .Member { group, model, on } => {
+            let text = with_member(draft, group, model, on) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .GroupFlag { group, flag, on } => {
+            let text = with_group_flag(draft, group, flag, on) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .NewGroup(model) => {
+            let name = (d.globals.typed_in(NEW_GROUP) ?? "").trim().clone()
+            if name == "" { d.conf.wrong = "Give the group a name first."; return }
+            let text = with_group(draft, name, model) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            d.globals.forget(NEW_GROUP)
+            take_draft(mut d, text)
+        }
+        .DropGroup(name) => {
+            let text = without_group(draft, name) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            take_draft(mut d, text)
+        }
+        .AddMacro => {
+            let name = (d.globals.typed_in(NEW_NAME) ?? "").trim().clone()
+            let value = (d.globals.typed_in(NEW_VALUE) ?? "").trim().clone()
+            let g = globals_of(draft) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            if g.macros.find({ m => m.name == name }) is .Some(_) { d.conf.wrong = "There is a macro called $name already."; return }
+            let text = with_macro(draft, name, value) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            d.globals.forget(NEW_NAME)
+            d.globals.forget(NEW_VALUE)
+            take_draft(mut d, text)
+        }
+        .DropMacro(name) => {
+            let text = without_macro(draft, name) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            d.globals.forget("macro:$name")
+            take_draft(mut d, text)
+        }
+        .Review => {
+            let text = with_typed(d.globals, draft) catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            d.globals.typed = []
+            take_draft(mut d, text)
+            propose(mut d, "Save these changes?", "Save", text)
+        }
+        .Discard => {
+            d.globals.typed = []
+            on_conf(mut d, .Discard)
+        }
+    }
+}
+
+pub fn globals_page(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let c = d.conf
+    let edited = d.globals.is_edited(c)
+    v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
+        models_views(d, mut v)
+        v.space()
+        if c.is_open() {
+            if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }
+            if edited { button(mut v, "discard", "Discard", .Ghost, false, .Globals(.Discard)) }
+            button(mut v, "review", if c.saving { "Saving" } else { "Review changes" }, .Secondary, !edited || c.saving, .Globals(.Review))
+        }
+    }
+    conf_state(d, mut v)
+    if !c.is_open() {
+        ui.kit.empty_state(mut v, "empty", "", "No config file open", "These are settings in llama-swap's config file.", "Choose it", DARK, .Some(.Open(.Models)))
+        return
+    }
+    let g = globals_of(c.draft) catch { CantEdit { why } => { v.text_box("broken", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())); return } }
+    let ids: Vec<str> = []
+    for e in c.entries { ids.push(e.id.clone()) }
+    v.scroll("all", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let list = settings()
+        let parts: Vec<str> = []
+        for s in list { if !parts.contains(s.part) { parts.push(s.part.clone()) } }
+        for n in 0..parts.len() {
+            let st = panel(mut v)
+            v.col_at("part", n, ui.Box { gap: 10.0, style: st }) { mut v =>
+                subheading(mut v, "title", parts[n])
+                for i in 0..list.len() {
+                    if list[i].part == parts[n] { setting_row(d, g, list[i], i, mut v) }
+                }
+                // Which models load at start belongs with the other loading settings.
+                if n == 0 && !ids.is_empty() { preload_row(g, ids, mut v) }
+            }
+        }
+        groups_panel(d, g, ids, mut v)
+        macros_panel(d, g, mut v)
+        if !g.elsewhere.is_empty() {
+            v.text_box("elsewhere", "The file also has ${std.text.join(g.elsewhere, ", ")}. swapdeck leaves those as they are; change them by hand.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+        }
+        v.text_box("path", c.file, .Fill, .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+    }
+}
+
+/// A field for `key`, showing `value` until something is typed. `hint` shows while it is empty.
+priv fn typing(d: Deck, key: str, value: str, label: str, hint: str, w: ui.Sizing, mut v: ui.View<Msg>) {
+    let field = ui.TextField {}
+    field.set(value)
+    if d.globals.file == d.conf.file { for t in d.globals.typed { if t.key == key { field = t.field.clone() } } }
+    let st = field_style(mut v, "typed", field.value == "")
+    let to = key.clone()
+    v.text_field("typed", if hint == "" { label } else { hint }, field, .{ w, style: st }, { move change => .Globals(.Type { key: to.clone(), change }) })
+}
+
+priv fn words_row(mut v: ui.View<Msg>, label: str, help: str) {
+    let t = theme()
+    v.col("words", ui.Box { gap: 2.0 }) { mut v =>
+        v.text_box("label", label, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+        if help != "" { v.text_box("help", help, .Fill, .Hug, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)) }
+    }
+}
+
+priv fn shown_word(w: str) -> str { if w == "" { "none" } else { w.clone() } }
+
+/// The setting's help, ending with what applies without a line.
+priv fn help_of(s: Opt) -> str {
+    let out = s.help.clone()
+    if s.fallback == "" { return out }
+    let usual = if s.kind == "switch" { if s.fallback == "true" { "on" } else { "off" } } else { s.fallback.clone() }
+    if out != "" { out.push(" ") }
+    out.push("Default: $usual.")
+    out
+}
+
+priv fn setting_row(d: Deck, g: Globals, s: Opt, i: u64, mut v: ui.View<Msg>) {
+    let t = theme()
+    let value = g.set.lookup(s.path)
+    let has = value is .Some(_)
+    let now = if value is .Some(x) { x.clone() } else { s.fallback.clone() }
+    v.row_at("setting", i, ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        words_row(mut v, s.label, help_of(s))
+        v.row("control", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            let words = choices_of(s)
+            let few = !words.is_empty() && words.len() <= 5
+            if s.kind == "switch" {
+                let key = s.path.clone()
+                choices(mut v, "switch", ["Off", "On"], if now == "true" { 1 } else { 0 }, { n => .Globals(.Choose { key: key.clone(), value: if n == 1 { "true" } else { "false" } }) })
+            } else if few {
+                let key = s.path.clone()
+                let at: u64 = words.len()
+                for n in 0..words.len() { if words[n] == now { at = n } }
+                let names: Vec<str> = []
+                for w in words { names.push(shown_word(w)) }
+                let picks = words.clone()
+                choices(mut v, "words", names, at, { n => .Globals(.Choose { key: key.clone(), value: picks[n].clone() }) })
+            } else {
+                typing(d, s.path, value ?? "", s.label, if s.fallback == "" { "Not set" } else { s.fallback.clone() }, .Fixed(if s.kind == "number" { 110.0 } else { 260.0 }), mut v)
+            }
+            if has { button(mut v, "usual", "Default", .Ghost, false, .Globals(.Usual(s.path.clone()))) }
+        }
+    }
+}
+
+/// One button for each name, lit when it is one of `on`.
+priv fn pick_names(mut v: ui.View<Msg>, key: str, names: Vec<str>, on: Vec<str>, send: |str, bool| -> Msg) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        for r in 0..(names.len() + 3) / 4 {
+            v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
+                for i in r * 4..std.num.min(r * 4 + 4, names.len()) {
+                    let is_on = on.contains(names[i])
+                    v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                        button(mut v, "name", names[i], if is_on { .Secondary } else { .Ghost }, false, send(names[i], !is_on))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn preload_row(g: Globals, ids: Vec<str>, mut v: ui.View<Msg>) {
+    v.col("preload", ui.Box { gap: 5.0 }) { mut v =>
+        words_row(mut v, "Load these models at start", "Models that share the card need a group, or they swap each other out.")
+        pick_names(mut v, "models", ids, g.preload, { m, on => .Globals(.Preload { model: m.clone(), on }) })
+    }
+}
+
+priv fn groups_panel(d: Deck, g: Globals, ids: Vec<str>, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("groups", ui.Box { gap: 12.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Groups")
+        let soft = ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)
+        if g.locked != "" { v.text_box("locked", g.locked, .Fill, .Hug, soft); return }
+        v.text_box("what", "Models in a group can stay loaded together, as far as they fit on the card. A model is in one group at most.", .Fill, .Hug, soft)
+        for i in 0..g.groups.len() {
+            let group = g.groups[i]
+            v.col_at("group", i, ui.Box { gap: 6.0 }) { mut v =>
+                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("name", group.name, ink(mut v, 13.0, ui.FACE_SEMIBOLD, t.text))
+                    v.space()
+                    button(mut v, "drop", "Remove group", .Ghost, false, .Globals(.DropGroup(group.name.clone())))
+                }
+                let name = group.name.clone()
+                pick_names(mut v, "members", ids, group.members, { m, on => .Globals(.Member { group: name.clone(), model: m.clone(), on }) })
+                group_flag(mut v, "swap", group.name, "Its models run", ["All together", "One at a time"], group.swap)
+                group_flag(mut v, "exclusive", group.name, "Loading one unloads other groups", ["No", "Yes"], group.exclusive)
+                group_flag(mut v, "persistent", group.name, "Other groups can unload it", ["Yes", "No"], group.persistent)
+            }
+        }
+        let taken: Vec<str> = []
+        for x in g.groups { for m in x.members { taken.push(m.clone()) } }
+        let free = ids.filter { id => !taken.contains(id) }
+        if free.is_empty() { return }
+        v.col("new", ui.Box { gap: 6.0 }) { mut v =>
+            words_row(mut v, "New group", "Name it, then choose its first model.")
+            v.row("name", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                typing(d, NEW_GROUP, "", "Name of the group", "Name", .Fixed(200.0), mut v)
+            }
+            pick_names(mut v, "first", free, [], { m, _ => .Globals(.NewGroup(m.clone())) })
+        }
+    }
+}
+
+/// `names` are for off and on.
+priv fn group_flag(mut v: ui.View<Msg>, flag: str, group: str, label: str, names: [str], on: bool) {
+    let t = theme()
+    v.row(flag, ui.Box { gap: 14.0, align: .Center }) { mut v =>
+        v.text_box("label", label, .Fixed(230.0), .Fixed(18.0), ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        let g = group.clone()
+        let f = flag.clone()
+        choices(mut v, "which", names, if on { 1 } else { 0 }, { n => .Globals(.GroupFlag { group: g.clone(), flag: f.clone(), on: n == 1 }) })
+    }
+}
+
+priv fn macros_panel(d: Deck, g: Globals, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("macros", ui.Box { gap: 10.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Macros")
+        v.text_box("what", "Text used again in the file as \u{24}{name}, such as a program's path or options every model gets.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+        for i in 0..g.macros.len() {
+            let m = g.macros[i]
+            v.row_at("macro", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text_box("name", m.name, .Fixed(160.0), .Fixed(18.0), ink(mut v, 12.0, ui.FACE_MONO, t.text))
+                if m.long { v.text_box("value", "Several lines. Change it in the file.", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)) }
+                else { typing(d, "macro:${m.name}", m.value, m.name, "", .Fill, mut v) }
+                button(mut v, "drop", "Remove", .Ghost, false, .Globals(.DropMacro(m.name.clone())))
+            }
+        }
+        v.row("new", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.col("name", ui.Box { w: .Fixed(160.0) }) { mut v => typing(d, NEW_NAME, "", "New macro's name", "Name", .Fixed(160.0), mut v) }
+            v.col("value", ui.Box { }) { mut v => typing(d, NEW_VALUE, "", "New macro's value", "Value", .Fill, mut v) }
+            button(mut v, "add", "Add", .Secondary, false, .Globals(.AddMacro))
+        }
+    }
+}
