@@ -11,6 +11,7 @@ enum { SD_NOTHING, SD_MOVED, SD_YES, SD_NO, SD_PICKED, SD_CLOSED };
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 /* The kernel's graphics calls, which Task Manager's numbers come from too. gdi32 has them. */
 typedef LONG NTSTATUS;
 #include <d3dkmthk.h>
@@ -52,12 +53,18 @@ static int s_picked;
 
 /* The question on screen: its thread, or 0, and which question it is. Answers come as ANSWER with
  * that number, so one to a question taken away counts for nothing. */
-enum { ANSWER = WM_APP };
+enum { ANSWER = WM_APP, TRAY };
 static HANDLE s_asker;
 static DWORD s_asker_id;
 static WPARAM s_question;
 static int s_unask;
 static wchar_t s_words[1024];
+
+/* The icon beside the clock: whether it is there, and the message Explorer sends when it has started
+ * again and lost it. */
+static BOOL s_in_tray;
+static UINT s_explorer;
+static NOTIFYICONDATAW s_tray;
 
 static BOOL launch(const wchar_t *args) {
     wchar_t path[1024], line[1100];
@@ -149,6 +156,8 @@ static void show_menu(void) {
     /* A menu only closes on a click elsewhere if its owner is in front. */
     SetForegroundWindow(s_wnd);
     int pick = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, 0, s_wnd, NULL);
+    /* Windows asks for this after a menu from the tray, or the next one can close at once. */
+    PostMessageW(s_wnd, WM_NULL, 0, 0);
     DestroyMenu(m);
     if (pick == MENU_OPEN) open_swapdeck();
     if (pick >= MENU_SMALL && pick <= MENU_LARGE) {
@@ -185,7 +194,12 @@ static void to_edges(HWND w, int *x, int *y) {
 }
 
 static LRESULT CALLBACK on_message(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (s_explorer && msg == s_explorer) { s_in_tray = FALSE; return 0; }
     switch (msg) {
+    case TRAY:
+        if (lp == WM_LBUTTONUP) open_swapdeck();
+        if (lp == WM_RBUTTONUP) show_menu();
+        return 0;
     case WM_LBUTTONDOWN:
         GetCursorPos(&s_grab);
         GetWindowRect(w, &s_from);
@@ -550,6 +564,42 @@ int32_t sd_overlay_poll(int32_t wait_ms, int32_t *place, size_t len) {
     for (int e = SD_MOVED; e <= SD_CLOSED; e++)
         if (s_events & 1u << e) { s_events &= ~(1u << e); return e; }
     return SD_NOTHING;
+}
+
+static HICON make_icon(int size);
+
+/* Puts the icon beside the clock, or changes its words (UTF-8). It says so again after a failure, as
+ * Explorer may not be ready yet when Windows starts. */
+void sd_overlay_tray(const uint8_t *tip, size_t len) {
+    wchar_t next[512];
+    int n = len > 0 ? MultiByteToWideChar(CP_UTF8, 0, (const char *)tip, (int)len, next, 511) : 0;
+    if (n > 127) n = 127;
+    next[n] = 0;
+    if (s_in_tray && wcscmp(next, s_tray.szTip) == 0) return;
+    if (!s_tray.cbSize) {
+        s_tray.cbSize = sizeof s_tray;
+        s_tray.hWnd = s_wnd;
+        s_tray.uID = 1;
+        s_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        s_tray.uCallbackMessage = TRAY;
+        s_tray.hIcon = make_icon(GetSystemMetrics(SM_CXSMICON));
+        s_explorer = RegisterWindowMessageW(L"TaskbarCreated");
+    }
+    wcscpy(s_tray.szTip, next);
+    s_in_tray = Shell_NotifyIconW(s_in_tray ? NIM_MODIFY : NIM_ADD, &s_tray);
+}
+
+void sd_overlay_untray(void) {
+    if (s_in_tray) Shell_NotifyIconW(NIM_DELETE, &s_tray);
+    if (s_tray.hIcon) DestroyIcon(s_tray.hIcon);
+    s_tray.hIcon = NULL;
+    s_in_tray = FALSE;
+}
+
+/* Puts the strip away or brings it back. The window itself stays, as the icon belongs to it. */
+void sd_overlay_hide(int32_t hidden) {
+    if (hidden) ShowWindow(s_wnd, SW_HIDE);
+    else if (!IsWindowVisible(s_wnd)) ShowWindow(s_wnd, SW_SHOWNOACTIVATE);
 }
 
 int32_t sd_overlay_supported(void) { return 1; }
@@ -1002,6 +1052,9 @@ void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len;
 void sd_overlay_countdown(int32_t left) { (void)left; }
 int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }
 void sd_overlay_unask(void) {}
+void sd_overlay_tray(const uint8_t *tip, size_t len) { (void)tip; (void)len; }
+void sd_overlay_untray(void) {}
+void sd_overlay_hide(int32_t hidden) { (void)hidden; }
 int32_t sd_overlay_brand(void) { return 1; }
 int32_t sd_overlay_shown(void) { return 1; }
 void sd_overlay_hush(void) {}

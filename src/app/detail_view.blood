@@ -113,6 +113,7 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
         door(mut v, "engine", "Engine", if engine == "" { "Not run yet" } else { engine }, if manages { .View(3) } else { .Show(.Versions) })
     }
     v.scroll("more", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        if !m.is_up() && d.failure_of(m.id) is .Some(f) { failure_panel(d, f, mut v) }
         let st = panel(mut v)
         v.col("links", ui.Box { gap: 2.0, style: st }) { mut v =>
             link_row(mut v, "settings", "Settings", "In llama-swap's config", "", .SetUp(m.id.clone()))
@@ -124,6 +125,23 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
             inset_heading(mut v, "heading", "Recent requests")
             if rows.is_empty() { v.text("none", "None yet", ink(mut v, 12.5, ui.FACE_REGULAR, theme().muted)) }
             past_rows(d, rows[0..std.num.min(rows.len(), 8)].to_vec(), mut v)
+        }
+    }
+}
+
+/// Why the model didn't load, and a way on.
+priv fn failure_panel(d: Deck, f: Failure, mut v: ui.View<Msg>) {
+    let t = theme()
+    let st = panel(mut v)
+    v.col("failure", ui.Box { gap: 10.0, style: st }) { mut v =>
+        v.text("title", "It didn't load: ${f.cause.short()}", ink(mut v, 13.0, ui.FACE_SEMIBOLD, rose()))
+        v.text_box("advice", f.cause.advice(), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
+        if f.said != "" { v.text_box("said", f.said, .Fill, .Hug, ink(mut v, 11.5, ui.FACE_MONO, t.muted)) }
+        v.row("act", ui.Box { gap: 8.0 }) { mut v =>
+            if d.shorter(f.model) is .Some(n) { button(mut v, "shorter", "Try ${tokens_text(n)} context", .Secondary, false, .Conf(.Shorten { model: f.model.clone(), context: n })) }
+            if f.cause == .TooNew && d.manages() { button(mut v, "engines", "Engines", .Secondary, false, .View(3)) }
+            button(mut v, "settings", "Settings", .Ghost, false, .SetUp(f.model.clone()))
+            button(mut v, "logs", "Logs", .Ghost, false, .Open(.Logs))
         }
     }
 }

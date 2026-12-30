@@ -166,6 +166,9 @@ pub struct Deck {
     pub logs_from: u64 = 0
     pub ask: Option<Question> = .None
     pub fault: str = ""
+    /// Models that didn't load the last time, and what the engines wrote lately.
+    pub failures: Vec<Failure> = []
+    pub scraps: Scraps = Scraps {}
     /// Loads and unloads this window asked for that haven't ended.
     pub busy: Vec<Job> = []
     /// Clock readings in ns: now, when the models were last described, and when the requests were.
@@ -244,6 +247,8 @@ pub fn Deck.reset(mut d: Deck) {
     d.only = ""
     d.ask = .None
     d.fault = ""
+    d.failures = []
+    d.scraps = Scraps {}
     d.remote = Remote {}
     d.version = ""
     d.version_asked = false
@@ -330,7 +335,10 @@ pub fn on(mut d: Deck, move msg: Msg) {
         }
         .Conf(m) => on_conf(mut d, move m)
         .Globals(m) => on_globals(mut d, move m)
-        .Load(id) => d.send(.Load(id))
+        .Load(id) => {
+            d.failures = d.failures.filter { f => f.model != id }
+            d.send(.Load(id))
+        }
         .Unload(id) => {
             let n = d.flying(id)
             if n == 0 { d.send(.Unload(id)); return }
@@ -509,6 +517,7 @@ pub fn hear(mut d: Deck, move news: News) {
             // The log stream sends its history again when it reopens.
             d.logs = []
             d.held = []
+            d.scraps = Scraps {}
             d.ask = .None
         }
         .Told(e) => match move e {
@@ -516,6 +525,7 @@ pub fn hear(mut d: Deck, move news: News) {
                 d.named = m.clone()
                 let started = m.filter { x => x.is_up() && !(d.models.find({ o => o.id == x.id && o.is_up() }) is .Some(_)) }
                 if !started.is_empty() { d.send(.FetchEngines) }
+                d.failures = d.failures.filter { f => !(m.find({ x => x.id == f.model && x.state == "ready" }) is .Some(_)) }
                 // A config can leave a model off its list. It still matters while it holds the card.
                 d.models = m.filter { x => !x.unlisted || x.is_up() }
                 d.hidden = m.filter { x => x.unlisted && !x.is_up() }
@@ -532,6 +542,7 @@ pub fn hear(mut d: Deck, move news: News) {
             .Finished => { d.send(.FetchRows); d.usage_stale = true }
             .Log(l) => {
                 if l.source == "proxy" { for line in l.data.lines() { note_pause(mut d, plain(line)); note_config(mut d, plain(line)) } }
+                if !d.skim { note_failure(mut d, l) }
                 if d.skim {
                 } else if d.hold {
                     add_log(mut d.held, l)

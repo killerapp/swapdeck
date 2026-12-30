@@ -29,6 +29,8 @@ pub enum ConfMsg {
     UseEngine { model: str, path: str, whole_macro: bool }
     /// Start all of `models` with the llama-server at `path`. `name` is what to call it.
     UseEngines { models: Vec<str>, path: str, name: str }
+    /// Show what giving `model` a context of this many tokens would change.
+    Shorten { model: str, context: u64 }
     EditId(ui.FieldChange)
     EditPath(ui.FieldChange)
     EditVision(ui.FieldChange)
@@ -381,6 +383,16 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             d.conf.fill()
             let text = with_engine(d.conf.draft, model, path, whole_macro) catch { CantEdit { why } => { d.conf.wrong = why; return } }
             propose(mut d, "Change the engine of $model?", "Save", text)
+        }
+        .Shorten { model, context } => {
+            d.trail = []
+            d.page = .Models
+            if !d.conf.keep() { return }
+            d.conf.adding = false
+            d.conf.picked = model.clone()
+            d.conf.fill()
+            let text = with_option(d.conf.draft, model, .Context, "$context") catch { CantEdit { why } => { d.conf.wrong = why; return } }
+            propose(mut d, "Give $model a shorter context?", "Save", text)
         }
         .UseEngines { models, path, name } => {
             d.page = .Models

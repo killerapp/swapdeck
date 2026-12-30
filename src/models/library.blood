@@ -35,6 +35,9 @@ pub struct Item {
     pub shape: Option<Shape> = .None
     /// Bytes of `size` that don't go on the card.
     pub off_card: u64 = 0
+    /// It can call tools, and think before it answers, going by the chat template in its file.
+    pub tools: bool = false
+    pub thinks: bool = false
     /// Files of it that aren't here.
     pub missing: u64 = 0
 }
@@ -286,6 +289,9 @@ priv fn read_item(root: str, mut m: Item) needs { std.sys.Fs } {
     if m.shape is .None || (m.shape is .Some(s) && s.trained == 0) {
         if head_of(std.path.join(root, m.key), TENSORS) is .Some(more) { m.shape = shape_of(more.view_of()) }
     }
+    let said = template_of(std.path.join(root, m.key)) ?? ""
+    m.tools = calls_tools(said)
+    m.thinks = is_thinker(said)
     if m.shape is .Some(s) && s.table {
         for f in m.files {
             let whole = head_of(std.path.join(root, f), TENSORS) ?? continue
@@ -293,6 +299,40 @@ priv fn read_item(root: str, mut m: Item) needs { std.sys.Fs } {
         }
     }
 }
+
+/// The chat template in a model's file, which tells engines how to write a conversation down for it.
+/// It comes after the list of words, a few megabytes in, so the file is read a piece at a time up to there.
+priv fn template_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        let buf = std.bytes.Bytes.new()
+        let found: Option<str> = .None
+        while buf.len() < TENSORS {
+            let n = std.sys.Fs.read_at(fd, buf.len(), 4_194_304, mut buf) catch { std.sys.IoError { .. } => 0 }
+            if n == 0 { break }
+            found = gguf.get_str(buf.view_of(), "tokenizer.chat_template")
+            // Past the header there is nothing more to find.
+            if found is .Some(_) || gguf.inspect(buf.view_of(), 0).is_ok() { break }
+        }
+        std.sys.Fs.close(move fd)?
+        found
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Whether a chat template has a place for tools.
+pub fn calls_tools(template: str) -> bool { template.contains("tools") || template.contains("tool_call") }
+
+/// Whether a chat template has a place for thoughts before the answer: the usual tags, a switch for
+/// them, or a field or channel of their own.
+pub fn is_thinker(template: str) -> bool {
+    for sign in ["</think>", "enable_thinking", "reasoning_content", "[THINK]", "<|channel|>analysis", "thinking_budget", "reasoning_effort"] {
+        if template.contains(sign) { return true }
+    }
+    false
+}
+
+/// Whether a vision file lies beside `m`.
+pub fn has_eyes(m: Item, all: Vec<Item>) -> bool { all.find({ x => x.kind == .Vision && goes_with(m, x) }) is .Some(_) }
 
 /// Enough of a file to hold its whole header, words and all.
 priv const TENSORS: u64 = 48 * 1_048_576

@@ -1,0 +1,194 @@
+/// Why a model didn't load. llama-swap only says that the engine ended, so the reason is looked for in
+/// what the engine wrote just before.
+///
+/// Part of the lists of phrases comes from ollama, which starts the same llama-server (llm/status.go,
+/// MIT License, Copyright (c) Ollama).
+namespace swapdeck
+
+@derive(Copy, std.Eq)
+pub enum Cause {
+    /// The graphics card's memory was full, or the computer's own.
+    CardMemory
+    Memory
+    NoFile
+    Broken
+    /// The engine doesn't know this kind of model.
+    TooNew
+    BadOption
+    PortTaken
+    NoProgram
+    TooSlow
+    Unclear
+}
+
+/// The last time a model didn't load.
+@derive(std.Eq)
+pub struct Failure {
+    pub model: str
+    pub cause: Cause
+    /// The engine's own words for it, or "".
+    pub said: str = ""
+}
+
+/// A line an engine wrote, and when it came, in ns.
+pub struct Scrap { pub text: str, pub at: u64 }
+
+/// What engines wrote lately.
+pub struct Scraps {
+    pub lines: Vec<Scrap> = []
+    /// The start of a line whose end hasn't come yet.
+    pub part: str = ""
+    /// When the first log text of this connection came, in ns. llama-swap begins with what it logged earlier.
+    pub since: u64 = 0
+}
+
+priv const SCRAPS: u64 = 60
+/// An engine's reason comes right before its end. Anything older is about something else.
+priv const FRESH_NS: u64 = 30_000_000_000
+/// How long the log's past takes to arrive.
+priv const PAST_NS: u64 = 1_000_000_000
+
+/// Whether what the log says now is news. The past comes sorted by source, so there is no telling
+/// which reason belongs to which failure.
+priv fn Scraps.is_news(s: Scraps, now: u64) -> bool { s.since > 0 && now - std.num.min(s.since, now) >= PAST_NS }
+
+/// Takes in text from an engine, which can break off anywhere.
+priv fn Scraps.add(mut s: Scraps, data: str, now: u64) {
+    let pieces = "${s.part}$data".split("\n")
+    for i in 0..pieces.len() - 1 {
+        let text = plain(pieces[i])
+        if text.trim() != "" { s.lines.push(Scrap { text, at: now }) }
+    }
+    // One endless line mustn't pile up.
+    let rest = pieces[pieces.len() - 1].clone()
+    s.part = if rest.len() > 8_192 { "" } else { rest }
+    if s.lines.len() > SCRAPS { s.lines = s.lines.slice(s.lines.len() - SCRAPS, s.lines.len()) }
+}
+
+/// Notices in the log which models failed to load and which are fine again.
+pub fn note_failure(mut d: Deck, l: LogText) {
+    if d.scraps.since == 0 { d.scraps.since = std.num.max(d.now, 1) }
+    if !d.scraps.is_news(d.now) { return }
+    if l.source != "proxy" { d.scraps.add(l.data, d.now); return }
+    for raw in l.data.lines() {
+        let line = plain(raw)
+        let (model, why) = failed_start(line) ?? continue
+        let lines: Vec<str> = []
+        for s in d.scraps.lines { if d.now - std.num.min(s.at, d.now) < FRESH_NS { lines.push(s.text.clone()) } }
+        if d.scraps.part.trim() != "" { lines.push(plain(d.scraps.part)) }
+        let (cause, said) = cause_of(lines, why)
+        d.failures = d.failures.filter { f => f.model != model }
+        d.failures.push(Failure { model, cause, said })
+        d.scraps.lines = []
+        d.scraps.part = ""
+    }
+}
+
+/// `[WARN] group: starting MODEL failed: WHY`.
+priv fn failed_start(line: str) -> Option<(str, str)> {
+    if !line.starts_with("[WARN] ") { return .None }
+    let from = std.text.find(line, ": starting ") catch { _ => return .None }
+    let rest = line[from + 11..line.len()]
+    let to = std.text.find(rest, " failed: ") catch { _ => return .None }
+    .Some((rest[0..to].clone(), rest[to + 9..rest.len()].trim().clone()))
+}
+
+pub fn Deck.failure_of(d: Deck, model: str) -> Option<Failure> { d.failures.find({ f => f.model == model }) }
+
+priv fn has_any(low: str, words: Vec<str>) -> bool {
+    for w in words { if low.contains(w) { return true } }
+    false
+}
+
+/// The reason among an engine's last `lines`, and the line that tells it. `why` is what llama-swap said.
+pub fn cause_of(lines: Vec<str>, why: str) -> (Cause, str) {
+    let low = std.text.lower(why)
+    if low.contains("failed to start command") { return (.NoProgram, why.clone()) }
+    if low.contains("health check timed out") { return (.TooSlow, why.clone()) }
+    let full = ""
+    let on_card = false
+    for line in lines {
+        let l = std.text.lower(line)
+        // The engine gets over this one by itself.
+        if l.contains("retrying without pipeline parallelism") { continue }
+        if !has_any(l, [
+            "out of memory", "out of device memory", "outofdevicememory", "erroroutofmemory", "bad_alloc", "not enough memory", "insufficient memory"
+            "failed to allocate", "unable to allocate", "allocation failed", "cudamalloc failed", "hipmalloc failed", "failed to reserve graph", "device memory allocation of size"
+        ]) { continue }
+        if full == "" { full = line.clone() }
+        if !on_card && has_any(l, ["cuda", "vulkan", "vk::", "rocm", "hip", "sycl", "metal", "device"]) { on_card = true; full = line.clone() }
+    }
+    if full != "" { return (if on_card { .CardMemory } else { .Memory }, bare_line(full)) }
+    let signs: [(Cause, Vec<str>); 5] = [
+        (.NoFile, ["failed to open gguf file", "no such file or directory", "cannot find the file"])
+        (.Broken, ["corrupted or incomplete", "not within the file bounds", "invalid magic", "failed to read magic"])
+        (.TooNew, ["unknown model architecture", "unknown pre-tokenizer", "wrong number of tensors", "missing tensor", "unknown (magic, version)"])
+        (.BadOption, ["invalid argument", "unknown argument", "error while handling argument", "expected value for argument"])
+        (.PortTaken, ["couldn't bind", "address already in use"])
+    ]
+    for (cause, words) in signs {
+        for line in lines { if has_any(std.text.lower(line), words) { return (cause, bare_line(line)) } }
+    }
+    // The first complaint is the reason, and those after it follow from it.
+    for line in lines {
+        let l = std.text.lower(line)
+        if has_any(l, ["error:", "error loading", "ggml_assert", "fatal", "panic:", "traceback", "exception"]) { return (.Unclear, bare_line(line)) }
+    }
+    (.Unclear, "")
+}
+
+/// A line without llama.cpp's clock and level in front: `0.00.015.258 E llama_model_load: …`.
+priv fn bare_line(line: str) -> str {
+    let text = line.trim()
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) >= '0' && text.byte(i) <= '9' || text.byte(i) == '.') { i += 1 }
+    if i > 0 && i + 3 < text.len() && text.byte(i) == ' ' && text.byte(i + 2) == ' ' { text[i + 3..text.len()].trim().clone() } else { text.clone() }
+}
+
+/// After "Didn't load: ".
+pub fn Cause.short(c: Cause) -> str {
+    match c {
+        .CardMemory => "ran out of card memory"
+        .Memory => "ran out of memory"
+        .NoFile => "a file is missing"
+        .Broken => "the model file is damaged"
+        .TooNew => "the engine doesn't know this model"
+        .BadOption => "the engine refused an option"
+        .PortTaken => "its port is taken"
+        .NoProgram => "the engine couldn't be started"
+        .TooSlow => "it took too long"
+        .Unclear => "the engine stopped"
+    }
+}
+
+/// What it means and what helps.
+pub fn Cause.advice(c: Cause) -> str {
+    match c {
+        .CardMemory => "The model, its conversation and what else is on the card need more memory than the card has. A shorter context, fewer GPU layers or a smaller version of the model takes less. So does closing other programs that use the card."
+        .Memory => "It asked for more memory than there was. A shorter context or a smaller version of the model takes less."
+        .NoFile => "The command names a file that isn't there. It may have been moved, renamed or deleted."
+        .Broken => "The file is incomplete or changed. Downloading it again usually helps."
+        .TooNew => "The model may be newer than this build of its engine. A newer build may know it."
+        .BadOption => "The command has an option this build doesn't take. It may be misspelt, or from a newer or older build."
+        .PortTaken => "Another program uses the port this model was given."
+        .NoProgram => "llama-swap couldn't run the program the command starts with. Check that it is still there."
+        .TooSlow => "llama-swap waits only so long for a model. Settings under Models, Global has the time, called healthCheckTimeout."
+        .Unclear => "swapdeck doesn't recognise the reason. The Logs page has everything the engine wrote."
+    }
+}
+
+/// The banner's words. A failed load gets its reason once the engine's log has told.
+pub fn Deck.fault_text(d: Deck) -> str {
+    for f in d.failures {
+        if d.fault.starts_with("${Job.Load(f.model.clone()).deed()} failed: ") { return "${d.name_of(f.model)} didn't load: ${f.cause.short()}." }
+    }
+    d.fault.clone()
+}
+
+/// Half the context `model` has in llama-swap's config, when the card was too small for it.
+pub fn Deck.shorter(d: Deck, model: str) -> Option<u64> {
+    if !d.manages() || !(d.failure_of(model) is .Some(f) && (f.cause == .CardMemory || f.cause == .Memory)) { return .None }
+    let .Some(e) = d.conf.entries.find({ e => e.id == model }) else { return .None }
+    let now = std.num.parse_u64(e.context) catch { _ => return .None }
+    if now >= 8_192 { .Some(now / 2) } else { .None }
+}

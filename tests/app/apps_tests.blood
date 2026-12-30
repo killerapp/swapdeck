@@ -67,6 +67,27 @@ test "settings read the key from its file" {
     assert settings_for(connecting(.OpenWebUi, true, ""))[0].text == "http://host.docker.internal:8100/v1"
 }
 
+test "omp gets the context and pictures from the config" {
+    let d = connecting(.Omp, true, "")
+    d.conf.start("/c/config.yaml")
+    d.conf.load("models:\n  a:\n    cmd: llama-server -m /m/a.gguf -c 32768 --mmproj /m/e.gguf\n  b:\n    cmd: llama-server -m /m/b.gguf -c 262144 -np 2\n  c:\n    cmd: llama-server -m /m/b.gguf -c 262144 -np 2 -kvu\n")
+    let s = settings_for(d)
+    assert s[0].text == "providers:\n  llama-swap:\n    baseUrl: 'http://127.0.0.1:8100/v1'\n    api: openai-completions\n    auth: none\n    models:\n      - id: 'a'\n        contextWindow: 32768\n        maxTokens: 8192\n        input: [text, image]"
+    assert s[1].text == "omp --model 'llama-swap/a'"
+    // Two conversations share the context, unless they are told to use it all.
+    assert d.room_of("b") == 131_072 && d.room_of("c") == 262_144
+    assert connect_notes(d).find({ n => n.contains("128,000") }) is .None
+}
+
+test "omp reads the key from its file, and a missing context is said" {
+    let d = connecting(.Omp, false, "/home/me/key.txt")
+    let s = settings_for(d)[0].text
+    assert s.contains("    apiKey: '!cat ''/home/me/key.txt'''\n") && !s.contains("contextWindow")
+    assert connect_notes(d).find({ n => n.contains("128,000") }) is .Some(_)
+    let w = settings_for(connecting(.Omp, true, "C:\\key.txt"))[0].text
+    assert w.contains("apiKey: '!powershell -NoProfile -Command \"(Get-Content -Raw ''C:\\key.txt'').Trim()\"'\n")
+}
+
 test "copying hands the text over once" {
     let d = connecting(.Any, true, "")
     on(mut d, .Connect(.Copy("x")))

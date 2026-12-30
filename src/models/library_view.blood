@@ -105,7 +105,7 @@ priv fn shelf_part(d: Deck, mut v: ui.View<Msg>) {
     }
 }
 
-priv const FIT_HINT: str = "Whether a model fits is an estimate for the whole card with nothing else on it, together with the vision file and drafter beside it. How long a conversation can be depends on the engine's options."
+priv const FIT_HINT: str = "Whether a model fits is an estimate for the whole card with nothing else on it, together with the vision file and drafter beside it. How long a conversation can be depends on the engine's options. Tools and Thinking come from the chat template in the model's file, and Vision from a vision file beside it."
 
 priv fn folder_text(l: Library) -> str {
     if l.items.is_empty() { return "No GGUF files here." }
@@ -116,7 +116,7 @@ priv fn folder_text(l: Library) -> str {
     "${plural(models, "model", "models")}${if rest == 0 { "" } else { " and ${plural(rest, "file that goes", "files that go")} with them" }}, ${size_text(all)} in all"
 }
 
-priv fn kind_name(k: Kind) -> str { match k { .Model => "", .Vision => "Vision", .Drafter => "Drafter", .Adapter => "LoRA" } }
+priv fn kind_name(k: Kind) -> str { match k { .Model => "", .Vision => "Vision file", .Drafter => "Drafter", .Adapter => "LoRA" } }
 
 priv fn fit_color(f: Fit) -> ui.Color {
     match f { .Unknown => theme().subtle, .Room(n) => if n > 0 && n < 16_384 { amber() } else { green() }, .Over(_) => rose() }
@@ -130,6 +130,9 @@ priv fn item_row(d: Deck, m: Item, i: u64, mut v: ui.View<Msg>) {
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.text("name", m.name, ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
                 if m.quant != "" { ui.kit.badge(mut v, "quant", m.quant, .Neutral, DARK) }
+                if m.tools { ui.kit.badge(mut v, "tools", "Tools", .Neutral, DARK) }
+                if m.kind == .Model && has_eyes(m, l.items) { ui.kit.badge(mut v, "eyes", "Vision", .Neutral, DARK) }
+                if m.thinks { ui.kit.badge(mut v, "thinks", "Thinking", .Neutral, DARK) }
                 if m.kind != .Model { ui.kit.badge(mut v, "kind", kind_name(m.kind), .Neutral, DARK) }
             }
             v.row("facts", ui.Box { gap: 10.0 }) { mut v =>

@@ -14,6 +14,13 @@ pub extern service Strip {
     /// starts with a tab belongs to the submenu of the one above, one with "!" is only there to
     /// read, and an empty one is a divider.
     fn menu(lines: [u8]) = "sd_overlay_menu"
+    /// Puts the icon beside the clock, or changes what it says when pointed at. Call it again now and
+    /// then: it brings the icon back after Explorer has restarted.
+    fn tray(tip: [u8]) = "sd_overlay_tray"
+    /// Takes the icon away.
+    fn untray() = "sd_overlay_untray"
+    /// 1 puts the strip away, so that only the icon is left. 0 brings it back.
+    fn hide(hidden: i32) = "sd_overlay_hide"
     /// How much of a timed pause is left, in thousandths, drawn as a line along the bottom at the
     /// next `show`. -1 draws none.
     fn countdown(left: i32) = "sd_overlay_countdown"
@@ -62,8 +69,9 @@ priv const CLOSED: i32 = 5
 /// Whether the overlay is wanted, and where. `x` is its right edge when `right` is 1. A `size` of -1
 /// means it hasn't been placed yet. `every` shows all the graphics cards, not only the biggest. `until` is when the pause of everything at the server called `url` should end, in
 /// unix seconds, or 0. `no_cpu` leaves the processor off the strip.
+/// `hidden` leaves only the icon beside the clock.
 @derive(std.Json, std.Eq)
-pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "", pub every: bool = false, pub no_cpu: bool = false }
+pub struct Place { pub on: bool = false, pub x: i32 = 0, pub y: i32 = 0, pub right: i32 = 0, pub size: i32 = -1, pub until: i64 = 0, pub url: str = "", pub every: bool = false, pub no_cpu: bool = false, pub hidden: bool = false }
 
 pub fn load_place(dir: str) -> Place needs { std.sys.Fs } {
     try { std.json.decode<Place>(std.sys.Fs.read_text(std.path.join(dir, "overlay.json"))?)? } catch { _ => Place {} }
@@ -117,6 +125,8 @@ pub struct Side {
     pub server: str = ""
     /// llama-swap runs on another computer, so this one's card and processor say nothing about it.
     pub far: bool = false
+    /// Only the icon beside the clock shows.
+    pub hidden: bool = false
     /// The processor is left off the strip.
     pub no_cpu: bool = false
     /// The number of the card the readings are about, and the others when they are to be shown.
@@ -306,7 +316,7 @@ pub fn Hold.count(mut h: Hold, d: Deck, rows: Vec<Row>) {
 priv const REFUSED: str = "all inference is paused"
 
 /// What a line of the menu does.
-pub enum Pick { Nothing, Do(Msg), PauseFor(i64), Longer(i64), Cards, Cpu }
+pub enum Pick { Nothing, Do(Msg), PauseFor(i64), Longer(i64), Cards, Cpu, Hide }
 
 /// The menu's own lines, as `Strip.menu` takes them, and what each does. An empty line divides.
 pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
@@ -350,10 +360,11 @@ pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
         if side.spilled > 0 { out.push(("!${gib(side.spilled)} GB is in RAM, which is slower", .Nothing)) }
     }
     divide(mut out)
-    if side.cards > 1 {
+    if side.cards > 1 && !side.hidden {
         out.push((if side.others.is_empty() { "Show all ${side.cards} graphics cards" } else { "Show only one graphics card" }, .Cards))
     }
-    if !side.far { out.push((if side.no_cpu { "Show the CPU" } else { "Hide the CPU" }, .Cpu)) }
+    if !side.far && !side.hidden { out.push((if side.no_cpu { "Show the CPU" } else { "Hide the CPU" }, .Cpu)) }
+    out.push((if side.hidden { "Show the strip" } else { "Hide the strip, keep the tray icon" }, .Hide))
     if out.len() > 0 && out[out.len() - 1].0 == "" { try { let _ = out.pop()? } catch { std.NotFound { .. } => {} } }
     out
 }
@@ -376,6 +387,19 @@ priv const FAR_NS: u64 = 5_000_000_000
 priv const READ_NS: u64 = 1_000_000_000
 priv const CHECK_NS: u64 = 10_000_000_000
 
+/// What the icon beside the clock says when pointed at.
+pub fn tray_text(d: Deck, hold: Hold) -> str {
+    let up = d.models.filter { m => m.is_up() }
+    let more = if up.len() > 1 { " and ${up.len() - 1} more" } else { "" }
+    let now = if d.link is .Down { denied, .. } { if denied { "API key refused" } else { "llama-swap is off" } }
+        else if !d.is_live() { "Connecting" }
+        else if d.pause.all { "Paused${hold.left(d)}" }
+        else if up.is_empty() { "No model loaded" }
+        else if up[0].state == "starting" { "Loading ${short(plain(up[0].id))}" }
+        else { "${short(plain(up[0].id))}$more loaded" }
+    "swapdeck: $now"
+}
+
 /// Runs the overlay until it is turned off.
 pub fn run_overlay(dir: str) -> u8
     needs { Strip, std.sys.Fs, std.sys.Env, std.sys.Process, http.Client, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
@@ -384,12 +408,16 @@ pub fn run_overlay(dir: str) -> u8
     if Strip.open(p.x, p.y, p.right, p.size) == 0 { return 1 }
     p.on = true
     save_place(dir, p)
+    if p.hidden { Strip.hide(1) }
     loop {
         let s = load_settings(dir).now()
         let (key, _) = read_key(s.key_file)
         if !overlay_session(s, Target { url: s.url.clone(), key, tool: curl_path(), ssh: s.ssh != "" }, s.tunnel(ssh_path()), mut p, dir) { break }
     }
+    Strip.untray()
     p.on = false
+    // Turned on again, it is there to be seen.
+    p.hidden = false
     save_place(dir, p)
     0
 }
@@ -471,6 +499,13 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
             side.hold.asked = 0
             match lines[place[4].to_u64()].1 {
                 .Nothing => {}
+                .Hide => {
+                    p.hidden = !p.hidden
+                    save_place(dir, p)
+                    read = 0
+                    // It comes back once it has something new to say, below.
+                    if p.hidden { Strip.hide(1) }
+                }
                 .Cpu => {
                     p.no_cpu = !p.no_cpu
                     save_place(dir, p)
@@ -523,8 +558,15 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
         for j in std.mem.replace(mut d.out, []) { if j.is_for_strip() || side.far && j is .FetchGauges(_) { let _ = jobs.try_send(j.clone()) } }
         if d.now - read >= READ_NS {
             read = d.now
-            Strip.readings(mut r)
-            if !side.far {
+            side.hidden = p.hidden
+            Strip.tray(bytes_of(tray_text(d, side.hold)).view_of())
+            if p.hidden {
+                // Nobody sees the card's readings, so it isn't asked.
+                side.other = ""
+                side.spilled = 0
+            } else { Strip.readings(mut r) }
+            if p.hidden {
+            } else if !side.far {
                 side.cards = Strip.cards()
                 side.others = if p.every && side.cards > 1 { other_cards(mut side.main) } else { [] }
                 look_around(d, r, mut side, mut looked)
@@ -532,9 +574,12 @@ priv fn overlay_loop(s: Server, jobs: std.sync.Channel<Job>, news: std.sync.Chan
                 gauged = d.now
                 d.send(.FetchGauges(d.gauges.newest()))
             }
-            side.no_cpu = p.no_cpu
-            Strip.countdown(side.hold.share(d))
-            Strip.show(bytes_of(strip_text(d, r, side)).view_of())
+            if !p.hidden {
+                side.no_cpu = p.no_cpu
+                Strip.countdown(side.hold.share(d))
+                Strip.show(bytes_of(strip_text(d, r, side)).view_of())
+                Strip.hide(0)
+            }
         }
         lines = menu_of(d, side)
         let menu = ""
