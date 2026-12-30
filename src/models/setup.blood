@@ -37,6 +37,11 @@ pub enum ConfMsg {
     /// Move `model` up or down the queue.
     Rank { model: str, by: i64 }
     Remove
+    /// A change in one of the rows under "More settings".
+    EditKnob(u64, KnobEdit)
+    /// Open or close a heading there.
+    Fold(str)
+    EditFind(ui.FieldChange)
     /// Show the lines that would change.
     Review
     /// Show what going back to the last backup would change.
@@ -106,6 +111,10 @@ pub struct Conf {
     pub id_field: ui.TextField = ui.TextField {}
     pub path_field: ui.TextField = ui.TextField {}
     pub vision_field: ui.TextField = ui.TextField {}
+    /// The picked model's other settings, the headings that are open, and the search over them.
+    pub rows: Vec<Knob> = []
+    pub open: Vec<str> = []
+    pub find_field: ui.TextField = ui.TextField {}
 }
 
 pub fn Conf.is_open(c: Conf) -> bool { c.file != "" && c.trouble == "" }
@@ -158,6 +167,7 @@ priv fn Conf.fill(mut c: Conf) {
     c.at_once_field.set(e.at_once)
     c.stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
     c.stay_field.set(if e.ttl is .Some(n) && n > 0 { stay_text(n) } else { "" })
+    c.rows = if e.id == "" { [] } else { knobs_of(c.draft, e.id) }
 }
 
 /// Makes `text` the file with the edits so far.
@@ -237,6 +247,7 @@ priv fn typed_in(c: Conf) -> str fails { CantEdit } {
         if at_once != "" && !is_count(at_once) { fail CantEdit { why: "Requests at once is a number, or empty for the usual 10." } }
         out = with_at_once(out, e.id, at_once)?
     }
+    out = with_knobs(out, e.id, c.rows)?
     let bad = clash(entries_of(out)?)
     if bad != "" { fail CantEdit { why: "llama-swap wouldn't accept these names: $bad." } }
     out
@@ -416,6 +427,12 @@ pub fn on_conf(mut d: Deck, move msg: ConfMsg) {
             let text = without_model(d.conf.draft, id) catch { CantEdit { why } => { d.conf.wrong = why; return } }
             propose(mut d, "Remove $id?", "Remove", text)
         }
+        .EditKnob(i, edit) => if i < d.conf.rows.len() { d.conf.rows[i].apply(move edit) }
+        .Fold(group) => {
+            if d.conf.open.contains(group) { d.conf.open = d.conf.open.filter { g => g != group } }
+            else { d.conf.open.push(group.clone()) }
+        }
+        .EditFind(x) => { let _ = d.conf.find_field.apply_change(x) }
         .Review => {
             if d.conf.adding {
                 let text = typed_new(d.conf) catch { CantEdit { why } => { d.conf.wrong = why; return } }
@@ -443,7 +460,7 @@ pub fn Conf.is_edited(c: Conf) -> bool {
     let stay = if e.ttl is .Some(n) { if n == 0 { 1 } else { 2 } } else { 0 }
     c.name_field.value != e.name || c.aliases_field.value != std.text.join(e.aliases, ", ") || c.stay != stay
         || (c.stay == 2 && read_stay(c.stay_field.value) != e.ttl) || c.context_field.value != e.context || c.layers_field.value != e.layers
-        || c.at_once_field.value != e.at_once
+        || c.at_once_field.value != e.at_once || c.rows.find({ r => r.changed() }) is .Some(_)
 }
 
 /// Notices in llama-swap's log what became of a changed file.

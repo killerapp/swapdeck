@@ -1,0 +1,92 @@
+/// The rows under a model's own fields, folded away under their headings until asked for.
+namespace swapdeck
+
+priv fn send(row: u64, move edit: KnobEdit) -> Msg { .Conf(.EditKnob(row, edit)) }
+
+priv fn typed(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, w: ui.Sizing, make: |move ui.FieldChange| -> Msg) {
+    let st = field_style(mut v, key, f.value == "")
+    v.text_field(key, label, f, .{ w: w, style: st }, { move c => make(move c) })
+}
+
+priv fn row_view(i: u64, r: Knob, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.col_at("setting", i, ui.Box { gap: 5.0, pad: ui.Insets { bottom: 10.0 } }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if r.changed() { dot(mut v, "edited", amber()) }
+            v.text("label", r.label, ink(mut v, 12.5, ui.FACE_MEDIUM, t.text))
+            v.space()
+            v.text("key", r.key, ink(mut v, 10.5, ui.FACE_MONO, t.subtle))
+        }
+        let unset = if r.fallback == "" { "Not set" } else { "Not set: ${r.fallback}" }
+        match r.kind {
+            .Number | .Text | .Any => typed(mut v, "typed", unset, r.field, .Fill, { move c => send(i, .Type(move c)) })
+            .Words => typed(mut v, "typed", "$unset. Commas between them.", r.field, .Fill, { move c => send(i, .Type(move c)) })
+            .Switch => {
+                let usual = if r.fallback == "" || r.fallback == "true" || r.fallback == "false" {
+                    "Not set (${if r.fallback == "true" { "on" } else { "off" }})"
+                } else { "Not set (${r.fallback})" }
+                choices(mut v, "which", [usual, "On", "Off"], r.pick, { n => send(i, .Choose(n)) })
+            }
+            .Lines => for j in 0..r.lines.len() {
+                v.col_at("line", j, ui.Box {}) { mut v =>
+                    typed(mut v, "typed", if j + 1 == r.lines.len() { "Add one" } else { "Empty takes it out" }, r.lines[j], .Fill, { move c => send(i, .Line(j, move c)) })
+                }
+            }
+            .Pairs => {
+                for j in 0..r.pairs.len() {
+                    let p = r.pairs[j]
+                    v.row_at("pair", j, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text_box("name", p.name, .Fixed(150.0), .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.muted))
+                        if p.deep {
+                            v.text("deep", "Several lines. Change it in the file.", ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+                        } else {
+                            typed(mut v, "typed", "Empty takes it out", p.field, .Fill, { move c => send(i, .Value(j, move c)) })
+                        }
+                    }
+                }
+                v.row("new", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    typed(mut v, "name", "New name", r.new_name, .Fixed(150.0), { move c => send(i, .NewName(move c)) })
+                    typed(mut v, "value", "Its value", r.new_value, .Fill, { move c => send(i, .NewValue(move c)) })
+                }
+            }
+            .Fixed => v.text_box("fixed", if r.field.value == "" { "Set in a way this page can't show. Change it in the file." } else { r.field.value }, .Fill, .Hug, ink(mut v, 12.0, ui.FACE_MONO, t.muted))
+        }
+        if r.help != "" { v.text_box("help", r.help, .Fill, .Hug, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)) }
+    }
+}
+
+/// Every other setting llama-swap has for a model.
+pub fn more_settings(c: Conf, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.row("more_top", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { top: 10.0, bottom: 6.0 } }) { mut v =>
+        v.text("words", "More settings", ink(mut v, 13.0, ui.FACE_SEMIBOLD, t.text))
+        v.space()
+        typed(mut v, "find", "Find a setting", c.find_field, .Fixed(220.0), { move x => .Conf(.EditFind(move x)) })
+    }
+    let finding = c.find_field.value.trim() != ""
+    let group = ""
+    let open = false
+    let shown: u64 = 0
+    for i in 0..c.rows.len() {
+        let r = c.rows[i]
+        if finding {
+            if r.matches(c.find_field.value) { row_view(i, r, mut v); shown += 1 }
+            continue
+        }
+        if r.group != group {
+            group = r.group.clone()
+            open = c.open.contains(group)
+            let set = c.rows.count({ x => x.group == group && (x.set || x.changed()) })
+            let name = "${if open { "−" } else { "+" }}  $group${if set == 0 { "" } else { "  ·  $set set" }}"
+            v.row_at("group", i, ui.Box {}) { mut v =>
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM), bg: .Some(ui.Color.clear()), color: .Some(if set == 0 { t.muted } else { t.text })
+                    hover_color: .Some(t.text), pad: ui.Insets.xy(2.0, 4.0)
+                })
+                v.button_box("open", name, .Hug, .Fixed(28.0), st, .Conf(.Fold(group.clone())))
+            }
+        }
+        if open { row_view(i, r, mut v) }
+    }
+    if finding && shown == 0 { v.text("none_found", "No setting matches.", ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle)) }
+}
