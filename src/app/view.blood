@@ -168,10 +168,10 @@ priv fn side(d: Deck, mut v: ui.View<Msg>) {
         // Past five, the list scrolls so the pages stay where they are.
         if all.len() > 5 {
             v.scroll("servers", ui.Box { h: .Fixed(5.0 * 36.0), gap: 2.0 }) { mut v =>
-                for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = way_text(all[i]) } }
+                for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = if way_text(all[i]) == all[i].title() { "" } else { way_text(all[i]) } } }
             }
         } else {
-            for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = way_text(all[i]) } }
+            for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = if way_text(all[i]) == all[i].title() { "" } else { way_text(all[i]) } } }
         }
         v.row("rule", ui.Box { pad: ui.Insets.xy(4.0, 8.0) }) { mut v => ui.kit.divider_h(mut v, "line", DARK) }
         // One line for each page, top to bottom. Ctrl and a digit opens them in this order. A page left
@@ -230,6 +230,8 @@ priv fn server_line(d: Deck, mut v: ui.View<Msg>, i: u64, s: Server) -> bool {
     let on = i == d.server
     let (color, word) = if on { link_state(d) } else if d.left_paused.contains(s.place()) { (amber(), "Left paused") } else { (t.border, "Not watched") }
     let word = if on && d.is_live() && d.pause.all { "Paused" } else { word }
+    // A dot is for something to look at: a server that is paused, down or still connecting.
+    let marked = if on { !d.is_live() || d.pause.all } else { d.left_paused.contains(s.place()) }
     let bg = if on { t.border.with_alpha(0.6) } else { ui.Color.clear() }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(t.border.with_alpha(0.5)), pressed_bg: .Some(t.border), radius: 6.0 })
     let mark: Icon = if s.ssh != "" { .Terminal } else if s.here || is_local(s.url) { .Monitor } else { .Eye }
@@ -245,7 +247,7 @@ priv fn server_line(d: Deck, mut v: ui.View<Msg>, i: u64, s: Server) -> bool {
                 v.decorative()
                 icon(mut v, "kind", mark, if on { t.text } else { t.muted })
                 cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted }))
-                dot(mut v, "dot", color)
+                if marked { dot(mut v, "dot", color) }
             }
         }
         hovered = v.is_hovered(id)
@@ -273,16 +275,17 @@ priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, mark: Icon, ke
 /// Above every page: which server it is about, its version, and the pause.
 priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
-    let s = d.current()
     let (color, word) = link_state(d)
     v.row("bar", ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
         if !d.trail.is_empty() {
             let _ = icon_button(mut v, "back", .Back, "Back", t.text, .Back)
             v.key(.Escape, ui.Mods {}, .Back)
         }
-        dot(mut v, "dot", if d.is_live() && d.pause.all { amber() } else { color })
-        ui.kit.button(mut v, "name", s.title(), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Open(.Server))
-        v.text("word", if d.is_live() && d.pause.all { "Paused" } else { word }, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+        // The sidebar names the server. Only what isn't as it should be is said here, and not above
+        // the Live page, which says it in full.
+        if (!d.is_live() || d.pause.all) && (d.page != .Live || !d.trail.is_empty()) {
+            v.text("word", if d.is_live() { "Paused" } else { word }, ink(mut v, 12.5, ui.FACE_MEDIUM, color))
+        }
         v.space()
         if d.is_live() {
             let version = if d.version == "" { "Versions" } else { d.version.clone() }
@@ -335,7 +338,6 @@ priv fn down_panel(d: Deck, mut v: ui.View<Msg>) {
     let st = panel(mut v)
     v.col("down", ui.Box { gap: 10.0, style: st }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            dot(mut v, "dot", rose())
             v.text("title", if denied { "llama-swap won't let swapdeck in" } else { "llama-swap isn't answering" }, ink(mut v, 17.0, ui.FACE_SEMIBOLD, t.text))
         }
         let soft = ink(mut v, 13.0, ui.FACE_REGULAR, t.muted)
@@ -443,10 +445,8 @@ priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
 /// Whether llama-swap takes requests, and the switch for it.
 priv fn control(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
-    let color = if d.pause.all { amber() } else { green() }
     let st = panel(mut v)
     v.row("control", ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
-        dot(mut v, "dot", color)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             let title = if d.is_busy(.Pause) { "Pausing" } else if d.is_busy(.Resume) { "Resuming" } else if d.pause.all { "Paused" } else { "Taking requests" }
             v.text("title", title, ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
@@ -1083,7 +1083,7 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
         let label = ink(mut v, 12.5, ui.FACE_MEDIUM, t.text)
         let help = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.subtle), pad: ui.Insets { bottom: 14.0 } })
         v.row("server", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            v.text("server_label", "Connected to ${d.current().title()}", label)
+            v.text("server_label", "llama-swap server", label)
             v.space()
             button(mut v, "servers", "Change", .Secondary, false, .Open(.Server))
         }

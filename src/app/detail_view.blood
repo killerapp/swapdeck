@@ -87,7 +87,7 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
     let (color, doing) = state_of(d, m)
     v.row("top", ui.Box { h: .Fixed(30.0), gap: 10.0, align: .Center }) { mut v =>
         heading(mut v, title_of(m))
-        dot(mut v, "dot", color)
+        if m.state != "ready" && m.state != "stopped" { dot(mut v, "dot", color) }
         v.text("state", doing, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         v.space()
         if m.peerID == "" && !d.pause.all && d.is_live() { model_buttons(d, m, mut v) }
@@ -202,7 +202,7 @@ priv fn versions_page(d: Deck, mut v: ui.View<Msg>) {
     v.scroll("versions", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         let st = panel(mut v)
         v.col("server", ui.Box { gap: 2.0, style: st }) { mut v =>
-            subheading(mut v, "title", d.current().title())
+            subheading(mut v, "title", "This server")
             link_row(mut v, "swap", "llama-swap", "", if d.version == "" { "Not told" } else { d.version }, .Open(.Server))
             for m in d.models {
                 let engine = d.engine_label(m.id)
