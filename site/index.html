@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <title>swapdeck, alpha</title>
-<meta name="claude:search" content="Website of swapdeck, an alpha GPU and model overlay, with a desktop window, for llama-swap, written in the Blood language. Shows what it does with demo pictures, what has been tried, how to install it and a disclaimer. Red and gold.">
-<meta name="description" content="See what your GPU is doing with a small overlay for llama-swap, written in Blood. Alpha software, without any warranty.">
+<meta name="claude:search" content="Website of swapdeck, an alpha desktop window for llama-swap, with a GPU and model overlay on Windows, written in the Blood language. Shows what it does with demo pictures, what has been tried, how to install it and a disclaimer. Red and gold.">
+<meta name="description" content="See what your GPU is doing with a window for llama-swap and, on Windows, a small overlay, written in Blood. Alpha software, without any warranty.">
 <meta name="viewport" content="width=device-width">
 <link rel="icon" href="../docs/logo.svg">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Instrument+Sans:wght@400;600&family=JetBrains+Mono:wght@400;700&display=swap">
@@ -90,7 +90,7 @@ footer ul{padding-left:20px;margin:0}footer li{margin-bottom:10px;max-width:66ch
   <div class="hero">
     <div>
       <h1>See what your GPU is doing, without NVIDIA’s overlay.</h1>
-      <p>swapdeck’s overlay is a small strip over your other windows with the card, the processor, the loaded model and its speed. Right-click it to pause or unload the model. You don’t need Ollama either: <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a> runs your models, and swapdeck shows and controls them. It is written in Blood, a new programming language.</p>
+      <p>On Windows, swapdeck’s overlay is a small strip over your other windows with the card, the processor, the loaded model and its speed. Right-click it to pause or unload the model. You don’t need Ollama either: <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a> runs your models, and swapdeck shows and controls them. It is written in Blood, a new programming language.</p>
       <div class="row"><a class="go first" href="https://github.com/killerapp/swapdeck/releases/download/v0.15.0/swapdeck-0.15.0-windows-x64-setup.exe">Download for Windows</a><a class="go" href="#start">Other ways to install</a><a class="go" href="https://github.com/killerapp/swapdeck">Source on GitHub</a></div>
       <small><b>Windows, and Linux with X11.</b> The overlay is Windows only.</small>
     </div>
@@ -153,7 +153,7 @@ swapdeck gpu run --project films --job "shot 12" --memory 9.7G --load 50 -- pyth
     <tr><td>One Windows 11 PC, RTX 4090</td><td><b>Used there</b> with llama-swap v286. The overlay’s cost was measured there, on the versions above.</td></tr>
     <tr><td><code>swapdeck gpu</code></td><td><b>One real job</b> on a card. Waiting, pausing and an arriving chat were tried only without a card.</td></tr>
     <tr><td>Servers over SSH</td><td><b>Only from Linux to a demo computer.</b> No connection has been made from Windows.</td></tr>
-    <tr><td>Linux</td><td><b>Builds, passes the tests and installs.</b> X11 only, and there is no overlay.</td></tr>
+    <tr><td>Linux</td><td><b>Builds, passes the tests and installs.</b> X11 only. There is no overlay, and swapdeck doesn’t update itself.</td></tr>
     <tr><td>AMD and Intel cards</td><td><b>Not tried</b> in the overlay.</td></tr>
     <tr><td>Other llama-swap versions</td><td><b>Not tried.</b> Older ones may lack some of what swapdeck reads.</td></tr>
   </table>

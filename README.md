@@ -1,8 +1,8 @@
 <h1><img src="docs/logo.svg" width="36" alt=""> swapdeck</h1>
 
-**See what your GPU is doing, without NVIDIA's overlay.** swapdeck's overlay is a small strip over your other windows with the card's load, temperature and memory, the processor, the loaded model, the engine running it and its speed. Right-click it to pause or unload the model.
+**See what your GPU is doing, without NVIDIA's overlay.** On Windows, swapdeck's overlay is a small strip over your other windows with the card's load, temperature and memory, the processor, the loaded model, the engine running it and its speed. Right-click it to pause or unload the model.
 
-You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's overlay and window show and control what it is doing.
+You don't need Ollama to run and manage local models either: [llama-swap](https://github.com/mostlygeek/llama-swap) runs them, and swapdeck's window, and on Windows its overlay, show and control what it is doing.
 
 **[Website](https://killerapp.github.io/swapdeck/)** · [Install](#install) · [Releases](https://github.com/killerapp/swapdeck/releases) · [Taking turns on the card](docs/gpu.md)
 
@@ -26,7 +26,7 @@ curl -fLo /tmp/swapdeck.deb https://github.com/killerapp/swapdeck/releases/downl
 
 On Linux swapdeck has been tried with X11 only, and the overlay is missing. Other files are on [Releases](https://github.com/killerapp/swapdeck/releases).
 
-The window behind the overlay is where you set up models and chart what your machine has been doing:
+swapdeck's window, on Windows and Linux, is where you set up models and chart what your machine has been doing:
 
 ![A tour of swapdeck: pausing everything with two requests running, resuming, loading a model, then the Models and Analytics pages](docs/tour.gif)
 
@@ -147,7 +147,7 @@ swapdeck uses one of those tools, `config__get_config`, for one thing: showing t
 - llama-swap's address doesn't tell where its config file or the models are. For a llama-swap on the same computer, swapdeck looks at the command it was started with and opens both. It changes nothing there until you say so. For a llama-swap on another computer, add its SSH address to change its settings and models from here. Without SSH, Models shows its settings to look at only. Words of a command that swapdeck doesn't know to be harmless are counted, not shown.
 - Downloads use the `curl` and `tar` that Windows comes with. Nothing goes online until you search, download or check for builds or updates, unless you turn on "Check when I open Models" or "Check for updates by itself". Closing the window stops a download and keeps what has arrived, and the Models page offers to continue it.
 - An unfinished download is `name.gguf.part` with a small `name.gguf.part.json` beside it, in the models folder.
-- **Settings** can check for a newer swapdeck, when you press the button or, if you turn that on, at the start and once a day. On Windows, Update downloads it from this repository's releases, checks it against GitHub's SHA-256 and tries that it starts, and Restart to update puts it in place of `swapdeck.exe`, and brings the overlay back too. Only the program is replaced, not the other files from the zip. The old one stays as `swapdeck.exe.old` until the next start. The program isn't signed, so that check covers what GitHub serves, not who built it. On Linux it gives you the install command. What's new comes from the release's notes.
+- **Settings** can check for a newer swapdeck, when you press the button or, if you turn that on, at the start and once a day. On Windows, Update downloads it from this repository's releases, checks it against GitHub's SHA-256 and tries that it starts, and Restart to update puts it in place of `swapdeck.exe`, and brings the overlay back too. Only the program is replaced, not the other files from the zip. The old one stays as `swapdeck.exe.old` until the next start. The program isn't signed, so that check covers what GitHub serves, not who built it. On Linux swapdeck doesn't update itself: it gives you the install command. What's new comes from the release's notes.
 - `HF_ENDPOINT` points swapdeck at a Hugging Face mirror.
 - Settings and history live in `%APPDATA%\swapdeck` on Windows and `~/.config/swapdeck` elsewhere.
 - llama-swap needs a restart to read a changed config file, unless it was started with `-watch-config`. Then it reloads at once, which unloads every model and cuts off running answers.
