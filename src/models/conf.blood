@@ -48,19 +48,19 @@ priv fn Flag.names(f: Flag) -> Vec<str> {
 
 // What the file means, as a flat list: one fact for each value in it.
 
-priv const SEP: str = "\u{1f}"
+pub const SEP: str = "\u{1f}"
 
 /// `value` starts with what kind it is: `p` a bare word, `s` text, `{` a map, `[` a list, `*` a reference.
 @derive(std.Eq)
-priv struct Fact { path: str, value: str }
+pub struct Fact { path: str, value: str }
 
-priv fn path_of(parts: [str]) -> str {
+pub fn path_of(parts: [str]) -> str {
     let out = ""
     for i in 0..parts.len() { if i > 0 { out.push(SEP) }; out.push(parts[i]) }
     out
 }
 
-priv fn facts_of(text: str) -> Vec<Fact> fails { CantEdit } {
+pub fn facts_of(text: str) -> Vec<Fact> fails { CantEdit } {
     let how = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
     let doc = yaml.parse_with(text, how) catch { e => fail CantEdit { why: "line ${e.line}: ${e.msg}" } }
     let out: Vec<Fact> = []
@@ -98,21 +98,21 @@ priv fn scalar(doc: yaml.Doc, id: yaml.NodeId) -> str {
     "$kind${doc.as_str(id) ?? ""}"
 }
 
-priv fn under(path: str, top: str) -> bool { path == top || path.starts_with("$top$SEP") }
+pub fn under(path: str, top: str) -> bool { path == top || path.starts_with("$top$SEP") }
 
-priv fn look(facts: Vec<Fact>, path: str) -> Option<str> {
+pub fn look(facts: Vec<Fact>, path: str) -> Option<str> {
     for f in facts { if f.path == path { return .Some(f.value.clone()) } }
     .None
 }
 
 /// The text at `path`, or "" when there is none there.
-priv fn text_at(facts: Vec<Fact>, path: str) -> str {
+pub fn text_at(facts: Vec<Fact>, path: str) -> str {
     let v = look(facts, path) ?? ""
     if v.starts_with("p") || v.starts_with("s") { v[1..v.len()].clone() } else { "" }
 }
 
 /// The names one level below `path`, in the file's order.
-priv fn below(facts: Vec<Fact>, path: str) -> Vec<str> {
+pub fn below(facts: Vec<Fact>, path: str) -> Vec<str> {
     let head = "$path$SEP"
     let out: Vec<str> = []
     for f in facts {
@@ -124,12 +124,12 @@ priv fn below(facts: Vec<Fact>, path: str) -> Vec<str> {
 }
 
 /// What an edit is meant to change: everything at and below `path` becomes `now`.
-priv struct Change { path: str, now: Vec<Fact> }
+pub struct Change { path: str, now: Vec<Fact> }
 
-priv fn change(path: str, value: str) -> Change { Change { path: path.clone(), now: [Fact { path: path.clone(), value: value.clone() }] } }
+pub fn change(path: str, value: str) -> Change { Change { path: path.clone(), now: [Fact { path: path.clone(), value: value.clone() }] } }
 
 /// `after`, once it is certain that it differs from `before` in `changes` and nothing else.
-priv fn checked(before: str, move after: str, changes: Vec<Change>) -> str fails { CantEdit } {
+pub fn checked(before: str, move after: str, changes: Vec<Change>) -> str fails { CantEdit } {
     let want = facts_of(before)?
     for c in changes {
         want = want.filter { f => !under(f.path, c.path) }
@@ -146,10 +146,10 @@ priv fn checked(before: str, move after: str, changes: Vec<Change>) -> str fails
 // The commands.
 
 @derive(Copy)
-priv struct Word { from: u64, to: u64 }
+pub struct Word { from: u64, to: u64 }
 
 /// The words of a command and where they are, without the lines llama-swap skips as comments.
-priv fn words_at(cmd: str) -> Vec<Word> {
+pub fn words_at(cmd: str) -> Vec<Word> {
     let out: Vec<Word> = []
     let i: u64 = 0
     let fresh = true
@@ -293,15 +293,15 @@ priv fn owner_of(facts: Vec<Fact>, name: str) -> str {
 // The lines.
 
 /// A `key:` line. Its value runs from after `colon` to the line before `end`.
-priv struct Key { name: str, at: u64, end: u64, indent: u64, colon: u64 }
+pub struct Key { name: str, at: u64, end: u64, indent: u64, colon: u64 }
 
-priv fn indent_of(line: str) -> u64 {
+pub fn indent_of(line: str) -> u64 {
     let n: u64 = 0
     while n < line.len() && line.byte(n) == ' ' { n += 1 }
     n
 }
 
-priv fn is_note(line: str) -> bool { line.trim() == "" || line.trim().starts_with("#") }
+pub fn is_note(line: str) -> bool { line.trim() == "" || line.trim().starts_with("#") }
 
 /// The place just past the closing quote of the text that opens at `from`.
 priv fn past_quote(line: str, from: u64) -> Option<u64> {
@@ -338,7 +338,7 @@ priv fn key_on(line: str) -> Option<(str, u64)> {
 }
 
 /// The keys directly inside lines `from` to `to`.
-priv fn keys_in(lines: Vec<str>, from: u64, to: u64) -> Vec<Key> {
+pub fn keys_in(lines: Vec<str>, from: u64, to: u64) -> Vec<Key> {
     let out: Vec<Key> = []
     let deep: Option<u64> = .None
     for i in from..to {
@@ -358,7 +358,7 @@ priv fn keys_in(lines: Vec<str>, from: u64, to: u64) -> Vec<Key> {
     out
 }
 
-priv fn inside(lines: Vec<str>, k: Key) -> Vec<Key> { keys_in(lines, k.at + 1, k.end) }
+pub fn inside(lines: Vec<str>, k: Key) -> Vec<Key> { keys_in(lines, k.at + 1, k.end) }
 
 priv fn key_named(keys: Vec<Key>, name: str) -> Option<u64> {
     for i in 0..keys.len() { if keys[i].name == name { return .Some(i) } }
@@ -366,7 +366,7 @@ priv fn key_named(keys: Vec<Key>, name: str) -> Option<u64> {
 }
 
 /// The key at `path`, going down from the top of the file.
-priv fn find_key(lines: Vec<str>, path: [str]) -> Option<Key> {
+pub fn find_key(lines: Vec<str>, path: [str]) -> Option<Key> {
     let keys = keys_in(lines, 0, lines.len())
     for i in 0..path.len() {
         let .Some(n) = key_named(keys, path[i]) else { return .None }
@@ -380,21 +380,21 @@ priv fn the_model(lines: Vec<str>, id: str) -> Key fails { CantEdit } {
     find_key(lines, ["models", id.clone()]) ?? fail CantEdit { why: "swapdeck can't find $id's lines in the file. Change it by hand." }
 }
 
-priv fn cr(lines: Vec<str>) -> str { if lines[0].ends_with("\r") { "\r" } else { "" } }
+pub fn cr(lines: Vec<str>) -> str { if lines[0].ends_with("\r") { "\r" } else { "" } }
 
-priv fn pad(n: u64) -> str { let s = ""; for _ in 0..n { s.push(" ") }; s }
+pub fn pad(n: u64) -> str { let s = ""; for _ in 0..n { s.push(" ") }; s }
 
-priv fn spliced(lines: Vec<str>, from: u64, to: u64, new: Vec<str>) -> Vec<str> {
+pub fn spliced(lines: Vec<str>, from: u64, to: u64, new: Vec<str>) -> Vec<str> {
     let out = lines.slice(0, from)
     for l in new { out.push(l.clone()) }
     for i in to..lines.len() { out.push(lines[i].clone()) }
     out
 }
 
-priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+pub fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
 /// Where the one-line value after `colon` starts and ends, without a comment behind it.
-priv fn value_at(line: str, colon: u64) -> Option<Word> {
+pub fn value_at(line: str, colon: u64) -> Option<Word> {
     let from = colon + 1
     while from < line.len() && line.byte(from) == ' ' { from += 1 }
     if from >= line.len() || line.byte(from) == '\r' || line.byte(from) == '#' { return .Some(Word { from: colon + 1, to: colon + 1 }) }
@@ -407,7 +407,7 @@ priv fn value_at(line: str, colon: u64) -> Option<Word> {
     .Some(Word { from, to })
 }
 
-priv fn replaced(line: str, w: Word, new: str) -> str {
+pub fn replaced(line: str, w: Word, new: str) -> str {
     let gap = if w.from == w.to { " " } else { "" }
     "${line[0..w.from]}$gap$new${line[w.to..line.len()]}"
 }
