@@ -42,6 +42,8 @@ pub enum Msg {
     Cancel(str)
     Pause
     Resume
+    /// Activity: every request, or only the failed ones.
+    FailedOnly(bool)
     PauseModel(str)
     ResumeModel(str)
     Look(Span)
@@ -105,6 +107,8 @@ pub struct Deck {
     pub models: Vec<Model> = []
     /// Models the config leaves off its list and that aren't loaded, and whether to show them.
     pub hidden: Vec<Model> = []
+    /// Every model llama-swap last told of. Kept while it is away, so that pages still name them.
+    pub named: Vec<Model> = []
     pub show_hidden: bool = false
     pub engines: Vec<Engine> = []
     pub builds: Builds = Builds {}
@@ -124,6 +128,10 @@ pub struct Deck {
     pub paused_at: u64 = 0
     pub flights: Vec<Flight> = []
     pub rows: Vec<Row> = []
+    /// Activity lists only the requests that failed.
+    pub failed_only: bool = false
+    /// When the connection that was lost was last there, in unix seconds. 0 if there was none.
+    pub heard_at: i64 = 0
     pub gauges: Gauges = Gauges {}
     pub span: Span = .Day
     /// The model the analytics are about. Empty means every model.
@@ -210,7 +218,7 @@ pub fn Deck.reset(mut d: Deck) {
     d.reach = if d.ssh == "" { .Direct } else { .Opening }
     d.saved = []; d.seen = Set.new(); d.unsaved = []
     d.timed_from = 0; d.timed = false
-    d.engines = []; d.models = []; d.hidden = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
+    d.engines = []; d.models = []; d.hidden = []; d.named = []; d.cards = []; d.flights = []; d.rows = []; d.logs = []; d.held = []; d.busy = []; d.out = []
     d.pause = Pause {}
     d.paused_here = false
     d.paused_models_here = []
@@ -218,6 +226,7 @@ pub fn Deck.reset(mut d: Deck) {
     d.lifted = []
     d.pause_known = false
     d.paused_at = 0
+    d.heard_at = 0
     d.gauges = Gauges {}
     d.usage = .None
     d.only = ""
@@ -303,19 +312,20 @@ pub fn on(mut d: Deck, move msg: Msg) {
             let n = d.flying(id)
             if n == 0 { d.send(.Unload(id)); return }
             d.ask = .Some(Question {
-                title: "Unload $id?"
-                body: "${plural(n, "request is", "requests are")} still running on it and will be cut off."
+                title: "Unload ${d.name_of(id)}?"
+                body: ""
                 verb: "Unload"
                 step: .Ask(.Unload(id))
             })
         }
         .Cancel(id) => d.send(.Cancel(id))
+        .FailedOnly(yes) => d.failed_only = yes
         .Pause => {
             let n = d.flying("")
             if n == 0 { d.send(.Pause); return }
             d.ask = .Some(Question {
                 title: "Pause now?"
-                body: "${plural(n, "request is", "requests are")} still running and will be cut off."
+                body: ""
                 verb: "Pause"
                 step: .Ask(.Pause)
             })
@@ -324,8 +334,8 @@ pub fn on(mut d: Deck, move msg: Msg) {
             let n = d.flying(id)
             if n == 0 { d.send(.PauseModel(id)); return }
             d.ask = .Some(Question {
-                title: "Pause $id?"
-                body: "${plural(n, "request is", "requests are")} still running on it and will be cut off."
+                title: "Pause ${d.name_of(id)}?"
+                body: ""
                 verb: "Pause"
                 step: .Ask(.PauseModel(id))
             })
@@ -344,7 +354,7 @@ pub fn on(mut d: Deck, move msg: Msg) {
             let here = d.paused_models_here.contains(id)
             if here && !d.pause_joined(id) { d.send(.ResumeModel(id)); return }
             d.ask = .Some(Question {
-                title: "Resume $id?"
+                title: "Resume ${d.name_of(id)}?"
                 body: "${if here { "Something else has paused it too, and" } else { "${d.me} didn't pause it. Something else" }} may be counting on it staying unloaded."
                 verb: "Resume"
                 step: .Ask(.ResumeModel(id))
@@ -456,6 +466,7 @@ pub fn hear(mut d: Deck, move news: News) {
         .Down { why, denied } => {
             // ssh hangs up when nothing listens over there, which looks like this from here.
             let hung_up = d.reach is .Open && why == "The connection broke off"
+            if d.is_live() { d.heard_at = d.wall }
             d.link = .Down { why: if hung_up { "llama-swap isn't answering on ${d.ssh}" } else { why }, denied }
             // It may come back with other settings, or as another version.
             d.remote = Remote {}
@@ -479,6 +490,7 @@ pub fn hear(mut d: Deck, move news: News) {
         }
         .Told(e) => match move e {
             .Models(m) => {
+                d.named = m.clone()
                 let started = m.filter { x => x.is_up() && !(d.models.find({ o => o.id == x.id && o.is_up() }) is .Some(_)) }
                 if !started.is_empty() { d.send(.FetchEngines) }
                 // A config can leave a model off its list. It still matters while it holds the card.
@@ -555,6 +567,55 @@ pub fn hear(mut d: Deck, move news: News) {
             }
         }
     }
+}
+
+/// What a model is called on every page: the name its config gives it, or its id when it has none
+/// or another model has the same one.
+pub fn Deck.name_of(d: Deck, id: str) -> str {
+    let name = ""
+    if d.named.find({ m => m.id == id }) is .Some(m) { name = m.name.clone() }
+    else if d.conf.entries.find({ e => e.id == id }) is .Some(e) { name = e.name.clone() }
+    if name == "" { return id.clone() }
+    for m in d.named { if m.id != id && m.name == name { return id.clone() } }
+    for e in d.conf.entries { if e.id != id && e.name == name { return id.clone() } }
+    name
+}
+
+pub fn Deck.names_of(d: Deck, ids: Vec<str>) -> str { std.text.join([d.name_of(id) for id in ids], ", ") }
+
+/// The open page shows the lost connection in its own place, so it needs no banner.
+pub fn Deck.says_down(d: Deck) -> bool {
+    if !(d.link is .Down { .. }) { return false }
+    d.page == .Live || d.page == .Activity && d.rows.is_empty() || d.page == .Analytics && !(d.keep && d.usage is .Some(_))
+}
+
+/// Why there is no connection, with the address in it rather than "that address".
+pub fn Deck.down_why(d: Deck) -> str {
+    if d.reach is .Failed(told) { return told.clone() }
+    let .Down { why, .. } = d.link else { return "" }
+    why.replace("that address", d.url)
+}
+
+/// What happens now, or what there is to do.
+pub fn Deck.down_next(d: Deck) -> str {
+    if d.reach is .Failed(_) { return "" }
+    if d.link is .Down { denied: true, .. } { return "Set the key file for ${d.url}." }
+    "Trying again every 2 seconds."
+}
+
+/// The words of the question on show. One about cutting requests off counts them again, as they
+/// may have finished since it was asked.
+pub fn Deck.question_body(d: Deck, q: Question) -> str {
+    let .Ask(job) = q.step else { return q.body.clone() }
+    let (model, where) = match job {
+        .Unload(id) => (id.clone(), " on it")
+        .Pause => ("", "")
+        .PauseModel(id) => (id.clone(), " on it")
+        _ => return q.body.clone()
+    }
+    let n = d.flying(model)
+    if n == 0 { return "The requests that were running have finished. Nothing will be cut off." }
+    "${plural(n, "request is", "requests are")} still running$where and will be cut off."
 }
 
 pub fn Job.deed(job: Job) -> str {
@@ -781,6 +842,12 @@ pub fn span_text(ms: u64) -> str {
 pub fn uptime_text(ms: u64) -> str { if ms < 60_000 { "${ms / 1_000} s" } else { span_text(ms) } }
 
 fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Hours and minutes where the person is, from unix seconds.
+pub fn time_of_day(at: i64, zone: i64) -> str {
+    let s = ((at + zone) % 86_400 + 86_400) % 86_400
+    "${two(s / 3600)}:${two(s % 3600 / 60)}"
+}
 
 /// The time of day where the person is, from an RFC 3339 time.
 pub fn clock_text(stamp: str, zone: i64) -> str {
