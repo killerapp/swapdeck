@@ -214,12 +214,12 @@ priv fn Deck.ask_remove(mut d: Deck, key: str) {
         // The command it was started with counts too: the config may be another one by now.
         let started = d.engines.find { e => e.model == x.id && m.files.find({ f => names(e.cmd, file_of(f)) }) is .Some(_) }
         if users.contains(x.id) || started is .Some(_) {
-            d.library.fault = "${x.id} is loaded and uses ${m.name}. Unload it first."
+            d.library.fault = "${d.name_of(x.id)} is loaded and uses ${m.name}. Unload it first."
             return
         }
     }
     let count = if m.files.len() == 1 { file_of(m.key) } else { "the ${m.files.len()} files of ${m.name}" }
-    let missed = if !users.is_empty() { " llama-swap's config still uses it for ${std.text.join(users, ", ")}, which will stop working." }
+    let missed = if !users.is_empty() { " llama-swap's config still uses it for ${d.names_of(users)}, which will stop working." }
         else if d.conf.text == "" { " swapdeck can't tell whether llama-swap uses it." }
         else { " No model in llama-swap's config uses it. Another program still might." }
     d.ask = .Some(Question {

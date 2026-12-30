@@ -143,7 +143,7 @@ priv fn item_row(d: Deck, m: Item, i: u64, mut v: ui.View<Msg>) {
                 }
                 if d.conf.text != "" {
                     let users = d.users(m)
-                    v.text("users", if users.is_empty() { "Not in llama-swap's config" } else { "Used by ${std.text.join(users, ", ")}" }, soft)
+                    v.text("users", if users.is_empty() { "Not in llama-swap's config" } else { "Used by ${d.names_of(users)}" }, soft)
                 }
             }
             if m.dir != "" { v.text("dir", m.dir, ink(mut v, 11.0, ui.FACE_MONO, t.subtle)) }

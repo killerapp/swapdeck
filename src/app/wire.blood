@@ -66,6 +66,21 @@ pub struct Row {
     pub error_msg: str = ""
 }
 
+pub fn Row.failed(r: Row) -> bool { r.resp_status_code >= 400 || r.error_msg != "" }
+
+/// What was asked for, when it wasn't a chat: "embeddings", say.
+pub fn Row.kind(r: Row) -> str {
+    if r.req_path == "/v1/chat/completions" { return "" }
+    if r.req_path.starts_with("/v1/") { r.req_path[4..r.req_path.len()].clone() } else { r.req_path.clone() }
+}
+
+/// What went wrong with a failed request, with llama-swap's own message when it sent one.
+pub fn Row.failure(r: Row) -> str {
+    let code = if r.resp_status_code >= 400 { " (${r.resp_status_code})" } else { "" }
+    let why = if r.error_msg == "" { "" } else { ": ${r.error_msg.replace("\n", " ")}" }
+    "Failed$code on ${r.req_path}$why"
+}
+
 @derive(std.Json)
 priv struct RowPage { data: Option<Vec<Row>> = .None }
 
