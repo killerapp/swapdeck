@@ -1,0 +1,219 @@
+/// The pages behind the things on other pages: one model, one request, one of the card's readings,
+/// and the versions of everything.
+namespace swapdeck
+
+/// What is opened on top of a page.
+@derive(std.Eq)
+pub enum Detail {
+    Model(str)
+    /// A request that is running, by llama-swap's id for it.
+    Flight(str)
+    /// A finished request.
+    Past(u64)
+    /// Memory, busy, power or temperature, in that order, of the first card.
+    Gauge(u64)
+    Versions
+}
+
+/// A line that is one button: what it is, what goes with it, and a value at the right.
+pub fn link_row(mut v: ui.View<Msg>, key: str, label: str, more: str, right: str, move msg: Msg) {
+    let t = theme()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border.with_alpha(0.5)), pressed_bg: .Some(t.border), radius: 6.0 })
+    v.stack(key, ui.Box { h: .Fixed(34.0) }) { mut v =>
+        v.button_box("open", "", .Fill, .Fill, st, move msg)
+        v.describe(0u8, "$label $more $right")
+        v.row("over", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            cell(mut v, "label", label, .Fixed(200.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            cell(mut v, "more", more, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            v.text("right", right, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+        }
+    }
+}
+
+/// A number that leads somewhere.
+priv fn door(mut v: ui.View<Msg>, key: str, label: str, value: str, move msg: Msg) {
+    let t = theme()
+    let st = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.border), radius: 10.0 })
+    v.stack(key, ui.Box { h: .Fixed(64.0) }) { mut v =>
+        v.button_box("open", "", .Fill, .Fill, st, move msg)
+        v.describe(0u8, "$label: $value")
+        v.col("over", ui.Box { h: .Fill, gap: 4.0, justify: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.decorative()
+            cell(mut v, "label", label, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+            cell(mut v, "value", value, .Fill, ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+        }
+    }
+}
+
+pub fn detail_page(d: Deck, what: Detail, mut v: ui.View<Msg>) {
+    match what {
+        .Model(id) => model_detail(d, id, mut v)
+        .Flight(id) => flight_detail(d, id, mut v)
+        .Past(id) => past_detail(d, id, mut v)
+        .Gauge(n) => gauge_detail(d, n, mut v)
+        .Versions => versions_page(d, mut v)
+    }
+}
+
+priv fn title_row(mut v: ui.View<Msg>, text: str) {
+    v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v => heading(mut v, text) }
+}
+
+priv fn missing(mut v: ui.View<Msg>, text: str, verb: str, move msg: Msg) {
+    let st = panel(mut v)
+    v.col("gone", ui.Box { gap: 10.0, style: st }) { mut v =>
+        v.text("why", text, ink(mut v, 13.0, ui.FACE_REGULAR, theme().muted))
+        v.row("act", ui.Box {}) { mut v => button(mut v, "go", verb, .Secondary, false, move msg) }
+    }
+}
+
+priv fn past_rows(d: Deck, rows: Vec<Row>, mut v: ui.View<Msg>) {
+    for r in rows {
+        let how = if r.failed() { r.failure() } else { "${count(r.tokens.output_tokens)} tokens out" }
+        link_row(mut v, "past${r.id}", clock_text(r.timestamp, d.zone), how, span_text(r.duration_ms), .Show(.Past(r.id)))
+    }
+}
+
+priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
+    let all = d.models.clone()
+    for x in d.hidden { all.push(x.clone()) }
+    let .Some(m) = all.find({ m => m.id == id }) else {
+        title_row(mut v, id)
+        missing(mut v, "llama-swap doesn't list this model now.", "Go to Live", .Open(.Live))
+        return
+    }
+    let t = theme()
+    let (color, doing) = state_of(d, m)
+    v.row("top", ui.Box { h: .Fixed(30.0), gap: 10.0, align: .Center }) { mut v =>
+        heading(mut v, title_of(m))
+        dot(mut v, "dot", color)
+        v.text("state", doing, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        v.space()
+        if m.peerID == "" && !d.pause.all && d.is_live() { model_buttons(d, m, mut v) }
+    }
+    let card = d.cards.find({ c => c.id == m.id })
+    let set = if d.manages() && d.conf.entries.find({ e => e.id == m.id }) is .Some(e) { e.context.clone() } else { "" }
+    let context = if card is .Some(c) && c.context > 0 { tokens_text(c.context) }
+        else if m.context_length > 0 { tokens_text(m.context_length) }
+        else if (std.num.parse_u64(set) ?? 0) > 0 { tokens_text(std.num.parse_u64(set) ?? 0) }
+        else { "Not told" }
+    let quant = if card is .Some(c) { c.quant.clone() } else { "" }
+    let engine = d.engine_label(m.id)
+    let manages = d.manages()
+    v.row("doors", ui.Box { gap: 10.0 }) { mut v =>
+        if quant != "" { door(mut v, "quant", "Quantization", quant, .View(0)) }
+        door(mut v, "context", "Context", context, .SetUp(m.id.clone()))
+        door(mut v, "engine", "Engine", if engine == "" { "Not run yet" } else { engine }, if manages { .View(3) } else { .Show(.Versions) })
+    }
+    v.scroll("more", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let st = panel(mut v)
+        v.col("links", ui.Box { gap: 2.0, style: st }) { mut v =>
+            link_row(mut v, "settings", "Settings", "In llama-swap's config", "", .SetUp(m.id.clone()))
+            link_row(mut v, "logs", "Logs", "", "", .Open(.Logs))
+        }
+        let rows = d.rows.filter { r => r.model == m.id }
+        let st = panel(mut v)
+        v.col("recent", ui.Box { gap: 2.0, style: st }) { mut v =>
+            subheading(mut v, "title", "Recent requests")
+            if rows.is_empty() { v.text("none", "None yet", ink(mut v, 12.5, ui.FACE_REGULAR, theme().muted)) }
+            past_rows(d, rows[0..std.num.min(rows.len(), 8)].to_vec(), mut v)
+        }
+    }
+}
+
+priv fn flight_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
+    let .Some(f) = d.flights.find({ f => f.id == id }) else {
+        title_row(mut v, "Request")
+        missing(mut v, "This request has ended.", "Look at past requests", .Open(.Activity))
+        return
+    }
+    let app = app_of(f.req_headers)
+    let since = (d.now - std.num.min(d.flights_at, d.now)) / 1_000_000
+    v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
+        heading(mut v, app.name)
+        v.space()
+        button(mut v, "stop", "Stop", .Secondary, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
+    }
+    v.row("doors", ui.Box { gap: 10.0 }) { mut v =>
+        door(mut v, "time", "Running for", span_text(f.elapsed_ms + since), .Open(.Logs))
+        door(mut v, "model", "Model", d.name_of(f.model), .Show(.Model(f.model.clone())))
+    }
+    let st = panel(mut v)
+    v.col("links", ui.Box { gap: 2.0, style: st }) { mut v =>
+        link_row(mut v, "path", f.req_path, if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, "", .Open(.Activity))
+        link_row(mut v, "logs", "Logs", "", "", .Open(.Logs))
+    }
+}
+
+priv fn past_detail(d: Deck, id: u64, mut v: ui.View<Msg>) {
+    let .Some(r) = d.rows.find({ r => r.id == id }) else {
+        title_row(mut v, "Request")
+        missing(mut v, "llama-swap no longer lists this request.", "Look at past requests", .Open(.Activity))
+        return
+    }
+    title_row(mut v, "Request at ${clock_text(r.timestamp, d.zone)}")
+    let speed = if r.tokens.tokens_per_second > 0.0 { "${tenths(r.tokens.tokens_per_second)} tok/s" } else { "Not told" }
+    v.row("doors", ui.Box { gap: 10.0 }) { mut v =>
+        door(mut v, "model", "Model", d.name_of(r.model), .Show(.Model(r.model.clone())))
+        door(mut v, "took", "Took", span_text(r.duration_ms), .Open(.Analytics))
+        door(mut v, "tokens", "Tokens in · out", "${count(r.tokens.input_tokens)} · ${count(r.tokens.output_tokens)}", .Open(.Analytics))
+        door(mut v, "speed", "Writing speed", speed, .Open(.Analytics))
+    }
+    if r.failed() { v.text_box("why", r.failure(), .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+    let st = panel(mut v)
+    v.col("links", ui.Box { gap: 2.0, style: st }) { mut v =>
+        link_row(mut v, "path", r.req_path, "Status ${r.resp_status_code}", "", .Open(.Activity))
+        link_row(mut v, "logs", "Logs", "", "", .Open(.Logs))
+    }
+}
+
+priv const READINGS: [str; 4] = ["Memory", "Busy", "Power", "Temperature"]
+
+priv fn gauge_detail(d: Deck, n: u64, mut v: ui.View<Msg>) {
+    let n = std.num.min(n, 3)
+    title_row(mut v, READINGS[n])
+    let g = d.gauges.clone()
+    let total = if end_of(g.total) is .Some(x) { x.value } else { 0.0 }
+    let now = match n {
+        0 => if latest(g, g.used) is .Some(x) { "${gb(x)} of ${gb(total)} GB" } else { "–" }
+        1 => whole(latest(g, g.util), "%")
+        2 => whole(latest(g, g.watts), " W")
+        _ => whole(latest(g, g.temp), " °C")
+    }
+    let w = std.num.max(v.width() - 210.0 - 48.0 - 36.0, 200.0)
+    let st = panel(mut v)
+    v.col("chart", ui.Box { gap: 10.0, style: st }) { mut v =>
+        let line = match n { 0 => g.used.clone(), 1 => g.util.clone(), 2 => g.watts.clone(), _ => g.temp.clone() }
+        let top = match n { 0 => total, 1 => 100.0, 2 => 0.0, _ => 100.0 }
+        gauge(g, mut v, "big", "Now, over the last hour", now, line, top, w)
+    }
+    let st = panel(mut v)
+    v.col("loaded", ui.Box { gap: 2.0, style: st }) { mut v =>
+        subheading(mut v, "title", "Loaded now")
+        let up = d.models.filter { m => m.is_up() }
+        if up.is_empty() { v.text("none", "No model is loaded", ink(mut v, 12.5, ui.FACE_REGULAR, theme().muted)) }
+        for m in up { link_row(mut v, "up${m.id}", title_of(m), d.engine(m.id), "", .Show(.Model(m.id.clone()))) }
+    }
+}
+
+priv fn versions_page(d: Deck, mut v: ui.View<Msg>) {
+    title_row(mut v, "Versions")
+    v.scroll("versions", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+        let st = panel(mut v)
+        v.col("server", ui.Box { gap: 2.0, style: st }) { mut v =>
+            subheading(mut v, "title", d.current().title())
+            link_row(mut v, "swap", "llama-swap", "", if d.version == "" { "Not told" } else { d.version }, .Open(.Server))
+            for m in d.models {
+                let engine = d.engine_label(m.id)
+                link_row(mut v, "engine${m.id}", title_of(m), "", if engine == "" { "Not run yet" } else { engine }, .Show(.Model(m.id.clone())))
+            }
+            if d.manages() { link_row(mut v, "engines", "Engines", "Every build, and newer ones", "", .View(3)) }
+        }
+        let st = panel(mut v)
+        v.col("app", ui.Box { gap: 2.0, style: st }) { mut v =>
+            subheading(mut v, "title", "This app")
+            link_row(mut v, "app", "swapdeck", "", VERSION, .Open(.Settings))
+        }
+    }
+}

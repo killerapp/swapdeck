@@ -20,34 +20,11 @@ pub fn link_state(d: Deck) -> (ui.Color, str) {
 pub fn disk_name(d: Deck) -> str { if d.ssh == "" { "this computer" } else { d.current().title() } }
 
 /// How a server is reached, and so what can be done there.
-priv fn way_text(s: Server) -> str {
+fn way_text(s: Server) -> str {
     if s.ssh != "" { "Over SSH" } else if s.here || is_local(s.url) { "This computer" } else { "Can't change its files" }
 }
 
-priv fn where_text(s: Server) -> str { if s.ssh != "" { "${s.ssh}  ·  ${s.url} there" } else { s.url.clone() } }
-
-/// The part of the sidebar that says what is connected, and opens the page about it.
-pub fn link_button(d: Deck, mut v: ui.View<Msg>) {
-    let t = theme()
-    let (color, word) = link_state(d)
-    let here = d.page == .Server
-    let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
-    let name = d.current().title()
-    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) }), pressed_bg: .Some(t.border), radius: 6.0 })
-    v.stack("link", ui.Box { h: .Fixed(46.0) }) { mut v =>
-        v.button_box("open", "", .Fill, .Fill, st, .Open(.Server))
-        v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "$word: $name")
-        v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, .Open(.Server))
-        v.row("over", ui.Box { h: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            v.decorative()
-            dot(mut v, "dot", color)
-            v.col("words", ui.Box { gap: 1.0 }) { mut v =>
-                cell(mut v, "word", if d.is_live() && d.pause.all { "$word, paused" } else { word }, .Fill, ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
-                cell(mut v, "name", name, .Fill, ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
-            }
-        }
-    }
-}
+fn where_text(s: Server) -> str { if s.ssh != "" { "${s.ssh}  ·  ${s.url} there" } else { s.url.clone() } }
 
 pub fn server_page(d: Deck, mut v: ui.View<Msg>) {
     let (_, word) = link_state(d)
@@ -71,7 +48,7 @@ priv fn about(d: Deck, mut v: ui.View<Msg>) {
                 v.text("name", s.title(), ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
                 if way_text(s) != s.title() { ui.kit.badge(mut v, "way", way_text(s), .Neutral, DARK) }
             }
-            v.text_box("where", if d.version == "" { where_text(s) } else { "${where_text(s)}  ·  llama-swap ${d.version}" }, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+            v.text_box("where", where_text(s), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
             if d.reach is .Failed(why) { v.text_box("why", why, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
         }
         if d.reach is .Failed(_) || d.link is .Down { .. } { button(mut v, "again", "Try again", .Secondary, false, .Reconnect) }
@@ -82,13 +59,19 @@ priv fn about(d: Deck, mut v: ui.View<Msg>) {
 /// One thing that can be managed: what it is, how it stands, and the way to it.
 priv fn manage_row(mut v: ui.View<Msg>, key: str, label: str, now: str, more: str, verb: str, move msg: Msg) {
     let t = theme()
-    v.row(key, ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
-        cell(mut v, "label", label, .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
-        v.col("words", ui.Box { gap: 1.0 }) { mut v =>
-            cell(mut v, "now", now, .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
-            if more != "" { cell(mut v, "more", more, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)) }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border.with_alpha(0.5)), pressed_bg: .Some(t.border), radius: 6.0 })
+    v.stack(key, ui.Box { h: .Fixed(38.0) }) { mut v =>
+        v.button_box("go", "", .Fill, .Fill, st, move msg)
+        v.describe(0u8, "$verb: $now $more")
+        v.row("over", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.decorative()
+            cell(mut v, "label", label, .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            v.col("words", ui.Box { gap: 1.0 }) { mut v =>
+                cell(mut v, "now", now, .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
+                if more != "" { cell(mut v, "more", more, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted)) }
+            }
+            v.text("arrow", "›", ink(mut v, 15.0, ui.FACE_REGULAR, t.subtle))
         }
-        button(mut v, "go", verb, .Secondary, false, move msg)
     }
 }
 
@@ -102,7 +85,6 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
         v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
             cell(mut v, "label", "Requests", .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             cell(mut v, "now", "$state  ·  ${d.flights_text()}  ·  $up of ${plural(d.models.len(), "model", "models")} loaded", .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
-            pause_button(d, mut v, .Sm)
         }
         if d.manages() {
             manage_row(mut v, "config", "Settings", config_text(d.conf), config_more(d.conf), "Set up models", .View(2))
@@ -117,7 +99,7 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
                 button(mut v, "ssh", "Use SSH", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: true }))
             }
         }
-        manage_row(mut v, "apps", "Apps", "Settings to copy into Claude Code, Open WebUI or a script", "", "Connect an app", .Connect(.Show))
+        manage_row(mut v, "apps", "Apps", "Connect an app", "", "Connect an app", .Connect(.Show))
     }
 }
 

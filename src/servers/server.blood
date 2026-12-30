@@ -116,8 +116,13 @@ pub fn Deck.use_server(mut d: Deck, at: u64) {
 /// Goes to another server without asking.
 pub fn Deck.move_to(mut d: Deck, at: u64) {
     if at >= d.servers.len() { return }
+    let from = d.current().place()
+    let paused = d.paused_here && d.pause.all
     d.servers = d.all_servers()
     d.take_up(at)
+    d.left_paused = d.left_paused.filter { x => x != from && x != d.current().place() }
+    if paused { d.left_paused.push(from.clone()) }
+    d.trail = []
 }
 
 /// Keeps `s` as server `at`, or as a new one when `at` is just past the end.

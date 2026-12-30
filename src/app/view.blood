@@ -90,7 +90,9 @@ pub fn draw(d: Deck, mut v: ui.View<Msg>) {
             side(d, mut v)
             let main = v.style(ui.Style { pad: ui.Insets.xy(24.0, 20.0) })
             v.col("main", ui.Box { h: .Fill, gap: 14.0, style: main }) { mut v =>
+                top_bar(d, mut v)
                 notices(d, mut v)
+                if d.trail.len() > 0 { detail_page(d, d.trail[d.trail.len() - 1].clone(), mut v); return }
                 if d.page.is_models() && !d.manages() { away_page(d, mut v); return }
                 match d.page {
                     .Live => live_page(d, mut v)
@@ -153,66 +155,148 @@ priv fn logo(mut v: ui.View<Msg>) {
 
 priv fn side(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
-    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(14.0, 18.0) })
-    v.col("side", ui.Box { w: .Fixed(210.0), h: .Fill, gap: 4.0, style: st }) { mut v =>
-        let name = ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text)
-        v.row("brand", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+    let st = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.xy(12.0, 16.0) })
+    v.col("side", ui.Box { w: .Fixed(210.0), h: .Fill, gap: 2.0, style: st }) { mut v =>
+        let under: str = ""
+        v.row("brand", ui.Box { gap: 9.0, align: .Center, pad: ui.Insets { left: 6.0, bottom: 6.0 } }) { mut v =>
             logo(mut v)
-            v.text("name", "swapdeck", name)
+            v.text("name", "swapdeck", ink(mut v, 16.0, ui.FACE_SEMIBOLD, t.text))
+            v.space()
+            if icon_button(mut v, "add", .Plus, "Add a server", t.muted, .Form(.Add)) { under = "Add a server" }
         }
-        v.row("link_row", ui.Box { pad: ui.Insets { top: 6.0, bottom: 6.0 } }) { mut v => link_button(d, mut v) }
+        let all = d.all_servers()
+        // Past five, the list scrolls so the pages stay where they are.
+        if all.len() > 5 {
+            v.scroll("servers", ui.Box { h: .Fixed(5.0 * 36.0), gap: 2.0 }) { mut v =>
+                for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = way_text(all[i]) } }
+            }
+        } else {
+            for i in 0..all.len() { if server_line(d, mut v, i, all[i]) { under = way_text(all[i]) } }
+        }
+        v.row("rule", ui.Box { pad: ui.Insets.xy(4.0, 8.0) }) { mut v => ui.kit.divider_h(mut v, "line", DARK) }
         // One line for each page, top to bottom. Ctrl and a digit opens them in this order. A page left
         // out of here, such as one model's settings, is opened from another page.
-        let pages: [(str, Page)] = [
-            ("Live", .Live)
-            ("Models", if d.page.is_models() { d.page } else { d.models_page })
-            ("Analytics", .Analytics)
-            ("Activity", .Activity)
-            ("Logs", .Logs)
-            ("Settings", .Settings)
+        let pages: [(str, Page, Icon)] = [
+            ("Live", .Live, .Pulse)
+            ("Models", if d.page.is_models() { d.page } else { d.models_page }, .Cube)
+            ("Analytics", .Analytics, .Chart)
+            ("Activity", .Activity, .Lines)
+            ("Logs", .Logs, .Sheet)
         ]
         for i in 0..pages.len {
-            let (name, page) = pages[i]
-            nav(d, mut v, name, page, '1' + i.to_u32())
+            let (name, page, mark) = pages[i]
+            nav(d, mut v, name, page, mark, '1' + i.to_u32())
         }
         v.spacer("push", .Fill, .Fill)
         if d.update_button() is .Some(b) {
             let (label, on, does) = b
             v.row("update", ui.Box { pad: ui.Insets { bottom: 8.0 } }) { mut v => button(mut v, "act", label, .Secondary, !on, does) }
         }
-        // The overlay and pausing are one click away from every page.
-        if d.overlay_can { overlay_switch(d, mut v) }
-        if d.is_live() && d.page != .Live && d.page != .Server { pause_button(d, mut v, .Md) }
+        let below: str = ""
+        v.row("tools", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let gear = if d.page == .Settings { t.text } else { t.muted }
+            if icon_button(mut v, "settings", .Gear, "Settings", gear, .Open(.Settings)) { below = "Settings" }
+            v.key(.Char { ch: '6' }, ui.Mods { cmd: true }, .Open(.Settings))
+            if d.overlay_can {
+                let said = if d.overlay { "Turn off the overlay" } else { "Turn on the overlay" }
+                if icon_button(mut v, "overlay", .Layers, said, if d.overlay { blue() } else { t.muted }, .Overlay) { below = said }
+            }
+        }
+        // The name of the button under the pointer, in a line that is always there.
+        cell(mut v, "hint", if below != "" { below } else { under }, .Fill, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
     }
 }
 
-priv fn overlay_switch(d: Deck, mut v: ui.View<Msg>) {
-    v.col("overlay", ui.Box { gap: 2.0, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
-        toggle(mut v, "flip", "Overlay", d.overlay, .Overlay)
-        let small = ink(mut v, 11.5, ui.FACE_REGULAR, theme().subtle)
-        let hint = if d.overlay { "Drag it anywhere. Right-click it to pause or resize it." } else { "A small strip over your other windows. It uses no GPU." }
-        v.text_box("hint", hint, .Fill, .Hug, small)
+/// A square button with a picture. True while the pointer is on it.
+priv fn icon_button(mut v: ui.View<Msg>, key: str, mark: Icon, label: str, color: ui.Color, move msg: Msg) -> bool {
+    let t = theme()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border), pressed_bg: .Some(t.border), border: .Some(t.border), border_w: 1.0, radius: 7.0 })
+    let id = v.scope_id().child(key).child("open")
+    v.stack(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) }) { mut v =>
+        v.button_box("open", "", .Fill, .Fill, st, move msg)
+        v.describe(0u8, label)
+        v.row("over", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "mark", mark, color)
+        }
     }
+    v.is_hovered(id)
 }
 
-priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, key: u32) {
+/// A server in the sidebar. A click goes to it, or opens its page when it is the one in use. True
+/// while the pointer is on it.
+priv fn server_line(d: Deck, mut v: ui.View<Msg>, i: u64, s: Server) -> bool {
+    let t = theme()
+    let on = i == d.server
+    let (color, word) = if on { link_state(d) } else if d.left_paused.contains(s.place()) { (amber(), "Left paused") } else { (t.border, "Not watched") }
+    let word = if on && d.is_live() && d.pause.all { "Paused" } else { word }
+    let bg = if on { t.border.with_alpha(0.6) } else { ui.Color.clear() }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(t.border.with_alpha(0.5)), pressed_bg: .Some(t.border), radius: 6.0 })
+    let mark: Icon = if s.ssh != "" { .Terminal } else if s.here || is_local(s.url) { .Monitor } else { .Eye }
+    let hovered = false
+    v.row_at("server", i, ui.Box {}) { mut v =>
+        let id = v.scope_id().child("line").child("open")
+        v.stack("line", ui.Box { w: .Fill, h: .Fixed(34.0) }) { mut v =>
+            let there: Msg = if on { .Open(.Server) } else { .UseServer(i) }
+            v.button_box("open", "", .Fill, .Fill, st, move there)
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${s.title()}, ${way_text(s)}, $word")
+            if on { v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, .Open(.Server)) }
+            v.row("over", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.decorative()
+                icon(mut v, "kind", mark, if on { t.text } else { t.muted })
+                cell(mut v, "name", s.title(), .Fill, ink(mut v, 13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { t.text } else { t.muted }))
+                dot(mut v, "dot", color)
+            }
+        }
+        hovered = v.is_hovered(id)
+    }
+    hovered
+}
+
+priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, mark: Icon, key: u32) {
     let t = theme()
     let here = d.page == page
     let bg = if here { t.border.with_alpha(0.6) } else { ui.Color.clear() }
-    let st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
-        color: .Some(if here { t.text } else { t.muted })
-        bg: .Some(bg)
-        hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) })
-        pressed_bg: .Some(t.border)
-        radius: 6.0
-        pad: ui.Insets.xy(10.0, 7.0)
-    })
-    v.button_box(label, label, .Fill, .Fixed(32.0), st, .Open(page))
-    v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-    v.key(.Char { ch: key }, ui.Mods { cmd: true }, .Open(page))
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(if here { bg } else { t.border.with_alpha(0.5) }), pressed_bg: .Some(t.border), radius: 6.0 })
+    v.stack(label, ui.Box { h: .Fixed(32.0) }) { mut v =>
+        v.button_box("open", "", .Fill, .Fill, st, .Open(page))
+        v.describe(if here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
+        v.key(.Char { ch: key }, ui.Mods { cmd: true }, .Open(page))
+        v.row("over", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            v.decorative()
+            icon(mut v, "mark", mark, if here { t.text } else { t.muted })
+            cell(mut v, "label", label, .Fill, ink(mut v, 13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if here { t.text } else { t.muted }))
+        }
+    }
 }
 
+/// Above every page: which server it is about, its version, and the pause.
+priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let s = d.current()
+    let (color, word) = link_state(d)
+    v.row("bar", ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center }) { mut v =>
+        if !d.trail.is_empty() {
+            let _ = icon_button(mut v, "back", .Back, "Back", t.text, .Back)
+            v.key(.Escape, ui.Mods {}, .Back)
+        }
+        dot(mut v, "dot", if d.is_live() && d.pause.all { amber() } else { color })
+        ui.kit.button(mut v, "name", s.title(), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Open(.Server))
+        v.text("word", if d.is_live() && d.pause.all { "Paused" } else { word }, ink(mut v, 12.0, ui.FACE_REGULAR, t.subtle))
+        v.space()
+        if d.is_live() {
+            let version = if d.version == "" { "Versions" } else { d.version.clone() }
+            v.row("versions_group", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                icon(mut v, "tag", .Tag, t.muted)
+                ui.kit.button(mut v, "versions", version, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Show(.Versions))
+            }
+            v.row("pause_group", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                icon(mut v, "pause_mark", if d.pause.all { .Play } else { .Pause }, if d.pause.all { amber() } else { t.muted })
+                pause_button(d, mut v, .Sm)
+            }
+        }
+    }
+}
 
 // Above every page.
 
@@ -336,7 +420,7 @@ priv fn pause_button(d: Deck, mut v: ui.View<Msg>, size: ui.kit.ButtonSize) {
     if d.pause.all {
         ui.kit.button(mut v, "resume_all", "Resume", ui.kit.ButtonStyle { kind: .Secondary, size, disabled: d.is_busy(.Resume) }, DARK, .Resume)
     } else {
-        ui.kit.button(mut v, "pause_all", "Pause everything", ui.kit.ButtonStyle { kind: .Secondary, size, disabled: d.is_busy(.Pause) }, DARK, .Pause)
+        ui.kit.button(mut v, "pause_all", "Pause", ui.kit.ButtonStyle { kind: .Secondary, size, disabled: d.is_busy(.Pause) }, DARK, .Pause)
     }
 }
 
@@ -347,7 +431,7 @@ priv fn live_page(d: Deck, mut v: ui.View<Msg>) {
         return
     }
     v.scroll("live", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
-        control(d, mut v)
+        if d.pause.all || d.is_busy(.Pause) { control(d, mut v) }
         card_panel(d, mut v)
         let line = d.waiting()
         if d.flights.len() > line.len() { flights(d, mut v) }
@@ -368,7 +452,6 @@ priv fn control(d: Deck, mut v: ui.View<Msg>) {
             v.text("title", title, ink(mut v, 20.0, ui.FACE_SEMIBOLD, t.text))
             v.text_box("detail", control_text(d), .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
         }
-        pause_button(d, mut v, .Lg)
     }
 }
 
@@ -390,7 +473,7 @@ priv fn title_of(m: Model) -> str { if m.name == "" { m.id.clone() } else { m.na
 priv fn gb(bytes: f64) -> str { tenths(bytes / 1_073_741_824.0) }
 
 /// The newest value, or nothing when the readings are too old to be about now.
-priv fn latest(g: Gauges, line: Vec<Reading>) -> Option<f64> {
+fn latest(g: Gauges, line: Vec<Reading>) -> Option<f64> {
     if end_of(line) is .Some(x) && !g.idle && g.now - x.at < 30_000 { .Some(x.value) } else { .None }
 }
 
@@ -418,15 +501,28 @@ priv fn one_card(g: Gauges, number: str, mut v: ui.View<Msg>) {
         // The page, less the side bar, the margins, this panel's padding and the gaps.
         let w = std.num.max((v.width() - 210.0 - 48.0 - 34.0 - 48.0) / 4.0, 90.0)
         v.row("lines", ui.Box { gap: 16.0 }) { mut v =>
-            gauge(g, mut v, "memory", "Memory", if used is .Some(x) { "${gb(x)} of ${gb(total)} GB" } else { "–" }, g.used, total, w)
-            gauge(g, mut v, "busy", "Busy", whole(latest(g, g.util), "%"), g.util, 100.0, w)
-            gauge(g, mut v, "power", "Power", whole(latest(g, g.watts), " W"), g.watts, 0.0, w)
-            gauge(g, mut v, "heat", "Temperature", whole(latest(g, g.temp), " °C"), g.temp, 100.0, w)
+            opens(mut v, "memory", w, number == "" || number == "0", 0) { mut v => gauge(g, mut v, "memory", "Memory", if used is .Some(x) { "${gb(x)} of ${gb(total)} GB" } else { "–" }, g.used, total, w) }
+            opens(mut v, "busy", w, number == "" || number == "0", 1) { mut v => gauge(g, mut v, "busy", "Busy", whole(latest(g, g.util), "%"), g.util, 100.0, w) }
+            opens(mut v, "power", w, number == "" || number == "0", 2) { mut v => gauge(g, mut v, "power", "Power", whole(latest(g, g.watts), " W"), g.watts, 0.0, w) }
+            opens(mut v, "heat", w, number == "" || number == "0", 3) { mut v => gauge(g, mut v, "heat", "Temperature", whole(latest(g, g.temp), " °C"), g.temp, 100.0, w) }
         }
     }
 }
 
 priv fn whole(x: Option<f64>, unit: str) -> str { if x is .Some(n) { "${(n + 0.5).to_u64()}$unit" } else { "–" } }
+
+/// A reading that opens its own page when clicked.
+priv fn opens(mut v: ui.View<Msg>, key: str, w: f32, can: bool, which: u64, body: |mut ui.View<Msg>| -> ()) {
+    let t = theme()
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border.with_alpha(0.4)), radius: 6.0 })
+    v.stack("open_$key", ui.Box { w: .Fixed(w), h: .Fixed(94.0) }) { mut v =>
+        if can {
+            v.button_box("open", "", .Fill, .Fill, st, .Show(.Gauge(which)))
+            v.describe(0u8, key)
+        }
+        body(mut v)
+    }
+}
 
 /// One reading now, over its last hour as a line. `top` is the full scale, or 0 to fit the line.
 priv fn gauge(g: Gauges, mut v: ui.View<Msg>, key: str, label: str, now: str, line: Vec<Reading>, top: f64, w: f32) {
@@ -556,32 +652,46 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
     let (color, doing) = state_of(d, m)
     v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
         let far = if m.loadingProgress is .Some(p) { p.to_f32() } else { 0.0 }
-        card_mark(mut v, color, if up && m.state != "starting" { 1.0 } else { far })
-        v.col("about", ui.Box { gap: 3.0 }) { mut v =>
-            v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
-                if engine != "" { ui.kit.badge(mut v, "engine", d.engine_label(m.id), .Neutral, DARK) }
-                if d.cards.find({ c => c.id == m.id }) is .Some(c) {
-                    if c.context > 0 { ui.kit.badge(mut v, "context", "${tokens_text(c.context)} context", .Neutral, DARK) }
-                    if c.quant != "" { ui.kit.badge(mut v, "quant", c.quant, .Neutral, DARK) }
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.border.with_alpha(0.4)), radius: 6.0 })
+        v.stack("about", ui.Box { w: .Fill, h: .Fixed(40.0) }) { mut v =>
+            v.button_box("open", "", .Fill, .Fill, st, .Show(.Model(m.id.clone())))
+            v.describe(0u8, "${title_of(m)}, $doing")
+            v.row("over", ui.Box { h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                v.decorative()
+                card_mark(mut v, color, if up && m.state != "starting" { 1.0 } else { far })
+                v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+                    v.row("title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("name", title_of(m), ink(mut v, 13.5, ui.FACE_MEDIUM, t.text))
+                        if engine != "" { ui.kit.badge(mut v, "engine", engine, .Neutral, DARK) }
+                        if d.cards.find({ c => c.id == m.id }) is .Some(c) {
+                            if c.context > 0 { ui.kit.badge(mut v, "context", "${tokens_text(c.context)} context", .Neutral, DARK) }
+                            if c.quant != "" { ui.kit.badge(mut v, "quant", c.quant, .Neutral, DARK) }
+                        }
+                    }
+                    v.row("now", ui.Box { gap: 10.0 }) { mut v =>
+                        v.text("id", m.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                        v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up { color } else { t.muted }))
+                    }
                 }
-            }
-            v.row("now", ui.Box { gap: 10.0 }) { mut v =>
-                v.text("id", m.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
-                v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up { color } else { t.muted }))
             }
         }
         if m.peerID != "" || d.pause.all { return }
-        if up {
-            button(mut v, "unload", "Unload", .Ghost, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
-        } else if !d.is_paused(m.id) && m.state != "stopping" {
-            button(mut v, "load", "Load", .Ghost, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
-        }
-        if d.is_paused(m.id) {
-            button(mut v, "resume", "Resume", .Secondary, d.is_busy(.ResumeModel(m.id.clone())), .ResumeModel(m.id.clone()))
-        } else {
-            button(mut v, "pause", "Pause", .Secondary, d.is_busy(.PauseModel(m.id.clone())), .PauseModel(m.id.clone()))
-        }
+        model_buttons(d, m, mut v)
+    }
+}
+
+/// Load or unload a model, and pause it.
+priv fn model_buttons(d: Deck, m: Model, mut v: ui.View<Msg>) {
+    let up = m.is_up()
+    if up {
+        button(mut v, "unload", "Unload", .Ghost, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
+    } else if !d.is_paused(m.id) && m.state != "stopping" {
+        button(mut v, "load", "Load", .Ghost, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
+    }
+    if d.is_paused(m.id) {
+        button(mut v, "resume", "Resume", .Secondary, d.is_busy(.ResumeModel(m.id.clone())), .ResumeModel(m.id.clone()))
+    } else {
+        button(mut v, "pause", "Pause", .Secondary, d.is_busy(.PauseModel(m.id.clone())), .PauseModel(m.id.clone()))
     }
 }
 
@@ -600,14 +710,17 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
                 let app = app_of(f.req_headers)
                 let engine = d.engine(f.model)
                 v.col("what", ui.Box { gap: 1.0 }) { mut v =>
+                    v.on_click(.Show(.Flight(f.id.clone())))
                     cell(mut v, "app", app.name, .Fill, if app.named { strong } else { soft })
                     cell(mut v, "model", if engine == "" { d.name_of(f.model) } else { "${d.name_of(f.model)} on $engine" }, .Fill, soft)
                 }
                 v.col("where", ui.Box { gap: 1.0 }) { mut v =>
+                    v.on_click(.Show(.Flight(f.id.clone())))
                     cell(mut v, "path", f.req_path, .Fill, soft)
                     cell(mut v, "from", if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, .Fill, soft)
                 }
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
+                button(mut v, "more", "Details", .Ghost, false, .Show(.Flight(f.id.clone())))
                 button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
             }
         }
@@ -688,6 +801,7 @@ priv fn tile(mut v: ui.View<Msg>, key: str, label: str, value: str, note: str) {
     let t = theme()
     let st = panel(mut v)
     v.col(key, ui.Box { gap: 3.0, style: st }) { mut v =>
+        v.on_click(.Open(.Activity))
         v.text("label", label, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
         v.text("value", value, ink(mut v, 22.0, ui.FACE_SEMIBOLD, t.text))
         v.text("note", if note == "" { " " } else { note }, ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle))
@@ -909,6 +1023,7 @@ priv fn activity_page(d: Deck, mut v: ui.View<Msg>) {
         for i in 0..rows.len() {
             let r = rows[i]
             v.col("row${r.id}", ui.Box { gap: 2.0 }) { mut v =>
+                v.on_click(.Show(.Past(r.id)))
                 v.grid("numbers", ui.Box { gap: 10.0 }, if few { FEW_COLUMNS[0..4] } else { COLUMNS[0..6] }) { mut v =>
                     cell(mut v, "time", clock_text(r.timestamp, d.zone), .Fill, soft)
                     let kind = r.kind()
