@@ -282,8 +282,8 @@ priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
             v.key(.Escape, ui.Mods {}, .Back)
         }
         // The sidebar names the server. Only what isn't as it should be is said here, and not above
-        // the Live page, which says it in full.
-        if (!d.is_live() || d.pause.all) && (d.page != .Live || !d.trail.is_empty()) {
+        // the Live page, which says it in full. A lost connection has a banner of its own.
+        if (!d.is_live() && word != "Not connected" || d.pause.all) && (d.page != .Live || !d.trail.is_empty()) {
             v.text("word", if d.is_live() { "Paused" } else { word }, ink(mut v, 12.5, ui.FACE_MEDIUM, color))
         }
         v.space()
@@ -294,7 +294,6 @@ priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "versions", version, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Show(.Versions))
             }
             v.row("pause_group", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                icon(mut v, "pause_mark", if d.pause.all { .Play } else { .Pause }, if d.pause.all { amber() } else { t.muted })
                 pause_button(d, mut v, .Sm)
             }
         }
@@ -684,9 +683,9 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
 priv fn model_buttons(d: Deck, m: Model, mut v: ui.View<Msg>) {
     let up = m.is_up()
     if up {
-        button(mut v, "unload", "Unload", .Ghost, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
+        button(mut v, "unload", "Unload", .Secondary, d.is_busy(.Unload(m.id.clone())), .Unload(m.id.clone()))
     } else if !d.is_paused(m.id) && m.state != "stopping" {
-        button(mut v, "load", "Load", .Ghost, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
+        button(mut v, "load", "Load", .Secondary, d.is_busy(.Load(m.id.clone())), .Load(m.id.clone()))
     }
     if d.is_paused(m.id) {
         button(mut v, "resume", "Resume", .Secondary, d.is_busy(.ResumeModel(m.id.clone())), .ResumeModel(m.id.clone()))
@@ -1098,7 +1097,6 @@ priv fn settings_page(d: Deck, mut v: ui.View<Msg>) {
         if d.has_saved && !d.keep { v.row("clear", ui.Box { }) { mut v => button(mut v, "forget", "Delete kept history", .Secondary, false, .Forget) } }
         v.row("rule_row2", ui.Box { pad: ui.Insets { top: 16.0, bottom: 8.0 } }) { mut v => ui.kit.divider_h(mut v, "rule", DARK) }
         update_row(d, mut v)
-        if d.version != "" { v.text("swap_version", "llama-swap ${d.version}", label) }
     }
 }
 

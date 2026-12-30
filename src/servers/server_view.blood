@@ -74,10 +74,10 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let st = panel(mut v)
     v.col("manage", ui.Box { gap: 2.0, style: st }) { mut v =>
-        subheading(mut v, "title", "Manage")
+        v.row("heading", ui.Box { pad: ui.Insets.xy(8.0, 0.0) }) { mut v => subheading(mut v, "title", "Manage") }
         let up = d.models.filter({ m => m.is_up() }).len()
         let state = if d.pause.all { "Paused" } else { "Taking requests" }
-        v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center }) { mut v =>
+        v.row("requests", ui.Box { gap: 12.0, h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             cell(mut v, "label", "Requests", .Fixed(120.0), ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             cell(mut v, "now", "$state  ·  ${d.flights_text()}  ·  $up of ${plural(d.models.len(), "model", "models")} loaded", .Fill, ink(mut v, 12.5, ui.FACE_REGULAR, t.text))
         }
