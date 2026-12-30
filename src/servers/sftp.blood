@@ -59,7 +59,7 @@ struct Packet { kind: u8, id: u32, body: Vec<u8> }
 
 /// What SFTP tells of a file.
 @derive(Copy, std.Eq)
-struct Attrs { size: u64 = 0, uid: u32 = 0, gid: u32 = 0, owned: bool = false, mode: u32 = 0, modified: i64 = 0 }
+struct Attrs { size: u64 = 0, uid: u32 = 0, gid: u32 = 0, mode: u32 = 0, modified: i64 = 0 }
 
 fn Attrs.kind(a: Attrs) -> std.sys.FileKind {
     match a.mode & 0xF000 { 0x8000 => .File, 0x4000 => .Dir, 0xA000 => .Symlink, _ => .Other }
@@ -73,7 +73,7 @@ fn read_attrs(mut r: std.bytes.Reader) -> Option<Attrs> {
     let a = Attrs {}
     let has = r.u32_be()?
     if has & 1 != 0 { a.size = r.u64_be()? }
-    if has & 2 != 0 { a.uid = r.u32_be()?; a.gid = r.u32_be()?; a.owned = true }
+    if has & 2 != 0 { a.uid = r.u32_be()?; a.gid = r.u32_be()? }
     if has & 4 != 0 { a.mode = r.u32_be()? }
     if has & 8 != 0 { let _ = r.u32_be()?; a.modified = r.u32_be()?.to_i64() }
     if has & 0x8000_0000 != 0 {

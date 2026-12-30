@@ -565,3 +565,22 @@ test "asks for llama-swap's version once, on Settings" {
     hear(mut d, .Down { why: "gone", denied: false })
     assert d.version == "" && !d.version_asked
 }
+
+test "a model server's log lines redraw only the Logs page" {
+    let d = live()
+    let upstream = News.Told(.Log(LogText { source: "upstream", data: "slot 0\n" }))
+    let proxy = News.Told(.Log(LogText { source: "proxy", data: "[INFO] inference paused\n" }))
+    assert !d.shows(upstream) && d.shows(proxy) && d.shows(.Up)
+    on(mut d, .Open(.Logs))
+    assert d.shows(upstream)
+}
+
+test "a full list of log lines drops the oldest" {
+    let d = live()
+    for i in 0..LOG_LINES + 3 { hear(mut d, .Told(.Log(LogText { source: "upstream", data: "line $i\n" }))) }
+    assert d.logs.len() == LOG_LINES && d.logs[0].text == "line 3"
+    let chunk = ""
+    for i in 0..40u64 { chunk = "${chunk}more $i\n" }
+    hear(mut d, .Told(.Log(LogText { source: "upstream", data: chunk })))
+    assert d.logs.len() == LOG_LINES && d.logs[0].text == "line 43" && d.logs[LOG_LINES - 1].text == "more 39"
+}
