@@ -356,6 +356,15 @@ test "says what matters on the overlay" {
     assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("llama-swap is off")
 }
 
+test "the overlay names the server, and leaves this computer's card out for one far away" {
+    let d = live()
+    let near = strip_text(d, [92, 64, 21_900, 24_564, 5], Side { server: "Tower" })
+    assert near.contains("Tower") && near.contains("92%") && near.contains("CPU")
+    let far = strip_text(d, [92, 64, 21_900, 24_564, 5], Side { server: "Tower", far: true })
+    assert far.contains("Tower") && far.contains("card not read")
+    assert !far.contains("92%") && !far.contains("CPU")
+}
+
 test "names an engine that uses the card without llama-swap" {
     let found = engines_in("4 dwm.exe\n812 Llama-Server.exe\n99 my app.exe\n1001 koboldcpp.exe\nbad\n", [Engine { model: "a", name: "my app" }])
     assert found.len() == 3 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "my app" && found[2].1 == "KoboldCpp"
