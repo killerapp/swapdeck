@@ -36,12 +36,7 @@ pub fn builds_page(d: Deck, mut v: ui.View<Msg>) {
         }
         // Only llama.cpp's builds are known by number, and only its releases are looked up.
         if !b.found.is_empty() {
-            let st = panel(mut v)
-            v.col("found", ui.Box { gap: 4.0, style: st }) { mut v =>
-                subheading(mut v, "title", "llama.cpp on ${disk_name(d)}")
-                for i in 0..b.found.len() { build_row(d, b.found[i], i, mut v) }
-            }
-            if d.ssh == "" { newest(d, mut v) }
+            llama_panel(d, mut v)
         }
         blama_panel(d, mut v)
         ninfer_panel(d, mut v)
@@ -128,31 +123,47 @@ pub fn build_row(d: Deck, x: Build, i: u64, mut v: ui.View<Msg>) {
 priv fn move_button(d: Deck, x: Build, mut v: ui.View<Msg>, kind: ui.kit.ButtonKind) {
     let models = d.builds.movers(x)
     if models.is_empty() { return }
-    button(mut v, "move", "Move ${plural(models.len(), "model", "models")} here", kind, false, .Conf(.UseEngines { models: models.clone(), path: x.exe.clone(), name: build_name(x, d.zone) }))
+    // On an older build than its models run, the same button is the way back.
+    let back = true
+    for p in d.builds.plans { if models.contains(p.model) && build_number(p.exe) <= x.number { back = false } }
+    let label = if back && x.number != 0 { "Go back to this build" } else { "Move ${plural(models.len(), "model", "models")} here" }
+    button(mut v, "move", label, kind, false, .Conf(.UseEngines { models: models.clone(), path: x.exe.clone(), name: build_name(x, d.zone) }))
 }
 
-priv fn newest(d: Deck, mut v: ui.View<Msg>) {
+/// llama.cpp: what is newer, then the builds on disk.
+priv fn llama_panel(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let b = d.builds
+    // Downloads only go to this computer.
+    let fetches = d.ssh == ""
     let st = panel(mut v)
-    v.col("newest", ui.Box { gap: 10.0, style: st }) { mut v =>
+    v.col("found", ui.Box { gap: 4.0, style: st }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            subheading(mut v, "title", "Newer builds")
+            subheading(mut v, "title", "llama.cpp on ${disk_name(d)}")
             v.space()
-            let asking = b.newest is .Asking
-            button(mut v, "check", if asking { "Asking GitHub" } else { "Check GitHub" }, .Secondary, asking, .Builds(.Check))
-        }
-        if b.newest is .Failed(why) { v.text_box("failed", "$why.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
-        if b.haul is .Some(h) {
-            v.row("haul", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                v.col("about", ui.Box { gap: 3.0 }) { mut v =>
-                    v.text("name", "llama.cpp b${h.number}", ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
-                    v.text("state", h.text(), ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
-                    share(mut v, if h.total == 0 { 0.0 } else { (h.got.to_f64() / h.total.to_f64()).to_f32() })
-                }
-                button(mut v, "stop", "Stop", .Ghost, h.step == .Unpacking, .Builds(.StopGet))
+            if fetches {
+                let asking = b.newest is .Asking
+                button(mut v, "check", if asking { "Asking GitHub" } else { "Check GitHub" }, .Secondary, asking, .Builds(.Check))
             }
         }
+        if fetches { news(d, mut v) }
+        if fetches && b.newest is .Known(_) { v.text("here", "Builds here", ink(mut v, 12.0, ui.FACE_SEMIBOLD, t.muted)) }
+        for i in 0..b.found.len() { build_row(d, b.found[i], i, mut v) }
+        if fetches {
+            toggle(mut v, "auto", "Check GitHub for new builds once a day", b.auto, .Builds(.Auto))
+            let small = ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)
+            let when = if b.auto { "It asks while this window is open." } else { "swapdeck asks GitHub only when you press Check GitHub." }
+            v.text_box("hint", "$when It never downloads a build or moves a model by itself.", .Fill, .Hug, small)
+        }
+    }
+}
+
+priv fn news(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let b = d.builds
+    v.col("newest", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v =>
+        if b.newest is .Failed(why) { v.text_box("failed", "$why.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
+        if b.haul is .Some(h) { haul_row(h, mut v) }
         if b.told != "" {
             v.row("told", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.text_box("text", b.told, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
@@ -160,16 +171,82 @@ priv fn newest(d: Deck, mut v: ui.View<Msg>) {
             }
         }
         let lines = b.news_lines(d.overlay_can)
+        // The oldest of the newest builds here, so that no kind's changes are left out.
+        let have: u64 = 0
         for i in 0..lines.len() {
             let line = lines[i]
-            v.row("line$i", ui.Box { gap: 10.0, h: .Fixed(26.0), align: .Center }) { mut v =>
-                cell(mut v, "text", line.text, .Fill, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
+            let offer: Option<NewBuild> = if b.newest is .Known(list) { newest_for(list, line.on, d.overlay_can) } else { .None }
+            let best = b.best(line.on)
+            if line.get && best != 0 && (have == 0 || best < have) { have = best }
+            v.row("line$i", ui.Box { gap: 10.0, min_h: 26.0, align: .Center }) { mut v =>
+                v.text_box("text", line.text, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
+                if offer is .Some(o) && line.get { button(mut v, "notes", "Release notes", .Ghost, false, .Builds(.Page(notes_page(o.number)))) }
                 if line.get && !(b.haul is .Some(_)) { button(mut v, "get", "Download", .Secondary, false, .Builds(.Get(line.on.clone()))) }
             }
         }
-        toggle(mut v, "auto", "Check when I open Models", b.auto, .Builds(.Auto))
-        let small = ink(mut v, 11.5, ui.FACE_REGULAR, t.subtle)
-        let when = if b.auto { "It asks GitHub once each time swapdeck runs." } else { "swapdeck asks GitHub only when you press Check GitHub." }
-        v.text_box("hint", "$when It never downloads a build or moves a model by itself.", .Fill, .Hug, small)
+        let changes = b.changes(have)
+        if !changes.is_empty() {
+            v.row("since", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.text_box("text", "What changed since b$have", .Fill, .Hug, ink(mut v, 12.0, ui.FACE_SEMIBOLD, t.muted))
+                button(mut v, "all", "See all changes", .Ghost, false, .Builds(.Page(changes_page(have, changes[0].number))))
+            }
+            for i in 0..changes.len() {
+                let c = changes[i]
+                v.row("change$i", ui.Box { gap: 10.0, h: .Fixed(26.0), align: .Center }) { mut v =>
+                    cell(mut v, "number", "b${c.number}", .Fixed(60.0), ink(mut v, 12.0, ui.FACE_MEDIUM, t.text))
+                    cell(mut v, "title", c.title, .Fill, ink(mut v, 12.0, ui.FACE_REGULAR, t.muted))
+                    button(mut v, "notes", "Notes", .Ghost, false, .Builds(.Page(notes_page(c.number))))
+                }
+            }
+        }
+    }
+}
+
+priv fn haul_row(h: Haul, mut v: ui.View<Msg>) {
+    let t = theme()
+    v.row("haul", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.col("about", ui.Box { gap: 3.0 }) { mut v =>
+            v.text("name", "Downloading llama.cpp b${h.number}", ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            v.text("state", h.text(), ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
+            share(mut v, if h.total == 0 { 0.0 } else { (h.got.to_f64() / h.total.to_f64()).to_f32() })
+        }
+        button(mut v, "stop", "Stop", .Ghost, h.step == .Unpacking, .Builds(.StopGet))
+    }
+}
+
+/// Above every page: a newer build on offer, the download under way, or the build that just arrived.
+/// The Engines page shows the last two itself.
+pub fn engine_banner(d: Deck, mut v: ui.View<Msg>) {
+    let t = theme()
+    let b = d.builds
+    if d.ssh != "" || !d.here { return }
+    let engines = d.page == .Engines
+    let haul: Option<Haul> = if engines { .None } else { b.haul.clone() }
+    let arrived: Option<Build> = if engines || b.arrived == 0 { .None } else { b.found.find({ x => x.number == b.arrived }) }
+    // Once a model runs on it there is nothing left to say.
+    if arrived is .Some(x) && !d.builds.users(x).is_empty() { arrived = .None }
+    let offer: Option<Upgrade> = if b.haul is .Some(_) { .None } else { b.offer(d.overlay_can, d.wall) }
+    if haul is .None && arrived is .None && offer is .None { return }
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(t.bg, blue(), 0.10))
+        border: .Some(blue().with_alpha(0.35)), border_w: 1.0
+        radius: 8.0, pad: ui.Insets.xy(14.0, 10.0)
+    })
+    v.col("engine_news", ui.Box { gap: 8.0, style: st }) { mut v =>
+        if haul is .Some(h) { haul_row(h, mut v); return }
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let words = ink(mut v, 13.0, ui.FACE_REGULAR, t.text)
+            if arrived is .Some(x) {
+                v.text_box("words", "llama.cpp b${x.number} is here, and it matched GitHub's SHA-256.", .Fill, .Hug, words)
+                move_button(d, x, mut v, .Secondary)
+                button(mut v, "seen", "Dismiss", .Ghost, false, .Builds(.Seen))
+            } else if offer is .Some(o) {
+                v.text_box("words", "llama.cpp b${o.build.number} is out (${o.on}, ${size_text(o.build.size())}). You have b${o.have}.", .Fill, .Hug, words)
+                button(mut v, "update", "Update", .Secondary, false, .Builds(.Update))
+                button(mut v, "notes", "Release notes", .Ghost, false, .Builds(.Page(notes_page(o.build.number))))
+                button(mut v, "later", "Remind me later", .Ghost, false, .Builds(.Later))
+                button(mut v, "skip", "Skip", .Ghost, false, .Builds(.Skip(o.build.number)))
+            }
+        }
     }
 }

@@ -231,6 +231,7 @@ priv fn banner(mut v: ui.View<Msg>, key: str, color: ui.Color, text: str, verb: 
 }
 
 priv fn notices(d: Deck, mut v: ui.View<Msg>) {
+    engine_banner(d, mut v)
     if d.fault != "" { banner(mut v, "fault", rose(), d.fault, "Dismiss", false, .HideFault) }
     if d.link is .Down { why, denied } {
         // The page about the server says why SSH didn't open.

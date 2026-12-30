@@ -259,10 +259,10 @@ test "keeps a build a model took up meanwhile, and a folder with other files in 
     }
 }
 
-test "checks by itself only when asked to, once, and only for this computer" {
+test "checks by itself only when asked to, once a day, and only for this computer" {
     let d = Deck.start("http://127.0.0.1:8080", "")
     d.here = true
-    d.page = .Engines
+    d.wall = 1_000_000
     d.check_builds()
     assert !d.builds.ask
     on(mut d, .Builds(.Auto))
@@ -271,16 +271,57 @@ test "checks by itself only when asked to, once, and only for this computer" {
     d.check_builds()
     assert !d.builds.ask
     d.here = true
-    d.page = .Live
-    d.check_builds()
-    assert !d.builds.ask
-    d.page = .Library
     d.check_builds()
     assert d.builds.ask
     d.builds.ask = false
-    hear_depot(mut d.builds, .Releases(.Failed("no")))
+    hear_depot(mut d.builds, .Releases(.Known([])))
     d.check_builds()
     assert !d.builds.ask
+    // A day later it asks again, and a failure then leaves what it knew.
+    d.wall += 86_400
+    d.check_builds()
+    assert d.builds.ask && d.builds.newest is .Known(_)
+    hear_depot(mut d.builds, .Releases(.Failed("no")))
+    assert d.builds.newest is .Known(_)
+}
+
+/// A llama.cpp release with a Linux and a Windows file for CUDA 13.
+priv fn llama_release(n: u64, notes: str) -> Release {
+    Release { tag_name: "b$n", body: .Some(notes.clone()), assets: [ReleaseFile { name: "llama-b$n-bin-win-cuda-13.1-x64.zip", size: 5 }, ReleaseFile { name: "llama-b$n-bin-ubuntu-cuda-13.1-x64.tar.gz", size: 5 }] }
+}
+
+test "offers a newer build until it is put off or skipped" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.wall = 1_000_000
+    d.builds.found = [build("/x/b13678", 13678, "CUDA 13")]
+    assert d.builds.offer(true, d.wall) is .None
+    d.builds.newest = .Known([llama_release(13700, "server: one"), llama_release(13701, "<details>\n\nmodel: two (#2)\n\n* more\n</details>"), llama_release(13600, "old")])
+    let .Some(o) = d.builds.offer(true, d.wall) else { assert false; return }
+    assert o.build.number == 13701 && o.have == 13678 && o.on == "CUDA 13"
+    let changes = d.builds.changes(13678)
+    assert changes.len() == 2 && changes[0].number == 13701 && changes[0].title == "model: two (#2)" && changes[1].title == "server: one"
+    on(mut d, .Builds(.Later))
+    assert d.builds.auto_changed && d.builds.offer(true, d.wall) is .None
+    assert d.builds.offer(true, d.wall + 86_400) is .Some(_)
+    d.builds.later = 0
+    on(mut d, .Builds(.Skip(13701)))
+    assert d.builds.offer(true, d.wall) is .None
+    d.builds.newest = .Known([llama_release(13702, "x")])
+    assert d.builds.offer(true, d.wall) is .Some(_)
+}
+
+test "opens only llama.cpp's own pages" {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    on(mut d, .Builds(.Page("https://example.com/")))
+    assert d.builds.open == ""
+    on(mut d, .Builds(.Page(changes_page(13678, 13701))))
+    assert d.builds.open == "https://github.com/ggml-org/llama.cpp/compare/b13678...b13701"
+    assert notes_page(13701) == "https://github.com/ggml-org/llama.cpp/releases/tag/b13701"
+}
+
+test "a title is the first line that says something" {
+    assert note_title("\n**macOS:**\n- [x](y)") == ""
+    assert note_title("fix: a thing\n\n**Linux:**") == "fix: a thing"
 }
 
 test "a build that runs is left whole" {

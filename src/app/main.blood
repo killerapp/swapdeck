@@ -25,6 +25,8 @@ pub struct Settings {
     pub keep_history: bool = false
     /// Ask GitHub about newer builds by itself.
     pub check_builds: bool = false
+    /// When the offer of a newer build may come back, and the build the person skipped.
+    pub builds_later: i64 = 0, pub builds_skip: u64 = 0
     /// Ask GitHub about a newer swapdeck by itself.
     pub check_updates: bool = false
     /// The one in use, for an overlay from before 0.14 that is still open and reads this file.
@@ -131,7 +133,7 @@ priv fn write_history(mut d: Deck, dir: str) needs { std.sys.Fs } {
 }
 
 pub fn settings_of(d: Deck) -> Settings {
-    let s = Settings { servers: d.all_servers(), server: d.server, keep_history: d.keep, check_builds: d.builds.auto, check_updates: d.update.auto }
+    let s = Settings { servers: d.all_servers(), server: d.server, keep_history: d.keep, check_builds: d.builds.auto, builds_later: d.builds.later, builds_skip: d.builds.skip, check_updates: d.update.auto }
     if d.ssh == "" { s.url = d.url.clone(); s.key_file = d.key_file.clone() }
     s
 }
@@ -312,6 +314,8 @@ pub fn main() -> u8 {
         d.take_up(s.server)
         d.redial = false
         d.builds.auto = s.check_builds
+        d.builds.later = s.builds_later
+        d.builds.skip = s.builds_skip
         d.update.auto = s.check_updates
         d.update.can = on_windows()
         let exe = provide { std.os.Libc } { std.os.self_path() catch { _ => "" } }
@@ -328,6 +332,7 @@ pub fn main() -> u8 {
         let hub = Hub.new()
         let github = Site { tool: curl_path(), base: GITHUB, name: "GitHub" }
         let tar = tar_path()
+        let browser = opener()
         let depot = Depot.new()
         let updater = Updater.new()
         // These outlast one connection to llama-swap, so new settings don't cut a download off.
@@ -336,6 +341,7 @@ pub fn main() -> u8 {
             let slow = fork { fetch_work(site, hub.asks, hub.news) }
             let checks = fork { check_work(github, depot.checks, depot.news) }
             let orders = fork { order_work(github, tar, depot.orders, depot.stops, depot.news) }
+            let shown = fork { page_work(browser, depot.pages) }
             let updates = fork { update_work(github, tar, exe, updater.jobs, updater.stops, updater.news) }
             loop {
                 let (key, trouble) = read_key(d.key_file)
@@ -349,7 +355,7 @@ pub fn main() -> u8 {
             hub.close()
             depot.close()
             updater.close()
-            quick.cancel(); slow.cancel(); checks.cancel(); orders.cancel(); updates.cancel()
+            quick.cancel(); slow.cancel(); checks.cancel(); orders.cancel(); shown.cancel(); updates.cancel()
         }
         hub.release()
         depot.release()

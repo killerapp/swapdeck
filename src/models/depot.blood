@@ -65,17 +65,17 @@ pub fn Order.question(o: Order) -> Question {
 }
 
 /// The tasks that talk to GitHub, and how the window reaches them.
-pub struct Depot { checks: std.sync.Channel<bool>, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews> }
+pub struct Depot { checks: std.sync.Channel<bool>, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>, pages: std.sync.Channel<str> }
 
 pub fn Depot.new() -> Depot {
-    Depot { checks: std.sync.Channel.new<bool>(0), orders: std.sync.Channel.new<Order>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<DepotNews>(0) }
+    Depot { checks: std.sync.Channel.new<bool>(0), orders: std.sync.Channel.new<Order>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<DepotNews>(0), pages: std.sync.Channel.new<str>(0) }
 }
 
-pub fn Depot.close(p: Depot) { p.checks.close(); p.orders.close(); p.stops.close(); p.news.close() }
+pub fn Depot.close(p: Depot) { p.checks.close(); p.orders.close(); p.stops.close(); p.news.close(); p.pages.close() }
 
 pub fn Depot.release(move p: Depot) {
-    let Depot { checks, orders, stops, news } = move p
-    checks.release(); orders.release(); stops.release(); news.release()
+    let Depot { checks, orders, stops, news, pages } = move p
+    checks.release(); orders.release(); stops.release(); news.release(); pages.release()
 }
 
 /// Sends what the window asked for and takes in what came back. True when there was any.
@@ -83,6 +83,7 @@ pub fn Depot.turn(p: Depot, mut d: Deck) -> bool {
     if d.builds.ask { d.builds.ask = false; let _ = p.checks.try_send(true) }
     if d.builds.stop { d.builds.stop = false; let _ = p.stops.try_send(true) }
     if std.mem.take(mut d.builds.order) is .Some(o) { let _ = p.orders.try_send(o) }
+    if d.builds.open != "" { let _ = p.pages.try_send(std.mem.replace(mut d.builds.open, "")) }
     let any = false
     while p.news.try_recv() is .Ok(n) { hear_depot(mut d.builds, n); any = true }
     any
@@ -90,11 +91,12 @@ pub fn Depot.turn(p: Depot, mut d: Deck) -> bool {
 
 pub fn hear_depot(mut b: Builds, news: DepotNews) {
     match news {
-        .Releases(n) => b.newest = n.clone()
+        // A daily check that fails leaves the last answer standing.
+        .Releases(n) => if !(n is .Failed(_) && b.newest is .Known(_)) { b.newest = n.clone() }
         .Moving(h) => b.haul = .Some(h.clone())
         .Ended { number, whole, fault } => {
             b.haul = .None
-            b.told = if whole { "b$number is here. No model uses it until you move it." } else { fault.clone() }
+            b.told = if whole { "b$number is here, and it matched GitHub's SHA-256. No model uses it until you move it." } else { fault.clone() }
             b.arrived = if whole { number } else { 0 }
             b.look = true
         }
@@ -106,6 +108,21 @@ pub fn check_work(site: Site, checks: std.sync.Channel<bool>, news: std.sync.Cha
     loop {
         let _ = checks.recv() catch { std.sync.ChannelClosed {} => return }
         if news.send(.Releases(ask_github(site))) is .Err(_) { return }
+    }
+}
+
+/// What shows a page in the person's browser on this computer.
+pub fn opener() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\rundll32.exe" } else { "sh" }
+}
+
+/// Shows each page it is sent, until the channel closes.
+pub fn page_work(opener: str, pages: std.sync.Channel<str>) needs { std.sys.Process } {
+    loop {
+        let url = pages.recv() catch { std.sync.ChannelClosed {} => return }
+        // xdg-open can stay as long as the browser it started, so the shell leaves it behind.
+        let args: Vec<str> = if std.os.target() is .Windows { ["url.dll,FileProtocolHandler", url.clone()] } else { ["-c", "xdg-open \"$0\" >/dev/null 2>&1 &", url.clone()] }
+        let _ = run_tar(opener, args)
     }
 }
 
@@ -193,12 +210,16 @@ priv fn server_dir(dir: str) -> str needs { std.sys.Fs } {
     ""
 }
 
-/// `212 MB of 840 MB · 31 MB/s`.
+pub fn Haul.percent(h: Haul) -> u64 { std.num.min(h.got, h.total) * 100 / std.num.max(h.total, 1) }
+
+priv fn left_text(seconds: u64) -> str { if seconds < 90 { "$seconds s" } else { "${(seconds + 30) / 60} min" } }
+
+/// `25% · 212 MB of 840 MB · 31 MB/s · 20 s left`.
 pub fn Haul.text(h: Haul) -> str {
     match h.step {
-        .Checking => "Checking that it arrived intact"
+        .Checking => "Checking its SHA-256 against GitHub's"
         .Unpacking => "Unpacking"
         .Retrying => "${size_text(h.got)} of ${size_text(h.total)} · The connection broke off, trying again"
-        .Loading => "${size_text(h.got)} of ${size_text(h.total)}${if h.speed == 0 { "" } else { " · ${size_text(h.speed)}/s" }}"
+        .Loading => "${h.percent()}% · ${size_text(h.got)} of ${size_text(h.total)}${if h.speed == 0 { "" } else { " · ${size_text(h.speed)}/s · ${left_text((h.total - std.num.min(h.got, h.total)) / h.speed)} left" }}"
     }
 }
