@@ -162,7 +162,7 @@ priv fn news(d: Deck, mut v: ui.View<Msg>) {
     let b = d.builds
     v.col("newest", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0, bottom: 8.0 } }) { mut v =>
         if b.newest is .Failed(why) { v.text_box("failed", "$why.", .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, rose())) }
-        if b.haul is .Some(h) { haul_row(h, mut v) }
+        if b.haul is .Some(h) && h.name == "" { haul_row(h, mut v) }
         if b.told != "" {
             v.row("told", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.text_box("text", b.told, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.muted))
@@ -201,11 +201,11 @@ priv fn news(d: Deck, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn haul_row(h: Haul, mut v: ui.View<Msg>) {
+pub fn haul_row(h: Haul, mut v: ui.View<Msg>) {
     let t = theme()
     v.row("haul", ui.Box { gap: 10.0, align: .Center }) { mut v =>
         v.col("about", ui.Box { gap: 3.0 }) { mut v =>
-            v.text("name", "Downloading llama.cpp b${h.number}", ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
+            v.text("name", "Downloading ${if h.name == "" { "llama.cpp b${h.number}" } else { h.name }}", ink(mut v, 13.0, ui.FACE_MEDIUM, t.text))
             v.text("state", h.text(), ink(mut v, 11.5, ui.FACE_REGULAR, t.muted))
             share(mut v, if h.total == 0 { 0.0 } else { (h.got.to_f64() / h.total.to_f64()).to_f32() })
         }

@@ -99,6 +99,8 @@ pub fn Deck.take_up(mut d: Deck, at: u64) {
     let b = std.mem.replace(mut d.builds, Builds {})
     d.builds.auto = b.auto
     d.builds.newest = b.newest.clone()
+    d.builds.blama_newest = b.blama_newest.clone()
+    d.builds.ninfer_newest = b.ninfer_newest.clone()
     d.builds.haul = b.haul.clone()
     d.redial = true
 }

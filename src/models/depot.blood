@@ -4,20 +4,31 @@ namespace swapdeck
 
 /// A build to fetch: where it goes and the files that make it up.
 @derive(std.Eq)
-pub struct Order { pub number: u64, pub dir: str, pub files: Vec<ReleaseFile> }
+pub struct Order {
+    pub number: u64
+    pub dir: str
+    pub files: Vec<ReleaseFile>
+    /// What it is called, such as `blama 0.1.2`. Empty for llama.cpp, which goes by `number`.
+    pub name: str = ""
+    /// The program that shows the unpacked folder holds a build. Empty for llama.cpp's.
+    pub programs: Vec<str> = []
+}
 
 /// How far a fetch is.
 @derive(std.Eq)
-pub struct Haul { pub number: u64, pub got: u64, pub total: u64, pub speed: u64 = 0, pub step: HaulStep = .Loading }
+pub struct Haul { pub number: u64, pub got: u64, pub total: u64, pub speed: u64 = 0, pub step: HaulStep = .Loading, pub name: str = "" }
 
 @derive(Copy, std.Eq)
 pub enum HaulStep { Loading, Retrying, Checking, Unpacking }
 
 pub enum DepotNews {
     Releases(Newest)
+    KinReleases { kin: Kin, newest: Newest }
     Moving(Haul)
     /// It ended, with the reason if it failed. A stop has none.
     Ended { number: u64, whole: bool, fault: str }
+    /// The same for a build of blama or ninfer.
+    Landed { name: str, whole: bool, fault: str }
 }
 
 /// The only place programs are taken from.
@@ -55,6 +66,15 @@ pub fn Order.size(o: Order) -> u64 {
 
 /// The question before a fetch.
 pub fn Order.question(o: Order) -> Question {
+    if o.name != "" {
+        let repo = if o.name.starts_with("blama") { "killerapp/blama" } else { "JGamboa/ninfer-4090-windows" }
+        return Question {
+            title: "Download ${o.name}?"
+            body: "${o.files[0].name} (${size_text(o.size())}) from github.com/$repo. swapdeck checks what arrives against GitHub's SHA-256 and unpacks it into a new folder, ${o.dir}. No model changes until you move it. A new build can take other options, so try one model first."
+            verb: "Download"
+            step: .Fetch(o.clone())
+        }
+    }
     let list = std.text.join(o.files.map { f => "${f.name} (${size_text(f.size)})" }, " and ")
     Question {
         title: "Download llama.cpp b${o.number}?"
@@ -65,10 +85,10 @@ pub fn Order.question(o: Order) -> Question {
 }
 
 /// The tasks that talk to GitHub, and how the window reaches them.
-pub struct Depot { checks: std.sync.Channel<bool>, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>, pages: std.sync.Channel<str> }
+pub struct Depot { checks: std.sync.Channel<(bool, bool)>, orders: std.sync.Channel<Order>, stops: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>, pages: std.sync.Channel<str> }
 
 pub fn Depot.new() -> Depot {
-    Depot { checks: std.sync.Channel.new<bool>(0), orders: std.sync.Channel.new<Order>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<DepotNews>(0), pages: std.sync.Channel.new<str>(0) }
+    Depot { checks: std.sync.Channel.new<(bool, bool)>(0), orders: std.sync.Channel.new<Order>(0), stops: std.sync.Channel.new<bool>(0), news: std.sync.Channel.new<DepotNews>(0), pages: std.sync.Channel.new<str>(0) }
 }
 
 pub fn Depot.close(p: Depot) { p.checks.close(); p.orders.close(); p.stops.close(); p.news.close(); p.pages.close() }
@@ -80,7 +100,11 @@ pub fn Depot.release(move p: Depot) {
 
 /// Sends what the window asked for and takes in what came back. True when there was any.
 pub fn Depot.turn(p: Depot, mut d: Deck) -> bool {
-    if d.builds.ask { d.builds.ask = false; let _ = p.checks.try_send(true) }
+    if d.builds.ask {
+        d.builds.ask = false
+        // Only the engines that are here are asked about.
+        let _ = p.checks.try_send((!d.builds.blamas.is_empty(), !d.builds.ninfers.is_empty()))
+    }
     if d.builds.stop { d.builds.stop = false; let _ = p.stops.try_send(true) }
     if std.mem.take(mut d.builds.order) is .Some(o) { let _ = p.orders.try_send(o) }
     if d.builds.open != "" { let _ = p.pages.try_send(std.mem.replace(mut d.builds.open, "")) }
@@ -93,10 +117,18 @@ pub fn hear_depot(mut b: Builds, news: DepotNews) {
     match news {
         // A daily check that fails leaves the last answer standing.
         .Releases(n) => if !(n is .Failed(_) && b.newest is .Known(_)) { b.newest = n.clone() }
+        .KinReleases { kin, newest } => if !(newest is .Failed(_) && b.kin_newest(kin) is .Known(_)) {
+            match kin { .Blama => b.blama_newest = newest.clone(), .Ninfer => b.ninfer_newest = newest.clone() }
+        }
+        .Landed { name, whole, fault } => {
+            b.haul = .None
+            b.kin_told = if whole { "$name is here, and it matched GitHub's SHA-256. Downloading it changed no model." } else if fault != "" { "$name wasn't downloaded: $fault" } else { "" }
+            b.look = true
+        }
         .Moving(h) => b.haul = .Some(h.clone())
         .Ended { number, whole, fault } => {
             b.haul = .None
-            b.told = if whole { "b$number is here, and it matched GitHub's SHA-256. No model uses it until you move it." } else { fault.clone() }
+            b.told = if whole { "b$number is here, and it matched GitHub's SHA-256. Downloading it changed no model." } else { fault.clone() }
             b.arrived = if whole { number } else { 0 }
             b.look = true
         }
@@ -104,10 +136,12 @@ pub fn hear_depot(mut b: Builds, news: DepotNews) {
 }
 
 /// Asks GitHub each time it is told to, until the channel closes.
-pub fn check_work(site: Site, checks: std.sync.Channel<bool>, news: std.sync.Channel<DepotNews>) needs { std.sys.Process } {
+pub fn check_work(site: Site, checks: std.sync.Channel<(bool, bool)>, news: std.sync.Channel<DepotNews>) needs { std.sys.Process } {
     loop {
-        let _ = checks.recv() catch { std.sync.ChannelClosed {} => return }
+        let (blama, ninfer) = checks.recv() catch { std.sync.ChannelClosed {} => return }
         if news.send(.Releases(ask_github(site))) is .Err(_) { return }
+        if blama && news.send(.KinReleases { kin: .Blama, newest: ask_kin(site, .Blama) }) is .Err(_) { return }
+        if ninfer && news.send(.KinReleases { kin: .Ninfer, newest: ask_kin(site, .Ninfer) }) is .Err(_) { return }
     }
 }
 
@@ -135,11 +169,8 @@ pub fn order_work(site: Site, tar: str, orders: std.sync.Channel<Order>, stops: 
         // A stop left over from the last one isn't about this one.
         while stops.try_recv() is .Ok(_) {}
         let end = carry_out(site, tar, o, stops, news)
-        let done: DepotNews = match end {
-            .Whole => .Ended { number: o.number, whole: true, fault: "" }
-            .Stopped => .Ended { number: o.number, whole: false, fault: "" }
-            .Failed(why) => .Ended { number: o.number, whole: false, fault: why }
-        }
+        let (whole, fault) = match end { .Whole => (true, ""), .Stopped => (false, ""), .Failed(why) => (false, why) }
+        let done: DepotNews = if o.name == "" { .Ended { number: o.number, whole, fault } } else { .Landed { name: o.name.clone(), whole, fault } }
         if news.send(move done) is .Err(_) { return }
     }
 }
@@ -162,19 +193,19 @@ pub fn carry_out(site: Site, tar: str, o: Order, stops: std.sync.Channel<bool>, 
             // Checked and named by an earlier try. It is checked once more, as it has been lying here.
             if std.sys.Fs.exists(place)? { std.sys.Fs.rename(place, "$place.part")? }
             let end = fetch_file(site, f.browser_download_url, place, f.size, f.sha(), |got, speed, step| {
-                let h = Haul { number: o.number, got: before + got, total, speed, step: match step { .Retrying => .Retrying, .Checking => .Checking, _ => .Loading } }
+                let h = Haul { name: o.name.clone(), number: o.number, got: before + got, total, speed, step: match step { .Retrying => .Retrying, .Checking => .Checking, _ => .Loading } }
                 let _ = news.try_send(.Moving(h))
                 stops.try_recv() is .Ok(_)
             })
             if !(end is .Whole) { return end }
             before += f.size
         }
-        let _ = news.try_send(.Moving(Haul { number: o.number, got: total, total, step: .Unpacking }))
+        let _ = news.try_send(.Moving(Haul { name: o.name.clone(), number: o.number, got: total, total, step: .Unpacking }))
         if std.sys.Fs.exists(open)? { std.sys.Fs.remove_tree(open)? }
         std.sys.Fs.make_dir_all(open)?
         for f in o.files { if !unpack(tar, "$part/${f.name}", open) { return .Failed("Can't unpack ${f.name}. The disk may be full") } }
-        let from = server_dir(open)
-        if from == "" { return .Failed("There is no llama-server in ${o.files[0].name}") }
+        let from = if o.programs.is_empty() { server_dir(open) } else { program_dir(open, o.programs) }
+        if from == "" { return .Failed("There is no ${if o.programs.is_empty() { "llama-server" } else { o.programs[0] }} in ${o.files[0].name}") }
         std.sys.Fs.rename(from, o.dir)?
         // The build is in place by now, so what is left over is no failure.
         std.sys.Fs.remove_tree(part) catch { std.sys.IoError { .. } => {} }
@@ -207,6 +238,14 @@ priv fn run_tar(tar: str, args: [str]) -> bool needs { std.sys.Process } {
 priv fn server_dir(dir: str) -> str needs { std.sys.Fs } {
     if look_in(dir) is .Some(_) { return dir.clone() }
     for e in entries(dir) { if e.kind is .Dir && look_in("$dir/${e.name}") is .Some(_) { return "$dir/${e.name}" } }
+    ""
+}
+
+/// Where one of `programs` is: right in `dir`, or in the one folder a release puts everything in.
+priv fn program_dir(dir: str, programs: Vec<str>) -> str needs { std.sys.Fs } {
+    let dirs: Vec<str> = [dir.clone()]
+    for e in entries(dir) { if e.kind is .Dir { dirs.push("$dir/${e.name}") } }
+    for d in dirs { for f in entries(d) { if !(f.kind is .Dir) && programs.contains(f.name) { return d.clone() } } }
     ""
 }
 
