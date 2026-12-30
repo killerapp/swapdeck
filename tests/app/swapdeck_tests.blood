@@ -349,7 +349,7 @@ test "says what matters on the overlay" {
     d.rows = [row(1, "2026-12-24T12:00:00Z", "a", 30)]
     d.rows[0].tokens.tokens_per_second = 44.0
     let u = strip_text(d, [-1, -1, -1, -1, -1], Side {})
-    assert u.contains("N/A") && u.contains("vLLM") && u.contains("44.0")
+    assert u.contains("N/A") && !u.contains("vLLM") && u.contains("44.0")
     d.pause.all = true
     assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Paused")
     hear(mut d, .Down { why: "x", denied: false })
@@ -370,8 +370,7 @@ test "names an engine that uses the card without llama-swap" {
     assert found.len() == 3 && found[0].0 == 812 && found[0].1 == "llama.cpp" && found[1].1 == "my app" && found[2].1 == "KoboldCpp"
     let d = live()
     d.models = [model("a", "stopped")]
-    // Nothing loaded, so no room is held.
-    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Ready\u{14}")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Ready\u{13}")
     assert strip_text(d, [0, 0, 0, 0, 0], Side { other: "vLLM" }).contains("outside llama-swap")
     d.models = [model("a", "ready")]
     assert !strip_text(d, [0, 0, 0, 0, 0], Side { other: "vLLM" }).contains("outside")
@@ -469,7 +468,7 @@ test "a timed pause that something else joined stays" {
     d.wall = 5_000
     let _ = h.step(mut d)
     assert d.out.is_empty()
-    assert strip_text(d, [0, 0, 0, 0, 0], Side { hold: Hold { until: h.until } }).contains("time is up")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side { hold: Hold { until: h.until } }).contains("resume by hand\u{13}")
     // Resuming by hand asks, as in the window.
     on(mut d, .Resume)
     assert d.out.is_empty() && d.ask is .Some(_)
@@ -507,7 +506,7 @@ test "no timer without a pause" {
     on(mut d, .Pause)
     hear(mut d, .Done { job: .Pause, fault: .Some("no") })
     assert !h.step(mut d) && h.until == 0
-    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Pausing failed\u{14}")
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("Pausing failed\u{13}")
 }
 
 priv fn no(id: u64) -> Row { Row { id, error_msg: "all inference is paused" } }
@@ -536,16 +535,18 @@ priv fn text(d: Deck, side: Side) -> str {
 test "the overlay's menu follows llama-swap" {
     let d = live()
     d.pause_known = true
-    assert text(d, Side {}) == "Pause everything|\tUntil I resume|\tFor 30 minutes|\tFor 1 hour|\tFor 2 hours|Unload a|Hide the strip, keep the tray icon|"
+    let pauses = "Pause everything for 30 minutes|Pause everything for 1 hour|Pause everything for 2 hours|Pause everything until I resume|"
+    assert text(d, Side {}) == "!a||${pauses}|Unload a||Hide the CPU|Hide the strip, keep the tray icon|"
+    assert text(d, Side { no_cpu: true }).ends_with("|Show the CPU|Hide the strip, keep the tray icon|")
     on(mut d, .Unload("a"))
-    assert text(d, Side { spilled: 3_300 }).ends_with("|!Unloading a|!3.2 GB didn't fit on the card. It's in RAM, which is slower|Hide the strip, keep the tray icon|")
+    assert text(d, Side { spilled: 3_300 }).contains("|!Unloading a|!3.2 GB is in RAM, which is slower|")
     d.pause.all = true
     d.models = []
     d.wall = 0
-    assert text(d, Side { hold: Hold { until: 1_800 } }) == "Resume|!Set to end at 00:30, but it won't by itself|Hide the strip, keep the tray icon|"
+    assert text(d, Side { hold: Hold { until: 1_800 } }) == "!Set to end at 00:30, but it won't by itself||Resume||Hide the CPU|Hide the strip, keep the tray icon|"
     hear(mut d, .Down { why: "x", denied: false })
-    assert text(d, Side {}) == "!llama-swap can't be reached|Hide the strip, keep the tray icon|"
-    assert text(d, Side { hidden: true }).ends_with("|Show the strip|")
+    assert text(d, Side {}) == "!llama-swap can't be reached||Hide the CPU|Hide the strip, keep the tray icon|"
+    assert text(d, Side { hidden: true }) == "!llama-swap can't be reached||Show the strip|"
 }
 
 test "the tray icon says what runs when pointed at" {
@@ -705,4 +706,52 @@ test "a timed pause of this overlay's holds it at that server" {
     assert !Hold {}.ends_here(d)
     d.wall = 300
     assert !Hold { until: 200 }.ends_here(d)
+}
+
+/// What the strip's words show, without the room they are measured by.
+priv fn said(d: Deck, side: Side) -> str {
+    let t = strip_text(d, [0, 0, 0, 0, 0], side)
+    let from = std.text.find(t, "\u{12}") catch { _ => 0 }
+    let to = std.text.find(t[from..t.len()], "\u{13}\u{e}\u{2}\u{8}") catch { _ => 0 }
+    t[from..from + to].clone()
+}
+
+test "the overlay says it heard a click before llama-swap answers" {
+    let d = live()
+    on(mut d, .Pause)
+    assert said(d, Side {}).contains("Pausing")
+    hear(mut d, .Done { job: .Pause, fault: .None })
+    hear(mut d, .Told(.Paused(Pause { all: true })))
+    assert said(d, Side {}).contains("Paused") && !said(d, Side {}).contains("refused")
+    on(mut d, .Resume)
+    assert said(d, Side {}).contains("Resuming")
+    let e = live()
+    on(mut e, .Unload("a"))
+    assert said(e, Side {}).contains("Unloading") && said(e, Side {}).contains("a")
+}
+
+test "the overlay leaves the engine to the menu and the processor to choice" {
+    let d = live()
+    d.pause_known = true
+    d.engines = [Engine { model: "a", name: "vLLM" }]
+    assert !said(d, Side {}).contains("vLLM") && menu_of(d, Side {})[0].0 == "!a · vLLM"
+    let r: [i32; 5] = [0, 0, 0, 0, 7]
+    assert strip_text(d, r, Side {}).contains("CPU") && !strip_text(d, r, Side { no_cpu: true }).contains("CPU")
+}
+
+test "a timed pause runs down, and can be made longer" {
+    let d = live()
+    d.pause_known = true
+    let h = Hold {}
+    paused_for(mut d, mut h, 1_800)
+    assert h.share(d) == 1_000
+    d.wall = 1_900
+    assert h.share(d) == 500
+    assert menu_of(d, Side { hold: Hold { until: h.until } }).find({ x => x.0 == "Add 30 minutes" }) is .Some(_)
+    h.add(1_800)
+    assert h.until == 4_600 && h.share(d) == 750
+    // Something else joins the pause, so no time runs down and none can be added.
+    logged(mut d, "[INFO] inference paused")
+    assert h.share(d) == -1
+    assert menu_of(d, Side { hold: Hold { until: h.until } }).find({ x => x.0 == "Add 30 minutes" }) is .None
 }
