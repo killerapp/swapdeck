@@ -1,0 +1,131 @@
+/// Newer builds of blama and ninfer: what their releases on GitHub offer, and fetching one beside the
+/// builds already here. Like llama.cpp's, a fetched build changes no model until the person moves one.
+namespace swapdeck
+
+/// An engine besides llama.cpp whose releases swapdeck fetches.
+@derive(Copy, std.Eq)
+pub enum Kin { Blama, Ninfer }
+
+pub fn Kin.name(k: Kin) -> str { match k { .Blama => "blama", .Ninfer => "ninfer" } }
+
+priv fn Kin.repo(k: Kin) -> str { match k { .Blama => "killerapp/blama", .Ninfer => "JGamboa/ninfer-4090-windows" } }
+
+/// The programs that show a folder holds a build.
+priv fn Kin.programs(k: Kin) -> Vec<str> { match k { .Blama => ["blama.exe", "blama"], .Ninfer => ["ninfer-serve.exe", "ninfer-serve"] } }
+
+pub fn Kin.pages(k: Kin) -> str { "https://github.com/${k.repo()}/" }
+
+/// The name of the release file for this system, or "" when there is none. `version` is the tag without its `v`.
+priv fn Kin.file(k: Kin, version: str, windows: bool) -> str {
+    match k {
+        .Blama => if windows { "blama-$version-windows-x64.zip" } else { "blama-$version-linux-x64.tar.gz" }
+        .Ninfer => if windows { "ninfer-4090-windows-x64-$version.zip" } else { "" }
+    }
+}
+
+pub fn releases_path(k: Kin) -> str { "/repos/${k.repo()}/releases?per_page=5" }
+
+priv fn tag_version(tag: str) -> str { if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() } }
+
+/// A release that can be downloaded.
+pub struct KinBuild {
+    pub kin: Kin
+    /// The tag without its `v`, such as `0.1.2`.
+    pub version: str
+    pub file: ReleaseFile
+    /// When it was published, in unix seconds, or 0.
+    pub made: i64 = 0
+}
+
+/// The newest release of `k` with a file for this system.
+pub fn newest_of(k: Kin, list: Vec<Release>, windows: bool) -> Option<KinBuild> {
+    let best: Option<KinBuild> = .None
+    for r in list {
+        if r.draft { continue }
+        let version = tag_version(r.tag_name)
+        let want = k.file(version, windows)
+        let .Some(file) = r.assets.find({ a => a.name == want }) else { continue }
+        let made = try { std.time.parse_rfc3339(r.published_at.clone() ?? "")?.ns / 1_000_000_000 } catch { _ => 0 }
+        if best is .Some(b) && b.made >= made { continue }
+        best = .Some(KinBuild { kin: k, version, file, made })
+    }
+    best
+}
+
+pub fn Builds.kin_builds(b: Builds, k: Kin) -> Vec<Build> { match k { .Blama => b.blamas.clone(), .Ninfer => b.ninfers.clone() } }
+
+pub fn Builds.kin_newest(b: Builds, k: Kin) -> Newest { match k { .Blama => b.blama_newest.clone(), .Ninfer => b.ninfer_newest.clone() } }
+
+/// Whether `o` is something this computer doesn't have: no folder is named after it, and it was
+/// published after the newest program here was built.
+pub fn Builds.is_news(b: Builds, o: KinBuild) -> bool {
+    let have = b.kin_builds(o.kin)
+    if have.is_empty() { return false }
+    let newest: i64 = 0
+    for x in have {
+        if last_part(x.dir).contains(o.version) { return false }
+        newest = std.num.max(newest, x.made)
+    }
+    o.made > newest
+}
+
+/// What to fetch for `o`, or why it can't be. It goes beside the newest build of its engine.
+pub fn kin_order(o: KinBuild, home: str) -> Result<Order, str> {
+    let f = o.file
+    let source = "${o.kin.pages()}releases/download/"
+    // The version and the name become paths here, so neither may hold a folder.
+    if last_part(f.name) != f.name || last_part(o.version) != o.version || o.version == "" || home == "" { return .Err("${f.name} can't be put beside your builds") }
+    if !f.browser_download_url.starts_with(source) || !f.browser_download_url.ends_with("/${f.name}") { return .Err("${f.name} isn't in ${o.kin.name()}'s own releases") }
+    if f.sha() == "" { return .Err("GitHub lists no checksum for ${f.name}, so swapdeck won't fetch it") }
+    let folder = if o.kin == .Blama { "blama-v${o.version}" } else { "ninfer-${o.version}" }
+    .Ok(Order { number: 0, dir: "$home/$folder", files: [f.clone()], name: "${o.kin.name()} ${o.version}", programs: o.kin.programs() })
+}
+
+/// Asks GitHub for the releases of `k`.
+pub fn ask_kin(site: Site, k: Kin) -> Newest needs { std.sys.Process } {
+    try {
+        let list = parse_releases(std.text.from_utf8_lossy(fetch_bytes(site, "${site.base}${releases_path(k)}", "", 4_194_304)?))?
+        .Known(list)
+    } catch {
+        NoAnswer { why } => .Failed(why)
+        std.json.Bad { .. } => .Failed("GitHub's answer didn't make sense")
+    }
+}
+
+/// What the panel of engine `k` says about newer builds.
+pub fn Builds.kin_line(b: Builds, k: Kin, windows: bool) -> str {
+    match b.kin_newest(k) {
+        .Unasked => ""
+        .Asking => "Asking GitHub"
+        .Failed(why) => "$why."
+        .Known(list) => {
+            let .Some(o) = newest_of(k, list, windows) else { return "${k.name()} has no release for this system." }
+            if b.is_news(o) { "${k.name()} ${o.version} is out (${size_text(o.file.size)}). No model changes until you move it." }
+            else { "You have the newest release, ${o.version}, or a later build." }
+        }
+    }
+}
+
+/// The lines about newer builds at the top of an engine's panel.
+pub fn kin_news(d: Deck, k: Kin, mut v: ui.View<Msg>) {
+    // Downloads only go to this computer, and ninfer only has builds for Windows.
+    if d.ssh != "" || (k == .Ninfer && !d.overlay_can) { return }
+    let t = theme()
+    let b = d.builds
+    let said = b.kin_line(k, d.overlay_can)
+    v.col("newest", ui.Box { gap: 6.0 }) { mut v =>
+        if b.haul is .Some(h) && h.name.starts_with("${k.name()} ") { haul_row(h, mut v) }
+        v.row("line", ui.Box { gap: 10.0, min_h: 26.0, align: .Center }) { mut v =>
+            v.text_box("text", said, .Fill, .Hug, ink(mut v, 13.0, ui.FACE_REGULAR, t.text))
+            if b.kin_newest(k) is .Known(list) && newest_of(k, list, d.overlay_can) is .Some(o) && b.is_news(o) {
+                button(mut v, "notes", "Release notes", .Ghost, false, .Builds(.Page("${k.pages()}releases/tag/v${o.version}")))
+                if b.haul is .None { button(mut v, "get", "Download", .Secondary, false, .Builds(.GetKin(k))) }
+            } else {
+                button(mut v, "check", "Check GitHub", .Ghost, b.newest is .Asking, .Builds(.Check))
+            }
+        }
+        if b.kin_told != "" && b.kin_told.starts_with("${k.name()} ") {
+            v.text_box("told", b.kin_told, .Fill, .Hug, ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        }
+    }
+}

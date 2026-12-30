@@ -63,6 +63,8 @@ pub enum BuildsMsg {
     Switch(str)
     /// Ask whether to fetch the newest build of this kind.
     Get(str)
+    /// The same for blama or ninfer.
+    GetKin(Kin)
     StopGet
     /// Ask whether to delete the build in this folder.
     Drop(str)
@@ -106,6 +108,11 @@ pub struct Builds {
     pub newest: Newest = .Unasked
     /// For `main`: ask GitHub now.
     pub ask: bool = false
+    /// The releases of blama and ninfer, asked for along with llama.cpp's.
+    pub blama_newest: Newest = .Unasked
+    pub ninfer_newest: Newest = .Unasked
+    /// How the last fetch of one of those ended.
+    pub kin_told: str = ""
     /// For `main`: fetch this build, and stop the one under way.
     pub order: Option<Order> = .None
     pub stop: bool = false
@@ -382,8 +389,23 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
         .Check => {
             if d.builds.newest is .Asking { return }
             d.builds.newest = .Asking
+            if !d.builds.blamas.is_empty() { d.builds.blama_newest = .Asking }
+            if !d.builds.ninfers.is_empty() { d.builds.ninfer_newest = .Asking }
             d.builds.asked_at = d.wall
             d.builds.ask = true
+        }
+        .GetKin(k) => {
+            if d.builds.haul is .Some(_) { return }
+            if d.ssh != "" { d.builds.kin_told = "${k.name()} $NOT_THERE"; return }
+            let .Known(list) = d.builds.kin_newest(k) else { return }
+            let .Some(o) = newest_of(k, list, d.overlay_can) else { return }
+            if !d.builds.is_news(o) { return }
+            d.builds.kin_told = ""
+            let have = d.builds.kin_builds(k)
+            match kin_order(o, folder_of(have[0].dir)) {
+                .Ok(order) => d.ask = .Some(order.question())
+                .Err(why) => d.builds.kin_told = "${k.name()} wasn't downloaded: $why"
+            }
         }
         .Update => {
             let .Some(o) = d.builds.offer(d.overlay_can, d.wall) else { return }
@@ -394,7 +416,7 @@ pub fn on_builds(mut d: Deck, move msg: BuildsMsg) {
         .Later => { d.builds.later = d.wall + DAY_S; d.builds.auto_changed = true }
         .Skip(n) => { d.builds.skip = n; d.builds.auto_changed = true }
         .Seen => d.builds.arrived = 0
-        .Page(url) => if url.starts_with(LLAMA_PAGES) { d.builds.open = url.clone() }
+        .Page(url) => if url.starts_with(LLAMA_PAGES) || url.starts_with(Kin.Blama.pages()) || url.starts_with(Kin.Ninfer.pages()) { d.builds.open = url.clone() }
         .Look => d.builds.look = true
         .Auto => { d.builds.auto = !d.builds.auto; d.builds.auto_changed = true }
         .Drop(dir) => {
@@ -452,6 +474,8 @@ priv fn has_folder(text: str, dir: str) -> bool {
 /// The models that could move to `x` from another build of its kind. A model on another kind of build
 /// was probably put there on purpose, so it only moves by itself.
 pub fn Builds.movers(b: Builds, x: Build) -> Vec<str> {
+    // blama and ninfer have one kind of build each, so every model on another one of them can move.
+    if is_blama(x.exe) || is_ninfer(x.exe) { return b.plans.filter({ p => b.others(p).contains(x) }).map { p => p.model.clone() } }
     b.plans.filter({ p => b.others(p).contains(x) && b.found.find({ y => same_path(y.exe, p.exe) }) is .Some(y) && y.on == x.on }).map { p => p.model.clone() }
 }
 

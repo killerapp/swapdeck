@@ -1,0 +1,131 @@
+namespace swapdeck
+
+priv const KIN_SUM: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/// A file as GitHub lists it in one of blama's releases.
+priv fn asset(tag: str, name: str) -> ReleaseFile {
+    ReleaseFile { name: name.clone(), size: 10, digest: .Some("sha256:$KIN_SUM"), browser_download_url: "https://github.com/killerapp/blama/releases/download/$tag/$name" }
+}
+
+priv fn kin_release(version: str, at: str) -> Release {
+    let tag = "v$version"
+    Release { tag_name: tag.clone(), published_at: .Some(at.clone()), assets: [asset(tag, "blama-$version-linux-x64.tar.gz"), asset(tag, "blama-$version-windows-x64.zip"), asset(tag, "SHA256SUMS")] }
+}
+
+/// A deck whose one model runs on a blama built before the releases.
+priv fn blama_deck() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.overlay_can = true
+    d.builds.plans = [Plan { model: "a", exe: "C:/bin/blama-2026.12.26-72bc69a/blama.exe" }]
+    d.builds.blamas = [Build { dir: "C:/bin/blama-2026.12.26-72bc69a", exe: "C:/bin/blama-2026.12.26-72bc69a/blama.exe", made: 1_700_000_000 }]
+    d
+}
+
+test "takes the newest release with a file for this system" {
+    let list: Vec<Release> = [kin_release("0.1.1", "2026-12-28T00:00:00Z"), kin_release("0.1.2", "2026-12-29T00:00:00Z")]
+    let .Some(w) = newest_of(.Blama, list, true) else { assert false; return }
+    assert w.version == "0.1.2" && w.file.name == "blama-0.1.2-windows-x64.zip"
+    assert newest_of(.Blama, list, false) is .Some(l) && l.file.name == "blama-0.1.2-linux-x64.tar.gz"
+    let ninfer: Vec<Release> = [Release { tag_name: "v2026.12.26", assets: [asset("v2026.12.26", "ninfer-4090-windows-x64-2026.12.26.zip")] }]
+    assert newest_of(.Ninfer, ninfer, true) is .Some(n) && n.version == "2026.12.26"
+    assert newest_of(.Ninfer, ninfer, false) is .None
+}
+
+test "offers only what isn't here" {
+    let d = blama_deck()
+    let .Some(o) = newest_of(.Blama, [kin_release("0.1.2", "2026-12-29T00:00:00Z")], true) else { assert false; return }
+    assert d.builds.is_news(o)
+    d.builds.blamas[0].made = o.made + 1
+    assert !d.builds.is_news(o)
+    d.builds.blamas = [Build { dir: "C:/bin/blama-v0.1.2", exe: "C:/bin/blama-v0.1.2/blama.exe" }]
+    assert !d.builds.is_news(o)
+    d.builds.blamas = []
+    assert !d.builds.is_news(o)
+}
+
+test "orders only checked files from the engine's own releases" {
+    let .Some(o) = newest_of(.Blama, [kin_release("0.1.2", "2026-12-29T00:00:00Z")], true) else { assert false; return }
+    let .Ok(order) = kin_order(o, "C:/bin") else { assert false; return }
+    assert order.dir == "C:/bin/blama-v0.1.2" && order.name == "blama 0.1.2"
+    assert order.question().body.contains("killerapp/blama") && order.question().body.contains("SHA-256")
+    let bare = newest_of(.Blama, [kin_release("0.1.2", "")], true)
+    let .Some(b) = bare else { assert false; return }
+    b.file.digest = .None
+    assert kin_order(b, "C:/bin") is .Err(_)
+    b.file.digest = .Some("sha256:$KIN_SUM")
+    b.file.browser_download_url = "https://github.com/someone/blama/releases/download/v0.1.2/blama-0.1.2-windows-x64.zip"
+    assert kin_order(b, "C:/bin") is .Err(_)
+    assert kin_order(o, "") is .Err(_)
+}
+
+test "asks before it fetches, and says how it ended" {
+    let d = blama_deck()
+    d.builds.blama_newest = .Known([kin_release("0.1.2", "2026-12-29T00:00:00Z")])
+    on(mut d, .Builds(.GetKin(.Blama)))
+    assert d.ask is .Some(_) && d.builds.order is .None
+    on(mut d, .Yes)
+    assert d.builds.order is .Some(o) && o.dir == "C:/bin/blama-v0.1.2"
+    assert d.builds.haul is .Some(h) && h.name == "blama 0.1.2"
+    hear_depot(mut d.builds, .Landed { name: "blama 0.1.2", whole: true, fault: "" })
+    assert d.builds.haul is .None && d.builds.look && d.builds.kin_told.contains("changed no model")
+}
+
+test "moves a model to a newer blama and back" {
+    let d = blama_deck()
+    let new = Build { dir: "C:/bin/blama-v0.1.2", exe: "C:/bin/blama-v0.1.2/blama.exe" }
+    let old = d.builds.blamas[0].clone()
+    d.builds.blamas = [new.clone(), old.clone()]
+    assert d.builds.movers(new) == ["a"] && d.builds.movers(old).is_empty()
+}
+
+/// Packs a folder the way a release is packed and says how GitHub would list it.
+priv fn zipped(root: str, name: str, inside: str) -> ReleaseFile needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let from = "$root/make-$name"
+    std.sys.Fs.make_dir_all("$from/$inside")?
+    std.sys.write_text("$from/$inside/blama", "program")?
+    assert run_tar("tar", ["-czf", "$root/$name", "-C", from.clone(), "."])
+    let size = std.sys.Fs.stat("$root/$name")?.len
+    let sum = hash_of("$root/$name", size, |_, _, _| false) ?? ""
+    ReleaseFile { name: name.clone(), size, digest: .Some("sha256:$sum"), browser_download_url: "file://$root/$name" }
+}
+
+test "unpacks a release whether or not it is in a folder" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let site = Site { tool: "curl", base: "file:///", name: "GitHub" }
+        let stops = std.sync.Channel.new<bool>(0)
+        let news = std.sync.Channel.new<DepotNews>(0)
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            for (file, inside) in [("folder.tar.gz", "blama-0.1.2-linux-x64"), ("flat.tar.gz", ".")] {
+                let o = Order { number: 0, dir: "$root/bin/$file-build", files: [zipped(root, file, inside)?], name: "blama 0.1.2", programs: ["blama"] }
+                assert carry_out(site, "tar", o, stops, news) is .Whole
+                assert std.sys.Fs.read_text("${o.dir}/blama")? == "program"
+            }
+        })?; true } catch { _ => false }
+        stops.release()
+        news.release()
+        assert fine
+    }
+}
+
+/// Needs the internet, so it runs only when asked: set SWAPDECK_ONLINE to 1.
+test "fetches a real blama release" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if (std.sys.Env.var("SWAPDECK_ONLINE") ?? "") != "1" { return }
+        let site = Site { tool: curl_path(), base: GITHUB, name: "GitHub" }
+        let .Known(list) = ask_kin(site, .Blama) else { assert false; return }
+        let .Some(b) = newest_of(.Blama, list, std.os.target() is .Windows) else { assert false; return }
+        let stops = std.sync.Channel.new<bool>(0)
+        let news = std.sync.Channel.new<DepotNews>(0)
+        let fine = try { std.r#test.with_temp_dir("swapdeck", |root| {
+            let .Ok(o) = kin_order(b, root) else { assert false; return }
+            let end = carry_out(site, tar_path(), o, stops, news)
+            if end is .Failed(why) { std.sys.Stdio.eprintln(why) }
+            assert end is .Whole
+            assert std.sys.Fs.exists("${o.dir}/blama")? || std.sys.Fs.exists("${o.dir}/blama.exe")?
+        })?; true } catch { _ => false }
+        stops.release()
+        news.release()
+        assert fine
+    }
+}
