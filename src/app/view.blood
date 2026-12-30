@@ -25,7 +25,7 @@ priv fn cell(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, st: ui.Styl
     v.text_box(key, text, w, .Fixed(18.0), st)
 }
 
-priv fn dot(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+pub fn dot(mut v: ui.View<Msg>, key: str, color: ui.Color) {
     let st = v.style(ui.Style { bg: .Some(color), corners: .Circle })
     v.rect(key, ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st })
     v.decorative()
@@ -63,7 +63,7 @@ priv fn toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Ms
 }
 
 /// A row of words to choose from, the chosen one underlined.
-priv fn choices(mut v: ui.View<Msg>, key: str, names: [str], at: u64, send: |u64| -> Msg) {
+pub fn choices(mut v: ui.View<Msg>, key: str, names: [str], at: u64, send: |u64| -> Msg) {
     let t = theme()
     v.row(key, ui.Box { w: .Hug, gap: 16.0 }) { mut v =>
         for i in 0..names.len() {
@@ -1141,7 +1141,7 @@ priv fn update_row(d: Deck, mut v: ui.View<Msg>) {
 }
 
 /// An empty field shows its label, dimmed so it doesn't read as something typed.
-priv fn field_style(mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
+pub fn field_style(mut v: ui.View<Msg>, key: str, empty: bool) -> ui.StyleId {
     let t = theme()
     let id = v.scope_id().child(key)
     v.style(ui.Style {

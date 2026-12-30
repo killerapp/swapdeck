@@ -1,0 +1,270 @@
+/// The rest of a model's settings: the rows options.blood lists under `models.*`, filled in from the
+/// file and written back to it. The fields above them on the page are setup.blood's own.
+namespace swapdeck
+
+/// How a row is filled in.
+@derive(Copy, std.Eq)
+pub enum KnobKind {
+    Number
+    Text
+    /// On, off, or left to llama-swap.
+    Switch
+    /// One value as YAML writes it.
+    Any
+    /// A list with commas between.
+    Words
+    /// A list with a field for each, for values that may hold commas.
+    Lines
+    /// Names the person chooses, each with a value.
+    Pairs
+    /// Written in a way a row can't show.
+    Fixed
+}
+
+/// A name in a map and the field its value is typed in.
+pub struct Entered {
+    pub name: str
+    pub field: ui.TextField = ui.TextField {}
+    /// Its value takes several lines, so it is changed in the file.
+    pub deep: bool = false
+    pub was: str = ""
+}
+
+/// One row as it is on screen.
+pub struct Knob {
+    /// Where it is under the model, such as `timeouts.connect`.
+    pub key: str
+    pub kind: KnobKind
+    pub group: str
+    pub label: str
+    pub help: str = ""
+    /// What llama-swap does when the file doesn't say.
+    pub fallback: str = ""
+    /// The file says something.
+    pub set: bool = false
+    pub field: ui.TextField = ui.TextField {}
+    /// 0 unset, 1 on, 2 off.
+    pub pick: u64 = 0
+    pub lines: Vec<ui.TextField> = []
+    pub pairs: Vec<Entered> = []
+    pub new_name: ui.TextField = ui.TextField {}
+    pub new_value: ui.TextField = ui.TextField {}
+    /// What the fields held when they were filled.
+    pub was: str = ""
+}
+
+/// What the person did in a row.
+pub enum KnobEdit {
+    Type(ui.FieldChange)
+    Choose(u64)
+    Line(u64, ui.FieldChange)
+    Value(u64, ui.FieldChange)
+    NewName(ui.FieldChange)
+    NewValue(ui.FieldChange)
+}
+
+pub fn Knob.apply(mut r: Knob, move edit: KnobEdit) {
+    match move edit {
+        .Type(x) => { let _ = r.field.apply_change(x) }
+        .Choose(n) => r.pick = n
+        .Line(i, x) => if i < r.lines.len() { let _ = r.lines[i].apply_change(x) }
+        .Value(i, x) => if i < r.pairs.len() { let _ = r.pairs[i].field.apply_change(x) }
+        .NewName(x) => { let _ = r.new_name.apply_change(x) }
+        .NewValue(x) => { let _ = r.new_value.apply_change(x) }
+    }
+}
+
+/// Everything typed in the row, to tell whether it changed.
+priv fn typed_of(r: Knob) -> str {
+    let out = "${r.pick}\u{1f}${r.field.value}\u{1f}${r.new_name.value}\u{1f}${r.new_value.value}"
+    for l in r.lines { out.push("\u{1f}${l.value}") }
+    for p in r.pairs { out.push("\u{1f}${p.field.value}") }
+    out
+}
+
+pub fn Knob.changed(r: Knob) -> bool { typed_of(r) != r.was }
+
+/// Settings that have a place of their own higher up the page, or are no single row.
+priv fn elsewhere(key: str) -> bool {
+    key == "cmd" || key == "name" || key == "aliases" || key == "ttl" || key == "concurrencyLimit" || key.starts_with("filters.setParamsByID.")
+}
+
+priv fn field_of(value: str) -> ui.TextField { let f = ui.TextField {}; f.set(value); f }
+
+priv fn fill(mut r: Knob, at: Stored) {
+    r.set = !(at is .Unset)
+    let lines = false
+    match at {
+        .Unset => {}
+        .One(v) => match r.kind {
+            .Switch => {
+                if v == "true" { r.pick = 1 } else if v == "false" { r.pick = 2 } else { r.kind = .Fixed; r.field.set(v) }
+            }
+            .Pairs => { r.kind = .Fixed; r.field.set(v) }
+            .Words | .Lines => { r.kind = .Fixed; r.field.set(v) }
+            _ => if v.contains("\n") { r.kind = .Fixed; r.field.set(v) } else { r.field.set(v) }
+        }
+        .List(items) => match r.kind {
+            .Words => if items.find({ i => i.contains(",") }) is .Some(_) { lines = true } else { r.field.set(std.text.join(items, ", ")) }
+            .Lines => lines = true
+            _ => { r.kind = .Fixed; r.field.set(std.text.join(items, ", ")) }
+        }
+        .Map(entries) => match r.kind {
+            .Pairs | .Any => {
+                r.kind = .Pairs
+                for entry in entries {
+                    let value = entry.1 ?? ""
+                    r.pairs.push(Entered { name: entry.0.clone(), field: field_of(value), deep: entry.1 is .None, was: value.clone() })
+                }
+            }
+            _ => r.kind = .Fixed
+        }
+        .Other => r.kind = .Fixed
+    }
+    if lines { r.kind = .Lines }
+    if r.kind == .Lines {
+        if at is .List(items) { for i in items { r.lines.push(field_of(i)) } }
+        // One empty field to add with.
+        r.lines.push(ui.TextField {})
+    }
+    r.was = typed_of(r)
+}
+
+priv fn control_of(key: str, kind: str) -> KnobKind {
+    if key == "env" { return .Lines }
+    // Any value may stand under a name of it, but it is a map itself.
+    if key == "metadata" { return .Pairs }
+    match kind {
+        "number" => .Number
+        "switch" => .Switch
+        "list" => .Words
+        "map" => .Pairs
+        "any" => .Any
+        _ => .Text
+    }
+}
+
+/// The rows for `model`, filled from `text`, in the order of the headings they come under.
+pub fn knobs_of(text: str, model: str) -> Vec<Knob> {
+    let all = options()
+    let headings: Map<str, str> = Map.new()
+    for o in all { if o.kind == "section" && o.path.starts_with("models.*.") { headings.insert(o.path[9..o.path.len()].clone(), o.label.clone()) } }
+    let found: Vec<Knob> = []
+    let paths: Vec<Vec<str>> = []
+    for o in all {
+        if !o.path.starts_with("models.*.") || o.kind == "section" || o.kind == "command" { continue }
+        let key = o.path[9..o.path.len()].clone()
+        if elsewhere(key) { continue }
+        let parts = key.split(".")
+        let group = o.part.clone()
+        if parts.len() > 1 { group = headings.lookup(parts[0]) ?? o.part.clone() }
+        let path: Vec<str> = ["models", model.clone()]
+        for p in parts { path.push(p.clone()) }
+        paths.push(path)
+        found.push(Knob { key: key.clone(), kind: control_of(key, o.kind), group, label: o.label.clone(), help: o.help.clone(), fallback: o.fallback.clone() })
+    }
+    let held = keys_at(text, paths)
+    for i in 0..found.len() { fill(mut found[i], held[i].clone()) }
+    let groups: Vec<str> = []
+    for r in found { if !groups.contains(r.group) { groups.push(r.group.clone()) } }
+    let out: Vec<Knob> = []
+    for g in groups {
+        for i in 0..found.len() { if found[i].group == g { out.push(found[i].clone()) } }
+    }
+    out
+}
+
+priv fn is_whole(typed: str) -> bool {
+    let from: u64 = if typed.starts_with("-") { 1 } else { 0 }
+    if typed.len() == from { return false }
+    for i in from..typed.len() { if typed.byte(i) < '0' || typed.byte(i) > '9' { return false } }
+    true
+}
+
+priv fn commas(typed: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in typed.split(",") { if part.trim() != "" { out.push(part.trim().clone()) } }
+    out
+}
+
+/// A value of a map as typed: what YAML would read as something other than text stays as written.
+priv fn worded(typed: str) -> KeyValue {
+    let t = typed.trim()
+    let plain = is_whole(t) || (std.num.parse_f64(t) catch { _ => -1.0 }) != -1.0 || t == "true" || t == "false" || t == "null"
+    if plain || t.starts_with("{") || t.starts_with("[") || t.starts_with("\"") || t.starts_with("'") { .Word(t.clone()) } else { .Text(t.clone()) }
+}
+
+/// What llama-swap would refuse to start with.
+priv fn check_words(r: Knob, words: Vec<str>) fails { CantEdit } {
+    if r.key != "capabilities.in" && r.key != "capabilities.out" { return }
+    for w in words {
+        let ok = w == "text" || w == "audio" || w == "image" || w == "video" || (w == "decisions" && r.key == "capabilities.out")
+        if !ok { fail CantEdit { why: "${r.label} takes text, image, audio or video, not $w." } }
+    }
+}
+
+priv fn check_value(r: Knob, typed: str) fails { CantEdit } {
+    if r.kind == .Number && !is_whole(typed) { fail CantEdit { why: "${r.label} is a whole number." } }
+    if r.kind == .Number && typed.starts_with("-") { fail CantEdit { why: "${r.label} can't be less than 0." } }
+    if r.key == "proxy" && !(typed.starts_with("http://") || typed.starts_with("https://")) { fail CantEdit { why: "The address starts with http:// or https://." } }
+}
+
+/// The file with one row's fields in it.
+priv fn with_knob(text: str, model: str, r: Knob) -> str fails { CantEdit } {
+    let path: Vec<str> = ["models", model.clone()]
+    for p in r.key.split(".") { path.push(p.clone()) }
+    match r.kind {
+        .Number | .Text | .Any => {
+            let typed = r.field.value.trim()
+            if typed == "" { return with_key(text, path, .Gone)? }
+            check_value(r, typed)?
+            with_key(text, path, if r.kind == .Text { .Text(typed.clone()) } else { .Word(typed.clone()) })?
+        }
+        .Switch => with_key(text, path, if r.pick == 0 { .Gone } else { .Word("${r.pick == 1}") })?
+        .Words => {
+            let words = commas(r.field.value)
+            check_words(r, words)?
+            with_key(text, path, if words.is_empty() { .Gone } else { .List(words) })?
+        }
+        .Lines => {
+            let lines: Vec<str> = []
+            for l in r.lines { if l.value.trim() != "" { lines.push(l.value.trim().clone()) } }
+            if r.key == "env" {
+                for l in lines { if !l.contains("=") { fail CantEdit { why: "An environment variable is written NAME=value." } } }
+            }
+            with_key(text, path, if lines.is_empty() { .Gone } else { .List(lines) })?
+        }
+        .Pairs => {
+            let out = text.clone()
+            for pair in r.pairs {
+                let typed = pair.field.value.trim()
+                if pair.deep || typed == pair.was { continue }
+                let at = path.clone()
+                at.push(pair.name.clone())
+                out = with_key(out, at, if typed == "" { .Gone } else { worded(typed) })?
+            }
+            let name = r.new_name.value.trim()
+            let value = r.new_value.value.trim()
+            if name == "" && value == "" { return out }
+            if name == "" || value == "" { fail CantEdit { why: "${r.label}: fill in both the name and the value." } }
+            if r.pairs.find({ p => p.name == name }) is .Some(_) { fail CantEdit { why: "${r.label} has $name already." } }
+            let at = path.clone()
+            at.push(name.clone())
+            with_key(out, at, worded(value))?
+        }
+        .Fixed => text.clone()
+    }
+}
+
+/// The file with every row that was changed.
+pub fn with_knobs(text: str, model: str, rows: Vec<Knob>) -> str fails { CantEdit } {
+    let out = text.clone()
+    for r in rows { if r.changed() { out = with_knob(out, model, r)? } }
+    out
+}
+
+/// Whether a row is one to show for what was typed in the search field.
+pub fn Knob.matches(r: Knob, find: str) -> bool {
+    let f = std.text.lower(find.trim())
+    std.text.lower("${r.label}\n${r.key}\n${r.help}\n${r.group}").contains(f)
+}

@@ -1,6 +1,6 @@
 namespace swapdeck
 
-priv const FILE: str = r#"# mine
+priv const KEYS: str = r#"# mine
 globalTTL: 3600   # an hour
 
 models:
@@ -22,65 +22,65 @@ models:
     metadata: {family: large}
 "#
 
-priv fn set(text: str, path: Vec<str>, value: KeyValue) -> str {
+priv fn key_set(text: str, path: Vec<str>, value: KeyValue) -> str {
     with_key(text, path, value) catch { CantEdit { why } => "refused: $why" }
 }
 
 test "a number keeps the comment behind it" {
-    let out = set(FILE, ["globalTTL"], .Word("60"))
-    assert(out == FILE.replace("globalTTL: 3600", "globalTTL: 60"))
+    let out = key_set(KEYS, ["globalTTL"], .Word("60"))
+    assert(out == KEYS.replace("globalTTL: 3600", "globalTTL: 60"))
 }
 
 test "a key that isn't there is added after the model's others" {
-    let out = set(FILE, ["models", "small", "unlisted"], .Word("true"))
-    assert(out == FILE.replace("checkEndpoint: /health\n", "checkEndpoint: /health\n    unlisted: true\n"))
+    let out = key_set(KEYS, ["models", "small", "unlisted"], .Word("true"))
+    assert(out == KEYS.replace("checkEndpoint: /health\n", "checkEndpoint: /health\n    unlisted: true\n"))
 }
 
 test "maps on the way are added" {
-    let out = set(FILE, ["models", "big", "capabilities", "tools"], .Word("true"))
-    assert(out == "$FILE    capabilities:\n      tools: true\n")
-    let top = set(FILE, ["performance", "every"], .Text("10s"))
-    assert(top == "$FILE\nperformance:\n  every: \"10s\"\n")
+    let out = key_set(KEYS, ["models", "big", "capabilities", "tools"], .Word("true"))
+    assert(out == "$KEYS    capabilities:\n      tools: true\n")
+    let top = key_set(KEYS, ["performance", "every"], .Text("10s"))
+    assert(top == "$KEYS\nperformance:\n  every: \"10s\"\n")
 }
 
 test "a list keeps the lines of what stays" {
-    let out = set(FILE, ["models", "small", "env"], .List(["A=1", "B=2"]))
-    assert(out == FILE.replace("      # the first card\n      - \"CUDA_VISIBLE_DEVICES=0\"\n      - A=1   # kept\n", "      - A=1   # kept\n      - \"B=2\"\n"))
+    let out = key_set(KEYS, ["models", "small", "env"], .List(["A=1", "B=2"]))
+    assert(out == KEYS.replace("      # the first card\n      - \"CUDA_VISIBLE_DEVICES=0\"\n      - A=1   # kept\n", "      - A=1   # kept\n      - \"B=2\"\n"))
 }
 
 test "taking out the only key of a map takes the map, unless it has a comment" {
-    let out = set(FILE, ["models", "big", "metadata", "family"], .Gone)
+    let out = key_set(KEYS, ["models", "big", "metadata", "family"], .Gone)
     assert(out.starts_with("refused:"))
-    let gone = set(FILE, ["models", "big", "metadata"], .Gone)
-    assert(gone == FILE.replace("    metadata: {family: large}\n", ""))
-    let kept = set(FILE, ["models", "small", "timeouts", "connect"], .Gone)
-    assert(kept == FILE.replace("    timeouts:\n      connect: 30   # slow disk\n", ""))
-    let noted = FILE.replace("    timeouts:\n", "    timeouts:\n      # for the slow disk\n")
-    let left = set(noted, ["models", "small", "timeouts", "connect"], .Gone)
+    let gone = key_set(KEYS, ["models", "big", "metadata"], .Gone)
+    assert(gone == KEYS.replace("    metadata: {family: large}\n", ""))
+    let kept = key_set(KEYS, ["models", "small", "timeouts", "connect"], .Gone)
+    assert(kept == KEYS.replace("    timeouts:\n      connect: 30   # slow disk\n", ""))
+    let noted = KEYS.replace("    timeouts:\n", "    timeouts:\n      # for the slow disk\n")
+    let left = key_set(noted, ["models", "small", "timeouts", "connect"], .Gone)
     assert(left == noted.replace("      connect: 30   # slow disk\n", ""))
 }
 
 test "names that need quotes get them" {
-    let out = set(FILE, ["models", "big", "filters", "setParams", "max_tokens?"], .Word("4096"))
-    assert(out == "$FILE    filters:\n      setParams:\n        \"max_tokens?\": 4096\n")
+    let out = key_set(KEYS, ["models", "big", "filters", "setParams", "max_tokens?"], .Word("4096"))
+    assert(out == "$KEYS    filters:\n      setParams:\n        \"max_tokens?\": 4096\n")
 }
 
 test "what it can't edit safely is refused" {
-    assert(set(FILE, ["models", "nobody", "name"], .Text("x")).starts_with("refused:"))
-    assert(set(FILE, ["models", "small", "cmd"], .Text("x")).starts_with("refused:"))
-    assert(set(FILE, ["models", "big", "metadata", "age"], .Word("1")).starts_with("refused:"))
-    assert(set(FILE, ["models", "small", "ttl"], .Word("a: b")).starts_with("refused:"))
+    assert(key_set(KEYS, ["models", "nobody", "name"], .Text("x")).starts_with("refused:"))
+    assert(key_set(KEYS, ["models", "small", "cmd"], .Text("x")).starts_with("refused:"))
+    assert(key_set(KEYS, ["models", "big", "metadata", "age"], .Word("1")).starts_with("refused:"))
+    assert(key_set(KEYS, ["models", "small", "ttl"], .Word("a: b")).starts_with("refused:"))
 }
 
 test "a file with Windows line ends keeps them" {
-    let crlf = FILE.replace("\n", "\r\n")
-    let out = set(crlf, ["models", "big", "capabilities", "in"], .List(["text", "image"]))
+    let crlf = KEYS.replace("\n", "\r\n")
+    let out = key_set(crlf, ["models", "big", "capabilities", "in"], .List(["text", "image"]))
     assert(out == "$crlf    capabilities:\r\n      in:\r\n        - \"text\"\r\n        - \"image\"\r\n")
 }
 
 test "reading says what is there" {
-    assert(key_at(FILE, ["globalTTL"]) == .One("3600"))
-    assert(key_at(FILE, ["models", "small", "env"]) == .List(["CUDA_VISIBLE_DEVICES=0", "A=1"]))
-    assert(key_at(FILE, ["models", "big", "metadata"]) == .Map([("family", .Some("large"))]))
-    assert(key_at(FILE, ["models", "big", "ttl"]) == .Unset)
+    assert(key_at(KEYS, ["globalTTL"]) == .One("3600"))
+    assert(key_at(KEYS, ["models", "small", "env"]) == .List(["CUDA_VISIBLE_DEVICES=0", "A=1"]))
+    assert(key_at(KEYS, ["models", "big", "metadata"]) == .Map([("family", .Some("large"))]))
+    assert(key_at(KEYS, ["models", "big", "ttl"]) == .Unset)
 }

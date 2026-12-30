@@ -217,6 +217,13 @@ pub fn command_of(text: str, id: str) -> str {
     filled(facts, id, text_at(facts, path_of(["models", id.clone(), "cmd"])))
 }
 
+/// A model's own lines, to tell whether any of them were edited.
+pub fn block_of(text: str, id: str) -> str {
+    let lines = text.split("\n")
+    let .Some(k) = find_key(lines, ["models", id.clone()]) else { return "" }
+    std.text.join(lines.slice(k.at, k.end), "\n")
+}
+
 /// Every model in the file, in the file's order.
 pub fn entries_of(text: str) -> Vec<Entry> fails { CantEdit } {
     let facts = facts_of(text)?
