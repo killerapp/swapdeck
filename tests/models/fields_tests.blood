@@ -1,0 +1,75 @@
+namespace swapdeck
+
+priv const KNOBS: str = r#"models:
+  one:
+    cmd: llama-server --port ${PORT} -m one.gguf
+    env:
+      - "CUDA_VISIBLE_DEVICES=0,1"
+    capabilities:
+      in: [text]
+    filters:
+      setParams:
+        temperature: 0.2
+      setParamsByID:
+        "one:hot": {temperature: 1.5}
+    metadata:
+      family: tiny
+      more:
+        a: 1
+"#
+
+priv fn knob_at(knobs: Vec<Knob>, key: str) -> u64 {
+    for i in 0..knobs.len() { if knobs[i].key == key { return i } }
+    knobs.len()
+}
+
+priv fn knobs_saved(knobs: Vec<Knob>) -> str {
+    with_knobs(KNOBS, "one", knobs) catch { CantEdit { why } => "refused: $why" }
+}
+
+test "rows are filled from the file and untouched ones change nothing" {
+    let knobs = knobs_of(KNOBS, "one")
+    assert(knobs[knob_at(knobs, "env")].kind == .Lines && knobs[knob_at(knobs, "env")].lines.len() == 2)
+    assert(knobs[knob_at(knobs, "capabilities.in")].field.value == "text")
+    assert(knobs[knob_at(knobs, "metadata")].kind == .Pairs && knobs[knob_at(knobs, "metadata")].pairs[1].deep)
+    assert(!knobs[knob_at(knobs, "unlisted")].set && knobs[knob_at(knobs, "env")].set)
+    assert(knobs.find({ k => k.changed() }) is .None)
+    assert(knobs_saved(knobs) == KNOBS)
+}
+
+test "what has its own field, or isn't per model, has no row" {
+    let knobs = knobs_of(KNOBS, "one")
+    for key in ["cmd", "name", "aliases", "ttl", "concurrencyLimit", "healthCheckTimeout"] { assert(knob_at(knobs, key) == knobs.len()) }
+}
+
+test "each kind of row writes its own line" {
+    let knobs = knobs_of(KNOBS, "one")
+    knobs[knob_at(knobs, "unlisted")].pick = 1
+    knobs[knob_at(knobs, "timeouts.connect")].field.set("60")
+    knobs[knob_at(knobs, "description")].field.set("Small: fast")
+    let i = knob_at(knobs, "filters.setParams")
+    knobs[i].pairs[0].field.set("")
+    knobs[i].new_name.set("max_tokens?")
+    knobs[i].new_value.set("4096")
+    let out = knobs_saved(knobs)
+    for part in ["    unlisted: true\n", "    timeouts:\n      connect: 60\n", "    description: \"Small: fast\"\n", "      setParams:\n        \"max_tokens?\": 4096\n"] {
+        assert(out.contains(part))
+    }
+    assert(!out.contains("temperature: 0.2") && out.contains("\"one:hot\": {temperature: 1.5}"))
+}
+
+test "what llama-swap would refuse isn't written" {
+    for (key, typed) in [("capabilities.in", "text, smell"), ("timeouts.connect", "soon"), ("proxy", "localhost:1"), ("capabilities.context", "-5")] {
+        let knobs = knobs_of(KNOBS, "one")
+        knobs[knob_at(knobs, key)].field.set(typed)
+        assert(knobs_saved(knobs).starts_with("refused:"))
+    }
+}
+
+test "clearing the fields takes the lines out" {
+    let knobs = knobs_of(KNOBS, "one")
+    knobs[knob_at(knobs, "env")].lines[0].set("")
+    knobs[knob_at(knobs, "capabilities.in")].field.set("")
+    let out = knobs_saved(knobs)
+    assert(!out.contains("env:") && !out.contains("capabilities"))
+}

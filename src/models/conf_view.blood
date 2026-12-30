@@ -17,17 +17,20 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
     if !c.is_open() { choose_file(c, mut v); return }
     v.row("both", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
         model_list(c, mut v)
-        v.scroll("side", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
-            let st = panel(mut v)
-            v.col("form", ui.Box { gap: 5.0, style: st }) { mut v =>
-                if c.adding { new_form(c, mut v) } else if c.entry() is .Some(e) { edit_form(c, e, mut v) } else {
-                    v.text("none", "This file has no models yet.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+        v.col("right", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            v.scroll("side", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
+                let st = panel(mut v)
+                v.col("form", ui.Box { gap: 5.0, style: st }) { mut v =>
+                    if c.adding { new_form(c, mut v) } else if c.entry() is .Some(e) { edit_form(c, e, mut v) } else {
+                        v.text("none", "This file has no models yet.", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted))
+                    }
+                }
+                v.row("file", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("path", c.file, .Fill, .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
+                    button(mut v, "other", "Use another file", .Ghost, false, .Conf(.OtherFile))
                 }
             }
-            v.row("file", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text_box("path", c.file, .Fill, .Fixed(18.0), ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
-                button(mut v, "other", "Use another file", .Ghost, false, .Conf(.OtherFile))
-            }
+            if !c.adding && c.entry() is .Some(_) { answers(c, mut v) }
         }
     }
 }
@@ -80,7 +83,7 @@ priv fn model_list(c: Conf, mut v: ui.View<Msg>) {
                         cell(mut v, "id", e.id, .Fill, ink(mut v, 11.0, ui.FACE_MONO, t.subtle))
                     }
                     // Edited, and not saved yet.
-                    if !old.contains(e) { dot(mut v, "edited", amber()) }
+                    if c.draft != c.text && (!old.contains(e) || block_of(c.draft, e.id) != block_of(c.text, e.id)) { dot(mut v, "edited", amber()) }
                 }
             }
         }
@@ -128,7 +131,12 @@ priv fn edit_form(c: Conf, e: Entry, mut v: ui.View<Msg>) {
         }
     }
     field(mut v, "at_once", "Requests at once", c.at_once_field, "Waiting ones count too. Empty is the usual 10, and more are refused.", { move x => .EditAtOnce(move x) })
-    v.row("answers", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+    more_settings(c, mut v)
+}
+
+/// What to do with the edits, below the form where it is always in sight.
+priv fn answers(c: Conf, mut v: ui.View<Msg>) {
+    v.row("answers", ui.Box { gap: 8.0, h: .Fixed(32.0), align: .Center }) { mut v =>
         let edited = c.is_edited()
         ui.kit.button(mut v, "review", if c.saving { "Saving" } else { "Review changes" }, ui.kit.ButtonStyle { disabled: !edited || c.saving }, DARK, .Conf(.Review))
         if edited { ui.kit.button(mut v, "discard", "Discard", ui.kit.ButtonStyle { kind: .Ghost }, DARK, .Conf(.Discard)) }
