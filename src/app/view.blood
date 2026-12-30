@@ -373,6 +373,17 @@ priv fn models_views(d: Deck, mut v: ui.View<Msg>) {
     choices(mut v, "view", ["On this computer", "Find more", "Set up", engines, "Queue", "Global"], at, { n => .View(n) })
 }
 
+/// Undo and Discard, on their own line: beside the tabs they would cut the tabs' names short.
+priv fn undo_row(d: Deck, edited: bool, move discard: Msg, mut v: ui.View<Msg>) {
+    let c = d.conf
+    if !c.is_open() || (c.backup is .None && !edited) { return }
+    v.row("undoing", ui.Box { gap: 10.0 }) { mut v =>
+        v.space()
+        if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }
+        if edited { button(mut v, "discard", "Discard", .Ghost, false, move discard) }
+    }
+}
+
 /// Instead of the pages under Models when llama-swap's files are out of reach. What they show and change is
 /// on its computer's disk, and this one's files would pass for them.
 priv fn away_page(d: Deck, mut v: ui.View<Msg>) {

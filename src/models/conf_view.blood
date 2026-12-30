@@ -7,11 +7,9 @@ pub fn conf_page(d: Deck, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         models_views(d, mut v)
         v.space()
-        if c.is_open() {
-            if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }
-            if !c.adding { button(mut v, "add", "Add a model", .Secondary, false, .Conf(.Add)) }
-        }
+        if c.is_open() && !c.adding { button(mut v, "add", "Add a model", .Secondary, false, .Conf(.Add)) }
     }
+    undo_row(d, false, .Conf(.Discard), mut v)
     conf_state(d, mut v)
     if c.reading && c.text == "" && c.trouble == "" { v.text("reading", "Reading ${c.file}", ink(mut v, 12.5, ui.FACE_REGULAR, t.muted)); return }
     if !c.is_open() { choose_file(c, mut v); return }

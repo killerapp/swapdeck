@@ -1,0 +1,32 @@
+/// The row at the top of the Models pages: its tabs stay readable in the smallest window.
+namespace swapdeck
+
+/// How wide each tab is drawn in a window `wide` across, after a save and with a change under way.
+priv fn tab_widths(page: Page, wide: f32) -> Vec<f32> {
+    let d = Deck.start("http://127.0.0.1:8080", "")
+    d.conf.start("/c/config.yaml")
+    d.conf.load("models:\n  a:\n    cmd: llama-server -m /m/a.gguf\n")
+    d.conf.backup = .Some(Backup { path: "/c/config.yaml.bak", when: "07:31, 30 Dec" })
+    d.globals.file = d.conf.file.clone()
+    hear(mut d, .Up)
+    d.page = page
+    let w = ui.Scene.open<Msg>(256, wide, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+    let tabs = ui.Id.root().child("root").child("panes").child("main").child("top").child("view")
+    let out: Vec<f32> = []
+    for i in 0..6 {
+        if w.rect_of(tabs.index(i).child("word")) is .Some(r) { out.push(r.w) }
+    }
+    w.close()
+    out
+}
+
+test "the Models tabs are not cut short in the smallest window" {
+    for page in [Page.Models, .Queue, .Global] {
+        let roomy = tab_widths(page, 1600.0)
+        let small = tab_widths(page, 960.0)
+        assert roomy.len() == 6 && small.len() == 6
+        for i in 0..6 { assert small[i] >= roomy[i] }
+    }
+}

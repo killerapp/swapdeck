@@ -171,12 +171,9 @@ pub fn globals_page(d: Deck, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { gap: 10.0, align: .Center, h: .Fixed(30.0) }) { mut v =>
         models_views(d, mut v)
         v.space()
-        if c.is_open() {
-            if c.backup is .Some(b) { button(mut v, "undo", "Undo save (${b.when})", .Ghost, false, .Conf(.Undo)) }
-            if edited { button(mut v, "discard", "Discard", .Ghost, false, .Globals(.Discard)) }
-            button(mut v, "review", if c.saving { "Saving" } else { "Review changes" }, .Secondary, !edited || c.saving, .Globals(.Review))
-        }
+        if c.is_open() { button(mut v, "review", if c.saving { "Saving" } else { "Review changes" }, .Secondary, !edited || c.saving, .Globals(.Review)) }
     }
+    undo_row(d, edited, .Globals(.Discard), mut v)
     conf_state(d, mut v)
     if !c.is_open() {
         ui.kit.empty_state(mut v, "empty", "", "No config file open", "These are settings in llama-swap's config file.", "Choose it", DARK, .Some(.Open(.Models)))
