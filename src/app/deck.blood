@@ -209,8 +209,7 @@ pub struct Deck {
 pub const LOG_LINES: u64 = 500
 
 pub fn Deck.start(url: str, key_file: str) -> Deck {
-    let d = Deck { url: url.clone(), key_file: key_file.clone(), here: is_here(url, "") }
-    d
+    Deck { url: url.clone(), key_file: key_file.clone(), here: is_here(url, "") }
 }
 
 /// Forgets everything heard from the last connection.
@@ -439,6 +438,13 @@ pub fn on(mut d: Deck, move msg: Msg) {
     }
 }
 
+/// Whether this news can change what is on screen. A model server's log lines only show on the Logs
+/// page, and there can be many of them, so elsewhere they aren't worth drawing the window again for.
+pub fn Deck.shows(d: Deck, news: News) -> bool {
+    if news is .Told(.Log(l)) && l.source != "proxy" { return d.page == .Logs }
+    true
+}
+
 /// Takes in one piece of news.
 pub fn hear(mut d: Deck, move news: News) {
     match move news {
@@ -658,7 +664,7 @@ priv fn add_gauges(mut g: Gauges, n: Gauges) {
     let others: Vec<Gauges> = []
     for c in n.others {
         let kept = if g.others.find_index({ o => o.id == c.id }) is .Some(i) { g.others[i].clone() } else { Gauges { id: c.id.clone() } }
-        add_gauges(mut kept, c.clone())
+        add_gauges(mut kept, c)
         others.push(move kept)
     }
     g.others = move others
@@ -757,7 +763,10 @@ priv fn add_log(mut logs: Vec<LogLine>, l: LogText) {
 }
 
 priv fn trim_logs(mut logs: Vec<LogLine>) {
-    if logs.len() > LOG_LINES { logs = logs.slice(logs.len() - LOG_LINES, logs.len()) }
+    // A full list usually gets a line or two more. Shifting it along for those costs far less than
+    // copying all of it. A big chunk, such as the history a new stream sends, is copied once.
+    if logs.len() > LOG_LINES + 8 { logs = logs.slice(logs.len() - LOG_LINES, logs.len()); return }
+    while logs.len() > LOG_LINES { let _ = logs.remove(0) catch { std.NotFound { .. } => return } }
 }
 
 /// `192K`, `8K`, `512`.

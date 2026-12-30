@@ -6,7 +6,6 @@ namespace swapdeck
 pub struct Model {
     pub id: str
     pub name: str = ""
-    pub description: str = ""
     /// `stopped`, `starting`, `ready`, `stopping` or `shutdown`. Empty for a model on another server.
     pub state: str = ""
     pub unlisted: bool = false
@@ -14,7 +13,6 @@ pub struct Model {
     pub context_length: u64 = 0
     pub uptimeMs: u64 = 0
     pub loadingProgress: Option<f64> = .None
-    pub loadingMessage: str = ""
 }
 
 /// It holds the card, or is about to.
@@ -27,7 +25,6 @@ pub struct Flight {
     pub req_path: str = ""
     pub remote_ip: str = ""
     pub req_headers: Headers = Headers {}
-    pub resp_bytes: u64 = 0
     pub elapsed_ms: u64 = 0
 }
 

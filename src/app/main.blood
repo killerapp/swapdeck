@@ -216,7 +216,10 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
         let changed = false
         loop {
             match news.try_recv() {
-                .Ok(n) => { hear(mut d, move n); changed = true }
+                .Ok(n) => {
+                    if d.shows(n) { changed = true }
+                    hear(mut d, move n)
+                }
                 .Err(_) => break
             }
         }
