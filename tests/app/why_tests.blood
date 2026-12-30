@@ -1,0 +1,108 @@
+/// Telling why a model didn't load, from the log as llama-swap v286 and llama-server b13678 write it.
+namespace swapdeck
+
+priv fn engine(mut d: Deck, text: str) { hear(mut d, .Told(.Log(LogText { source: "upstream", data: text.clone() }))) }
+priv fn swap(mut d: Deck, text: str) { hear(mut d, .Told(.Log(LogText { source: "proxy", data: text.clone() }))) }
+
+/// A window that has had llama-swap's past log for a while.
+priv fn watching() -> Deck {
+    let d = Deck.start("http://127.0.0.1:8100", "")
+    d.now = 1_000_000_000
+    hear(mut d, .Up)
+    swap(mut d, "[INFO] llama-swap listening on http://127.0.0.1:8100\n")
+    d.now += 5_000_000_000
+    d.models = [Model { id: "big", state: "stopped" }]
+    d
+}
+
+priv const FAILED: str = "[WARN] group: starting big failed: upstream command exited prematurely\n"
+
+test "a line that comes in pieces is read whole" {
+    let d = watching()
+    engine(mut d, "0.00.015.116 ")
+    engine(mut d, "E llama_model_load: error loading model: tensor 'token_embd.weight' data is not within the file bounds, model is corrupted or incomplete\n0.00.015.134 E ")
+    engine(mut d, "llama_model_load_from_file_impl: failed to load model\n")
+    swap(mut d, FAILED)
+    let .Some(f) = d.failure_of("big") else { assert false; return }
+    assert f.cause == .Broken
+    assert f.said == "llama_model_load: error loading model: tensor 'token_embd.weight' data is not within the file bounds, model is corrupted or incomplete"
+}
+
+test "tells one reason from another" {
+    let gone: Vec<str> = ["E gguf_init_from_file: failed to open GGUF file '/m/a.gguf' (No such file or directory)", "E srv  server_run_i: exiting due to model loading error"]
+    assert cause_of(gone, "").0 == .NoFile
+    assert cause_of(["0.02.290.133 E llama_init_from_model: failed to initialize the context: std::bad_alloc"], "").0 == .Memory
+    assert cause_of(["error: invalid argument: --nonsense"], "") == (.BadOption, "error: invalid argument: --nonsense")
+    assert cause_of(["ggml_backend_cuda_buffer_type_alloc_buffer: allocating 21504.00 MiB on device 0: CUDA error 2: out of memory", "E llama_model_load: error loading model: unable to allocate CUDA0 buffer"], "").0 == .CardMemory
+    assert cause_of(["ggml_vulkan: Device memory allocation of size 1073741824 failed.", "ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory"], "").0 == .CardMemory
+    assert cause_of(["llama_model_load: error loading model: unknown model architecture: 'new5'"], "").0 == .TooNew
+    assert cause_of([], "failed to start command '/x/llama-server': no such file or directory").0 == .NoProgram
+    assert cause_of([], "health check timed out after 2m0s").0 == .TooSlow
+    assert cause_of(["all is well"], "upstream command exited prematurely") == (.Unclear, "")
+}
+
+test "an engine that gets over a full card isn't blamed on it" {
+    assert cause_of(["failed to allocate CUDA0 buffer, retrying without pipeline parallelism", "error: invalid argument: -x"], "").0 == .BadOption
+}
+
+test "the past and old lines aren't taken for the reason" {
+    let d = Deck.start("http://127.0.0.1:8100", "")
+    d.now = 1_000_000_000
+    hear(mut d, .Up)
+    engine(mut d, "CUDA error: out of memory\n")
+    swap(mut d, FAILED)
+    assert d.failures.is_empty()
+    d.now += 5_000_000_000
+    engine(mut d, "CUDA error: out of memory\n")
+    d.now += 60_000_000_000
+    swap(mut d, FAILED)
+    assert d.failure_of("big") is .Some(f) && f.cause == .Unclear
+}
+
+test "a failure is forgotten when the model loads, or is asked to" {
+    let d = watching()
+    engine(mut d, "CUDA error: out of memory\n")
+    swap(mut d, FAILED)
+    hear(mut d, .Told(.Models([Model { id: "big", state: "starting" }])))
+    assert d.failures.len() == 1
+    hear(mut d, .Told(.Models([Model { id: "big", state: "ready" }])))
+    assert d.failures.is_empty()
+    swap(mut d, FAILED)
+    on(mut d, .Load("big"))
+    assert d.failures.is_empty()
+}
+
+test "the banner gives the reason instead of llama-swap's words" {
+    let d = watching()
+    on(mut d, .Load("big"))
+    hear(mut d, .Done { job: .Load("big"), fault: .Some("unspecific error: upstream command exited prematurely") })
+    assert d.fault_text().contains("exited prematurely")
+    engine(mut d, "CUDA error: out of memory\n")
+    swap(mut d, FAILED)
+    assert d.fault_text() == "big didn't load: ran out of card memory."
+    d.fault = "Something else"
+    assert d.fault_text() == "Something else"
+}
+
+test "offers half the context, and shows the lines before anything is saved" {
+    let d = watching()
+    d.here = true
+    d.conf.start("/c/config.yaml")
+    d.conf.load("models:\n  big:\n    cmd: llama-server -m /m/a.gguf -c 65536\n")
+    assert d.shorter("big") is .None
+    engine(mut d, "CUDA error: out of memory\n")
+    swap(mut d, FAILED)
+    let .Some(n) = d.shorter("big") else { assert false; return }
+    assert n == 32_768
+    on(mut d, .Show(.Model("big")))
+    let w = ui.Scene.open<Msg>(512, 1040.0, 700.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, { d, mut v => draw(d, mut v) })
+    let panel = ui.Id.root().child("root").child("panes").child("main").child("more").child("failure")
+    assert w.rect_of(panel.child("act").child("shorter")) is .Some(_)
+    w.close()
+    on(mut d, .Conf(.Shorten { model: "big", context: n }))
+    let .Some(r) = d.conf.review else { assert false; return }
+    assert r.text.contains("-c 32768") && d.conf.text.contains("-c 65536")
+    assert d.trail.is_empty() && d.page == .Models
+}

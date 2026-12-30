@@ -319,7 +319,7 @@ priv fn banner(mut v: ui.View<Msg>, key: str, color: ui.Color, text: str, verb: 
 
 priv fn notices(d: Deck, mut v: ui.View<Msg>) {
     engine_banner(d, mut v)
-    if d.fault != "" { banner(mut v, "fault", rose(), d.fault, "Dismiss", false, .HideFault) }
+    if d.fault != "" { banner(mut v, "fault", rose(), d.fault_text(), "Dismiss", false, .HideFault) }
     // A page with nothing else to show says it in its own place.
     if d.link is .Down { denied, .. } && !d.says_down() {
         // The page about the server says why SSH didn't open.
@@ -632,6 +632,7 @@ priv fn state_of(d: Deck, m: Model) -> (ui.Color, str) {
     if m.state == "shutdown" { return (rose(), "Shut down") }
     if d.is_paused(m.id) { return (t.subtle, "Paused") }
     if d.is_busy(.Load(m.id.clone())) { return (amber(), "Waiting to load") }
+    if d.failure_of(m.id) is .Some(f) { return (rose(), "Didn't load: ${f.cause.short()}") }
     (t.subtle, "Not loaded")
 }
 
@@ -681,7 +682,7 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
                     }
                     v.row("now", ui.Box { gap: 10.0 }) { mut v =>
                         v.text("id", m.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
-                        v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up { color } else { t.muted }))
+                        v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up || d.failure_of(m.id) is .Some(_) && color == rose() { color } else { t.muted }))
                     }
                 }
             }

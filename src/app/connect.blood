@@ -3,9 +3,9 @@ namespace swapdeck
 
 /// The kinds of program there are instructions for.
 @derive(Copy, std.Eq)
-pub enum Guide { Any, ClaudeCode, OpenWebUi, Python }
+pub enum Guide { Any, ClaudeCode, Omp, OpenWebUi, Python }
 
-pub const GUIDES: [Guide; 4] = [.Any, .ClaudeCode, .OpenWebUi, .Python]
+pub const GUIDES: [Guide; 5] = [.Any, .ClaudeCode, .Omp, .OpenWebUi, .Python]
 
 pub struct Connect {
     pub open: bool = false
@@ -40,6 +40,30 @@ pub fn Deck.connect_model(d: Deck) -> str {
     if d.models.find({ m => m.is_up() }) is .Some(m) { return m.id.clone() }
     if d.models.is_empty() { "" } else { d.models[0].id.clone() }
 }
+
+/// How many tokens one conversation with `model` can hold. 0 when nobody says.
+pub fn Deck.room_of(d: Deck, model: str) -> u64 {
+    let told = if d.cards.find({ c => c.id == model }) is .Some(c) { c.context } else { 0 }
+    if told == 0 && d.models.find({ m => m.id == model }) is .Some(m) { told = m.context_length }
+    let .Some(e) = d.conf.entries.find({ e => e.id == model }) else { return told }
+    let set = std.num.parse_u64(e.context) catch { _ => 0 }
+    if told == 0 { told = set }
+    if set == 0 || told != set { return told }
+    // llama.cpp gives each of several conversations an equal part, unless they share it all.
+    let words = words_in(command_of(d.conf.text, model))
+    let split = std.num.parse_u64(word_after(std.text.join(words, " "), ["-np", "--parallel"])) catch { _ => 1 }
+    if split > 1 && !words.contains("-kvu") && !words.contains("--kv-unified") { told / split } else { told }
+}
+
+/// Whether `model` takes pictures, going by llama-swap's config. Nothing when that isn't at hand.
+priv fn Deck.sees(d: Deck, model: str) -> Option<bool> {
+    if !(d.conf.entries.find({ e => e.id == model }) is .Some(_)) { return .None }
+    let words = words_in(command_of(d.conf.text, model))
+    if words.is_empty() { return .None }
+    .Some(words.find({ w => w == "--mmproj" || w == "-mm" || w == "--mmproj-url" || w.starts_with("--mmproj=") }) is .Some(_))
+}
+
+priv fn words_in(cmd: str) -> Vec<str> { [cmd[w.from..w.to].clone() for w in words_at(cmd)] }
 
 /// The model after the one shown, going round.
 priv fn next_model(d: Deck) -> str {
@@ -97,6 +121,29 @@ pub fn settings_for(d: Deck) -> Vec<Setting> {
             lines.push("claude")
             [Setting { label: if d.overlay_can { "In PowerShell" } else { "In a terminal" }, text: std.text.join(lines, "\n") }]
         }
+        .Omp => {
+            // omp runs what follows a "!" and takes what that prints as the key.
+            let read = if d.overlay_can { "!powershell -NoProfile -Command \"(Get-Content -Raw ${quote_powershell(file)}).Trim()\"" } else { "!cat ${quote_shell(file)}" }
+            let lines: Vec<str> = [
+                "providers:"
+                "  llama-swap:"
+                "    baseUrl: ${quote_yaml("${d.url}/v1")}"
+                "    api: openai-completions"
+                if file == "" { "    auth: none" } else { "    apiKey: ${quote_yaml(read)}" }
+                "    models:"
+                "      - id: ${quote_yaml(model)}"
+            ]
+            let room = d.room_of(model)
+            if room > 0 { lines.push("        contextWindow: $room") }
+            // omp sets 16384 aside for an answer, which can be more than a short context has.
+            if room > 0 && room < 65_536 { lines.push("        maxTokens: ${room / 4}") }
+            if d.sees(model) is .Some(yes) { lines.push("        input: ${if yes { "[text, image]" } else { "[text]" }}") }
+            let name = "llama-swap/$model"
+            [
+                Setting { label: "In models.yml", text: std.text.join(lines, "\n") }
+                Setting { label: "Then start it with", text: "omp --model ${if d.overlay_can { quote_powershell(name) } else { quote_shell(name) }}" }
+            ]
+        }
     }
 }
 
@@ -109,13 +156,17 @@ pub fn connect_notes(d: Deck) -> Vec<str> {
             out.push("In Open WebUI's admin settings, open Connections and add an OpenAI-compatible one. The header makes its requests show up here by name.")
             if is_local(d.url) && d.ssh == "" { out.push("host.docker.internal is what Docker calls this computer. If Open WebUI doesn't run in Docker, use ${d.url}/v1.") }
         }
+        .Omp => {
+            out.push("models.yml is in ${if d.overlay_can { "%USERPROFILE%\\.omp\\agent" } else { "~/.omp/agent" }}. If it has a line providers: already, put the rest under that one. Further models go under models: in the same way.")
+            if d.room_of(d.connect_model()) == 0 { out.push("swapdeck doesn't know this model's context length, and omp will take it for 128,000 tokens. If it's shorter, add a contextWindow: line under the id.") }
+        }
         .Python => out.push("X-Title is the name swapdeck shows for the script.")
         .Any => {}
     }
-    // The other two read the key by themselves.
-    let reads = d.connect.guide == .ClaudeCode || d.connect.guide == .Python
+    // The others read the key by themselves.
+    let reads = d.connect.guide == .ClaudeCode || d.connect.guide == .Omp || d.connect.guide == .Python
     if d.key_file == "" {
-        out.push(if reads { "swapdeck has no key file. If llama-swap wants a key, put it in place of none." } else { "Key: swapdeck has no key file. If llama-swap wants no key either, any text will do." })
+        out.push(if reads { if d.connect.guide == .Omp { "swapdeck has no key file. If llama-swap wants a key, write apiKey: and the key in place of auth: none." } else { "swapdeck has no key file. If llama-swap wants a key, put it in place of none." } } else { "Key: swapdeck has no key file. If llama-swap wants no key either, any text will do." })
     } else if !reads { out.push("Key: the text inside ${d.key_file}") }
     if d.ssh != "" { out.push("This is for programs on ${d.current().title()}. From here the address leads to this computer.") }
     else if is_local(d.url) && d.connect.guide != .OpenWebUi { out.push("This address works only on the computer llama-swap runs on.") }
@@ -128,6 +179,7 @@ priv fn in_docker(url: str) -> str {
 
 priv fn quote_powershell(s: str) -> str { "'${s.replace("'", "''")}'" }
 priv fn quote_shell(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+priv fn quote_yaml(s: str) -> str { "'${s.replace("'", "''")}'" }
 priv fn quote_python(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
 
 /// Drawn over the window while it is open.
@@ -149,7 +201,7 @@ pub fn connect_panel(d: Deck, mut v: ui.View<Msg>) {
                 v.space()
                 let at: u64 = 0
                 for i in 0..GUIDES.len() { if GUIDES[i] == c.guide { at = i } }
-                choices(mut v, "guide", ["Any app", "Claude Code", "Open WebUI", "Python"], at, { n => .Connect(.Pick(GUIDES[n])) })
+                choices(mut v, "guide", ["Any app", "Claude Code", "omp", "Open WebUI", "Python"], at, { n => .Connect(.Pick(GUIDES[n])) })
             }
             // Open WebUI lists the models by itself.
             if d.models.len() > 1 && c.guide != .OpenWebUi {

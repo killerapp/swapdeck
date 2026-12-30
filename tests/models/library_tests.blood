@@ -100,6 +100,27 @@ test "reads a header whose numbers come after its words" {
     }
 }
 
+test "reads what a model can do from its chat template, behind a long list of words" {
+    provide { std.sys.Host } {
+        std.r#test.with_temp_dir("swapdeck", |root| {
+            let b = std.bytes.Bytes.new()
+            b.push_str("GGUF"); int(mut b, 3); long(mut b, 0); long(mut b, 3)
+            word(mut b, "general.architecture"); int(mut b, 8); word(mut b, "toy")
+            word(mut b, "tokenizer.ggml.tokens"); int(mut b, 9); int(mut b, 8); long(mut b, 6)
+            for _ in 0..6 { word(mut b, "x".repeat(900_000)) }
+            word(mut b, "tokenizer.chat_template"); int(mut b, 8); word(mut b, "{% if tools %}{% endif %}<think></think>")
+            std.sys.Fs.write_atomic(std.path.join(root, "toy-1-Q4_0.gguf"), b.view_of())?
+            std.sys.Fs.write_atomic(std.path.join(root, "mmproj-toy-1.gguf"), "x".repeat(9))?
+            let s = scan(root)
+            let .Some(m) = s.items.find({ x => x.kind == .Model }) else { assert false; return }
+            assert m.tools && m.thinks && has_eyes(m, s.items)
+            let .Some(e) = s.items.find({ x => x.kind == .Vision }) else { assert false; return }
+            assert !e.tools && !e.thinks
+        })?
+    }
+    assert !calls_tools("{{ messages }}") && !is_thinker("{{ messages }}") && !is_thinker("")
+}
+
 /// The start of a GGUF file for a model of 4 layers, 2 of them with a window.
 priv fn header() -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()

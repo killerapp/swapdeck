@@ -8,7 +8,7 @@ Package {
         common: Link { c_sources: ["win/overlay.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
         windows: Link {
             c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DUNICODE", "-D_UNICODE", "-D_WIN32_WINNT=0x0A00"]
-            libs: ["user32", "gdi32"]
+            libs: ["user32", "gdi32", "shell32"]
         }
     }
     deps: [

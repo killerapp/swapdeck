@@ -536,15 +536,26 @@ priv fn text(d: Deck, side: Side) -> str {
 test "the overlay's menu follows llama-swap" {
     let d = live()
     d.pause_known = true
-    assert text(d, Side {}) == "Pause everything|\tUntil I resume|\tFor 30 minutes|\tFor 1 hour|\tFor 2 hours|Unload a|"
+    assert text(d, Side {}) == "Pause everything|\tUntil I resume|\tFor 30 minutes|\tFor 1 hour|\tFor 2 hours|Unload a|Hide the strip, keep the tray icon|"
     on(mut d, .Unload("a"))
-    assert text(d, Side { spilled: 3_300 }).ends_with("|!Unloading a|!3.2 GB didn't fit on the card. It's in RAM, which is slower|")
+    assert text(d, Side { spilled: 3_300 }).ends_with("|!Unloading a|!3.2 GB didn't fit on the card. It's in RAM, which is slower|Hide the strip, keep the tray icon|")
     d.pause.all = true
     d.models = []
     d.wall = 0
-    assert text(d, Side { hold: Hold { until: 1_800 } }) == "Resume|!Set to end at 00:30, but it won't by itself|"
+    assert text(d, Side { hold: Hold { until: 1_800 } }) == "Resume|!Set to end at 00:30, but it won't by itself|Hide the strip, keep the tray icon|"
     hear(mut d, .Down { why: "x", denied: false })
-    assert text(d, Side {}) == "!llama-swap can't be reached|"
+    assert text(d, Side {}) == "!llama-swap can't be reached|Hide the strip, keep the tray icon|"
+    assert text(d, Side { hidden: true }).ends_with("|Show the strip|")
+}
+
+test "the tray icon says what runs when pointed at" {
+    let d = live()
+    d.pause_known = true
+    assert tray_text(d, Hold {}).contains("a")
+    d.pause.all = true
+    assert tray_text(d, Hold {}).contains("aused")
+    hear(mut d, .Down { why: "x", denied: false })
+    assert tray_text(d, Hold {}) != ""
 }
 
 test "warns of memory that didn't fit on the card" {
