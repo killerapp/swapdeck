@@ -156,7 +156,7 @@ swapdeck uses one of those tools, `config__get_config`, for one thing: showing t
 
 ## Build it
 
-swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.25 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
+swapdeck is written in [Blood](https://github.com/anomalyco/blood), with one C file for the overlay's window. You need Blood 0.0.30 and what it needs itself: LLVM, plus Visual Studio's build tools on Windows.
 
 ```
 git clone https://github.com/killerapp/swapdeck

@@ -289,11 +289,11 @@ priv fn turn_until_done(mut r: ui.app.Runner<ui.app.Main, Msg>, mut d: Deck, job
 }
 
 priv fn window_spec() -> ui.app.WindowSpec {
-    ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(1040.0, 700.0), min: .Some(ui.app.Size.new(960.0, 520.0)) } }
+    ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size.new(1040.0, 700.0), min: .Some(ui.Size.new(960.0, 520.0)) } }
 }
 
 pub fn main() -> u8 {
-    provide { Strip, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, ui.WindowHost, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+    provide { Strip, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.TlsNone, tls.Disabled, ui.WindowHost, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
         let args = std.os.args()
         // First, as the program it runs has options of its own.
         if !args.is_empty() && args[0] == "gpu" { return swapdeck.gpu.command(args.slice(1, args.len()), std.path.join(settings_dir(), "gpu")) }
