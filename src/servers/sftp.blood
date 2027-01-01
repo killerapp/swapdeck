@@ -462,6 +462,9 @@ priv fn open_how(how: std.sys.OpenHow) -> Option<u32> {
     }
 }
 
+/// Where in `Wire.open` the file behind a descriptor of `Distant` is.
+priv fn place(fd: std.os.BorrowedFd) -> i32 fails { std.sys.IoError } { (fd.virtual_id() ?? fail cannot("")).to_i32() }
+
 priv fn cannot(path: str) -> std.sys.IoError { std.sys.io_of(std.os.ENOTSUP, path) }
 
 /// `std.sys.Fs` over a `Wire`. What swapdeck never asks of it says that it can't be done. Nothing falls back
@@ -484,11 +487,18 @@ pub layer Distant(wire: std.sync.Shared<std.sync.Mutex<Wire>>): std.sys.Fs {
     fn remove_tree(path: str) fails { std.sys.IoError } { wire.with_mutex { mut w => w.remove_tree(path)? } }
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         let flags = open_how(how) ?? fail cannot(path)
-        std.os.from_raw(wire.with_mutex { mut w => w.open_file(path, flags, .None)? })
+        let at = wire.with_mutex { mut w => w.open_file(path, flags, .None)? }
+        // The file is on the other computer, so the number stands for a place in `Wire.open`, not for a descriptor here.
+        std.os.Fd.virtual(at.to_u32()) ?? fail cannot(path)
     }
-    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { wire.with_mutex { mut w => w.read_at(fd.borrow().raw_fd(), at, len, mut into)? } }
-    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { wire.with_mutex { mut w => w.write_at(fd.borrow().raw_fd(), at, bytes)? }; bytes.len() }
-    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let raw = std.os.into_raw(move fd); wire.with_mutex { mut w => w.close_file(raw)? } }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { wire.with_mutex { mut w => w.read_at(place(fd.borrow())?, at, len, mut into)? } }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { wire.with_mutex { mut w => w.write_at(place(fd.borrow())?, at, bytes)? }; bytes.len() }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let at: Result<i32, std.sys.IoError> = try { place(fd.borrow())? }
+        let _ = std.os.into_raw(move fd)
+        let at = at?
+        wire.with_mutex { mut w => w.close_file(at)? }
+    }
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { wire.with_mutex { mut w => w.copy_file(from, to, opts.overwrite == .Replace)? } }
     fn temp_seed(_leaf: str) -> (i32, u64) { (0, 0) }
     fn stat_fd(_fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { fail cannot("") }

@@ -61,8 +61,8 @@ pub fn path_of(parts: [str]) -> str {
 }
 
 pub fn facts_of(text: str) -> Vec<Fact> fails { CantEdit } {
-    let how = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
-    let doc = yaml.parse_with(text, how) catch { e => fail CantEdit { why: "line ${e.line}: ${e.msg}" } }
+    let how = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, }
+    let doc = yaml.Doc.parse(text, how) catch { e => fail CantEdit { why: "line ${e.line}: ${e.msg}" } }
     let out: Vec<Fact> = []
     if doc.root_id() is .Some(root) { add_facts(doc, root, "", mut out) }
     out
