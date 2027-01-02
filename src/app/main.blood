@@ -310,6 +310,8 @@ pub fn main() -> u8 {
         }
         let .Some(s) = picked else { let _ = try std.sys.Stdio.write_out(USAGE); return 0 }
         Strip.hush()
+        // Only the setup writes Windows' list of installed apps, and an update doesn't run it.
+        Strip.installed(bytes_of(VERSION).view_of())
         let d = Deck {}
         d.keep = s.keep_history
         d.computer = std.sys.Env.var("COMPUTERNAME") ?? ""
