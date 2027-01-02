@@ -94,6 +94,8 @@ priv fn manage(d: Deck, mut v: ui.View<Msg>) {
                 button(mut v, "ssh", "Use SSH", .Secondary, false, .Form(.Edit { index: d.server, over_ssh: true }))
             }
         }
+        let swap = if d.version == "" { "llama-swap didn't say its version" } else { "llama-swap ${d.version}" }
+        manage_row(mut v, "versions", "Versions", swap, "", "See versions", .Show(.Versions))
         manage_row(mut v, "apps", "Apps", "Connect an app", "", "Connect an app", .Connect(.Show))
     }
 }
