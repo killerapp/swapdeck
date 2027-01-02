@@ -51,6 +51,8 @@ pub extern service Strip {
     fn shown() -> i32 = "sd_overlay_shown"
     /// Closes a console window that opened only for this program.
     fn hush() = "sd_overlay_hush"
+    /// Writes `version` into Windows' list of installed apps, when this program is the installed copy.
+    fn installed(version: [u8]) = "sd_overlay_installed"
     fn supported() -> i32 = "sd_overlay_supported"
     fn alive() -> i32 = "sd_overlay_alive"
     fn start() -> i32 = "sd_overlay_start"

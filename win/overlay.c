@@ -1022,6 +1022,32 @@ static HWND main_window(void) {
     return w;
 }
 
+/* The setup's entry in Windows' list of installed apps: swapdeck.iss's AppId, as Inno Setup names it. */
+static const wchar_t UNINSTALL[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8C5A1D0E-6B7F-4C2A-9E57-3D1F0B94A6C2}_is1";
+
+/* The setup writes the version there once, and swapdeck's own updates replace only the program, so
+ * the list would go on naming the first one. A copy that runs from anywhere else leaves it alone. */
+void sd_overlay_installed(const uint8_t *version, size_t len) {
+    wchar_t now[64], was[64], home[MAX_PATH], exe[MAX_PATH];
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)version, (int)len, now, 63);
+    if (n <= 0) return;
+    now[n] = 0;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, UNINSTALL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    DWORD bytes = sizeof home;
+    DWORD got = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (got && got < MAX_PATH && RegGetValueW(key, NULL, L"InstallLocation", RRF_RT_REG_SZ, NULL, home, &bytes) == ERROR_SUCCESS) {
+        size_t at = wcslen(home);
+        if (at && !_wcsnicmp(exe, home, at) && !_wcsicmp(exe + at, L"swapdeck.exe")) {
+            bytes = sizeof was;
+            if (RegGetValueW(key, NULL, L"DisplayVersion", RRF_RT_REG_SZ, NULL, was, &bytes) != ERROR_SUCCESS || wcscmp(was, now))
+                RegSetValueExW(key, L"DisplayVersion", 0, REG_SZ, (const BYTE *)now, (DWORD)((wcslen(now) + 1) * sizeof *now));
+        }
+    }
+    RegCloseKey(key);
+}
+
 /* 0 while the main window is minimised. */
 int32_t sd_overlay_shown(void) { HWND w = main_window(); return !w || !IsIconic(w); }
 
@@ -1052,6 +1078,7 @@ void sd_overlay_menu(const uint8_t *lines, size_t len) { (void)lines; (void)len;
 void sd_overlay_countdown(int32_t left) { (void)left; }
 int32_t sd_overlay_ask(const uint8_t *text, size_t len) { (void)text; (void)len; return 0; }
 void sd_overlay_unask(void) {}
+void sd_overlay_installed(const uint8_t *version, size_t len) { (void)version; (void)len; }
 void sd_overlay_tray(const uint8_t *tip, size_t len) { (void)tip; (void)len; }
 void sd_overlay_untray(void) {}
 void sd_overlay_hide(int32_t hidden) { (void)hidden; }
