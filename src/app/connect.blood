@@ -55,6 +55,16 @@ pub fn Deck.room_of(d: Deck, model: str) -> u64 {
     if split > 1 && !words.contains("-kvu") && !words.contains("--kv-unified") { told / split } else { told }
 }
 
+/// How much of its context the newest answered request to `model` used, and how much there is.
+/// Nothing when llama-swap doesn't say how long the context is, or no request has said its size.
+pub fn Deck.context_used(d: Deck, model: str) -> Option<(u64, u64)> {
+    let .Some(r) = d.rows.find({ r => r.model == model && !r.failed() && r.tokens.input_tokens > 0 }) else { return .None }
+    let room = d.room_of(model)
+    if room == 0 { return .None }
+    // The prompt, cached part and all, and the answer.
+    .Some(((r.tokens.input_tokens + std.num.max(r.tokens.output_tokens, 0)).to_u64(), room))
+}
+
 /// Whether `model` takes pictures, going by llama-swap's config. Nothing when that isn't at hand.
 priv fn Deck.sees(d: Deck, model: str) -> Option<bool> {
     if !(d.conf.entries.find({ e => e.id == model }) is .Some(_)) { return .None }

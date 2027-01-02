@@ -755,3 +755,31 @@ test "a timed pause runs down, and can be made longer" {
     assert h.share(d) == -1
     assert menu_of(d, Side { hold: Hold { until: h.until } }).find({ x => x.0 == "Add 30 minutes" }) is .None
 }
+
+test "says how much context the last answered request used" {
+    let d = live()
+    d.cards = [Card { id: "a", context: 8_000 }]
+    assert d.context_used("a") is .None
+    let failed = Row { id: 3, model: "a", resp_status_code: 500, tokens: Tokens { input_tokens: 9 } }
+    let silent = Row { id: 2, model: "a", tokens: Tokens { input_tokens: -1 } }
+    let good = Row { id: 1, model: "a", tokens: Tokens { input_tokens: 3_800, output_tokens: 200 } }
+    hear(mut d, .Rows([failed, silent, good]))
+    assert d.context_used("a") == .Some((4_000, 8_000))
+    assert d.context_used("b") is .None
+    d.pause_known = true
+    assert menu_of(d, Side {}).find({ x => x.0.ends_with("context 50%") }) is .Some(_)
+    d.cards = []
+    assert d.context_used("a") is .None
+}
+
+test "says what an image or video job is doing" {
+    let e = parse_event("{\"type\":\"inflight\",\"data\":\"{\\\"operation\\\":\\\"upsert\\\",\\\"request\\\":{\\\"id\\\":\\\"4\\\",\\\"model\\\":\\\"a\\\",\\\"req_path\\\":\\\"/v1/videos\\\",\\\"job\\\":{\\\"id\\\":\\\"v1\\\",\\\"state\\\":\\\"running\\\",\\\"progress\\\":40}}}\"}") catch { _ => { assert false; return } }
+    let .Flights(news) = e else { assert false; return }
+    let d = live()
+    hear(mut d, .Told(.Flights(news)))
+    assert d.flights[0].doing() == "Making a video, 40%" && d.flights[0].stop_word() == "Stop"
+    assert strip_text(d, [0, 0, 0, 0, 0], Side {}).contains("video 40%")
+    let done = Flight { id: "5", req_path: "/sdcpp/v1/img_gen", job: .Some(Work { state: "completed" }) }
+    assert done.doing() == "Made an image, not downloaded yet" && done.stop_word() == "Release" && done.doing_short() == "image ready"
+    assert flight("1", "a").doing() == "" && flight("1", "a").stop_word() == "Stop"
+}

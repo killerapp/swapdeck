@@ -227,7 +227,10 @@ priv fn swap_text(d: Deck, side: Side) -> str {
     let name = short(m.id)
     if m.state == "starting" { return "$AMBER_DOT${QUIET}Loading $STRONG$CAPPED$name$STRONG$more" }
     let running = d.flying("")
+    // One image or video says how far it is, which a count doesn't.
+    let job = if running == 1 { d.flights[0].doing_short() } else { "" }
     let doing = if side.spilled > 0 { in_ram(side.spilled) }
+        else if job != "" { "$STRONG  $job" }
         else if running > 0 { "$STRONG  $running$QUIET running" }
         else if speed_of(d, m.id) is .Some(n) { last_speed(n) }
         else { "$QUIET  no speed yet" }
@@ -338,7 +341,8 @@ pub fn menu_of(d: Deck, side: Side) -> Vec<(str, Pick)> {
                 let engine = d.engine(m.id)
                 let on = if engine == "" { "" } else { " · $engine" }
                 let speed = if speed_of(d, m.id) is .Some(n) { " · $n tok/s" } else { "" }
-                out.push(("!${short(plain(m.id))}$on$speed", .Nothing))
+                let full = if d.context_used(m.id) is .Some((used, room)) { " · context ${used * 100 / room}%" } else { "" }
+                out.push(("!${short(plain(m.id))}$on$speed$full", .Nothing))
             }
         }
         divide(mut out)

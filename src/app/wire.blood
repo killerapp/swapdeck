@@ -1,4 +1,4 @@
-/// What llama-swap says, as plain values. Written against llama-swap v286; fields this app doesn't
+/// What llama-swap says, as plain values. Written against llama-swap v286 and v287; fields this app doesn't
 /// use are left out, and unknown ones are skipped.
 namespace swapdeck
 
@@ -26,6 +26,46 @@ pub struct Flight {
     pub remote_ip: str = ""
     pub req_headers: Headers = Headers {}
     pub elapsed_ms: u64 = 0
+    /// Set for an image or video being made after its request was answered.
+    pub job: Option<Work> = .None
+}
+
+/// A job llama-swap follows (since v286), keeping its model loaded until it is done with.
+@derive(std.Json, std.Eq)
+pub struct Work {
+    pub id: str = ""
+    /// `queued`, `running`, or `completed` while the result waits to be downloaded.
+    pub state: str = ""
+    /// A percentage, when the model's server reports one.
+    pub progress: Option<u64> = .None
+}
+
+priv fn Flight.makes(f: Flight) -> str { if f.req_path.contains("img_gen") { "image" } else { "video" } }
+
+/// The job in a few words: `Making a video, 40%`. Empty for an ordinary request.
+pub fn Flight.doing(f: Flight) -> str {
+    let .Some(j) = f.job else { return "" }
+    let what = f.makes()
+    let a = if what == "image" { "an" } else { "a" }
+    if j.state == "queued" { return "Waiting to make $a $what" }
+    if j.state == "completed" { return "Made $a $what, not downloaded yet" }
+    let far = if j.progress is .Some(p) { ", $p%" } else { "" }
+    "Making $a $what$far"
+}
+
+/// The same for the overlay, which has little room.
+pub fn Flight.doing_short(f: Flight) -> str {
+    let .Some(j) = f.job else { return "" }
+    let what = f.makes()
+    if j.state == "queued" { return "$what queued" }
+    if j.state == "completed" { return "$what ready" }
+    if j.progress is .Some(p) { return "$what $p%" }
+    "making $what"
+}
+
+/// What the button that ends it says. A finished job is only let go of, so its model is free.
+pub fn Flight.stop_word(f: Flight) -> str {
+    if f.job is .Some(j) && j.state == "completed" { "Release" } else { "Stop" }
 }
 
 @derive(std.Json)

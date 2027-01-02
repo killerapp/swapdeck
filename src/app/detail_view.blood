@@ -109,7 +109,8 @@ priv fn model_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
     let manages = d.manages()
     v.row("doors", ui.Box { gap: 10.0 }) { mut v =>
         if quant != "" { door(mut v, "quant", "Quantization", quant, .View(0)) }
-        door(mut v, "context", "Context", context, .SetUp(m.id.clone()))
+        let full = if d.context_used(m.id) is .Some((used, _)) { "$context  ·  last used ${tokens_text(used)}" } else { context.clone() }
+        door(mut v, "context", "Context", full, .SetUp(m.id.clone()))
         door(mut v, "engine", "Engine", if engine == "" { "Not run yet" } else { engine }, if manages { .View(3) } else { .Show(.Versions) })
     }
     v.scroll("more", ui.Box { h: .Fill, gap: 14.0 }) { mut v =>
@@ -157,12 +158,14 @@ priv fn flight_detail(d: Deck, id: str, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
         heading(mut v, app.name)
         v.space()
-        button(mut v, "stop", "Stop", .Secondary, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
+        button(mut v, "stop", f.stop_word(), .Secondary, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
     }
     v.row("doors", ui.Box { gap: 10.0 }) { mut v =>
         door(mut v, "time", "Running for", span_text(f.elapsed_ms + since), .Open(.Logs))
         door(mut v, "model", "Model", d.name_of(f.model), .Show(.Model(f.model.clone())))
     }
+    let job = f.doing()
+    if job != "" { v.text("job", job, ink(mut v, 13.0, ui.FACE_MEDIUM, theme().text)) }
     let st = panel(mut v)
     v.col("links", ui.Box { gap: 2.0, style: st }) { mut v =>
         link_row(mut v, "path", f.req_path, if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, "", .Open(.Activity))

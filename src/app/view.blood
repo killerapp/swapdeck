@@ -273,7 +273,7 @@ priv fn nav(d: Deck, mut v: ui.View<Msg>, label: str, page: Page, mark: Icon, ke
     }
 }
 
-/// Above every page: which server it is about, its version, and the pause.
+/// Above every page: which server it is about, and the pause.
 priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
     let t = theme()
     let (color, word) = link_state(d)
@@ -289,11 +289,6 @@ priv fn top_bar(d: Deck, mut v: ui.View<Msg>) {
         }
         v.space()
         if d.is_live() {
-            let version = if d.version == "" { "Versions" } else { d.version.clone() }
-            v.row("versions_group", ui.Box { w: .Hug, align: .Center }) { mut v =>
-                icon(mut v, "tag", .Tag, t.muted)
-                ui.kit.button(mut v, "versions", version, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Show(.Versions))
-            }
             v.row("pause_group", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 pause_button(d, mut v, .Sm)
             }
@@ -683,6 +678,9 @@ priv fn model_row(d: Deck, m: Model, i: u64, mut v: ui.View<Msg>) {
                     v.row("now", ui.Box { gap: 10.0 }) { mut v =>
                         v.text("id", m.id, ink(mut v, 11.5, ui.FACE_MONO, t.subtle))
                         v.text("state", doing, ink(mut v, 11.5, ui.FACE_REGULAR, if up || d.failure_of(m.id) is .Some(_) && color == rose() { color } else { t.muted }))
+                        if m.state == "ready" && d.context_used(m.id) is .Some((used, room)) {
+                            v.text("context_used", "Last request used ${tokens_text(used)} of ${tokens_text(room)} context", ink(mut v, 11.5, ui.FACE_REGULAR, if used * 10 >= room * 9 { amber() } else { t.muted }))
+                        }
                     }
                 }
             }
@@ -728,12 +726,13 @@ priv fn flights(d: Deck, mut v: ui.View<Msg>) {
                 }
                 v.col("where", ui.Box { gap: 1.0 }) { mut v =>
                     v.on_click(.Show(.Flight(f.id.clone())))
-                    cell(mut v, "path", f.req_path, .Fill, soft)
+                    let job = f.doing()
+                    cell(mut v, "path", if job == "" { f.req_path.clone() } else { job.clone() }, .Fill, if job == "" { soft } else { strong })
                     cell(mut v, "from", if f.remote_ip == "" { "" } else { "from ${f.remote_ip}" }, .Fill, soft)
                 }
                 cell(mut v, "time", span_text(f.elapsed_ms + since), .Fixed(70.0), soft)
                 button(mut v, "more", "Details", .Ghost, false, .Show(.Flight(f.id.clone())))
-                button(mut v, "stop", "Stop", .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
+                button(mut v, "stop", f.stop_word(), .Ghost, d.is_busy(.Cancel(f.id.clone())), .Cancel(f.id.clone()))
             }
         }
     }
